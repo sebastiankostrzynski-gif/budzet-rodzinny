@@ -200,16 +200,53 @@
     return {...snapshot, periods:snapshot.periods.map(p => result.get(p.key) || p)};
   }
 
-  window.readErsteEuroBalance = async function(year) {
+  async function readWalletEuroRows(year) {
     if (!['owner','viewer'].includes(window.budgetViewerRole) || !token || Date.now() >= expires)
       throw Error('Sesja wygasła.');
-    const range = encodeURIComponent("'Wykonanie " + year + "'!T1:W60");
+    const range = encodeURIComponent("'Wykonanie " + year + "'!T1:Y60");
     const response = await fetch('https://sheets.googleapis.com/v4/spreadsheets/' + testFileId + '/values/' + range + '?valueRenderOption=UNFORMATTED_VALUE',
       {headers:{Authorization:'Bearer ' + token}, cache:'no-store', redirect:'error'});
     if (!response.ok) throw Error('Nie udało się pobrać salda EUR.');
-    const rows = (await response.json()).values || [];
-    const matches = rows.filter(([name,,,currency]) => /^(?:konto )?(?:Santander|Erste) EUR$/i.test(String(name).trim()) && currency === 'EUR');
-    return matches.length === 1 && typeof matches[0][2] === 'number' ? matches[0][2] : null;
+    return (await response.json()).values || [];
+  }
+
+  const walletEuroNames = new Map([
+    ['Erste EUR', /^(?:konto )?(?:Santander|Erste) EUR$/i],
+    ['Revolut EUR', /^(?:konto )?Revolut EUR(?: \(Seba\))?$/i]
+  ]);
+  function walletEuroName(label) {
+    const name = String(label).split(/\s+·\s+/)[0].trim();
+    for (const [canonical, pattern] of walletEuroNames) {
+      if (pattern.test(name)) return canonical;
+    }
+    return null;
+  }
+  function walletEuroRow(rows, name) {
+    const matches = rows.filter(([label,,,currency]) => currency === 'EUR' && walletEuroName(label) === name);
+    return matches.length === 1 ? matches[0] : [];
+  }
+  // Older installed shells still call the single-account reader.
+  window.readErsteEuroBalance = async function(year) {
+    const amount = walletEuroRow(await readWalletEuroRows(year), 'Erste EUR')[2];
+    return Number.isFinite(amount) ? amount : null;
+  };
+  window.withWalletEuroBalances = async function(year, accounts) {
+    const rows = await readWalletEuroRows(year).catch(() => []);
+    const result = accounts.filter(account => !walletEuroName(account.name));
+    for (const name of walletEuroNames.keys()) {
+      const native = accounts.find(account => walletEuroName(account.name) === name &&
+        account.currency === 'EUR' && Number.isFinite(account.amount));
+      const [,,balance,,openingDay,openingAmount] = walletEuroRow(rows, name);
+      const [, ...details] = String(native?.name || '').split(/\s+·\s+/);
+      const date = new Date(Date.UTC(1899, 11, 30) + openingDay * 86400000);
+      if (Number.isInteger(openingDay) && Number.isFinite(date.getTime()) && Number.isFinite(openingAmount)) {
+        const day = date.toLocaleDateString('pl-PL', {day:'2-digit',month:'2-digit',year:'numeric',timeZone:'UTC'});
+        const amount = openingAmount.toLocaleString('pl-PL', {minimumFractionDigits:2, maximumFractionDigits:2});
+        details.push('BO ' + day + ' · ' + amount + ' EUR');
+      }
+      result.push({name:[name, ...details].join(' · '), amount:native?.amount ?? (Number.isFinite(balance) ? balance : null), currency:'EUR'});
+    }
+    return result;
   };
 
   const familyLoanRange=encodeURIComponent("'Zobowiązania dodatkowe'!A2:J");

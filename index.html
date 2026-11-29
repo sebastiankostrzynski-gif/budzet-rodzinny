@@ -5887,15 +5887,8 @@ function openBalances_() {
     if(!status.isConnected || document.hidden || reading || !navigator.onLine)return;
     reading=true;
     budgetApi.script.run.withSuccessHandler(async data=>{
-      const euroName = /^(?:konto )?(?:Erste|Santander) EUR$/i;
-      const accounts = data.accounts.slice();
-      if (!accounts.some(row => euroName.test(row.name) && row.currency === 'EUR')) {
-        const year = Number(new Intl.DateTimeFormat('en',{year:'numeric',timeZone:'Europe/Warsaw'}).format(new Date()));
-        const amount = typeof window.readErsteEuroBalance === 'function' ? await window.readErsteEuroBalance(year).catch(()=>null) : null;
-        const index = accounts.findIndex(row => euroName.test(row.name));
-        const euro = {name:'Erste EUR',amount,currency:'EUR'};
-        if (index < 0) accounts.push(euro); else accounts[index] = euro;
-      }
+      const year = Number(new Intl.DateTimeFormat('en',{year:'numeric',timeZone:'Europe/Warsaw'}).format(new Date()));
+      const accounts = window.withWalletEuroBalances ? await window.withWalletEuroBalances(year, data.accounts) : data.accounts;
       reading=false;
       if(!status.isConnected)return;
     const groups=new Map();
