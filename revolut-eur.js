@@ -1,7 +1,14 @@
 'use strict';
 
 const RevolutEUR = (() => {
-  const tab = 'Operacje Revolut EUR';
+  const accounts = new Map([
+    ['Revolut EUR', {tab:'Operacje Revolut EUR', opening:'Revolut_EUR_BO', prefix:'rev_'}],
+    ['Erste EUR', {tab:'Operacje Erste EUR', opening:'Erste_EUR_BO', prefix:'erste_'}]
+  ]);
+  function accountConfig(account) {
+    if (!accounts.has(account)) throw Error('Wybierz rachunek w EUR.');
+    return accounts.get(account);
+  }
   const pending = 'Do przypisania';
   const types = ['Wpływ', 'Wydatek', 'EUR → PLN', 'PLN → EUR'];
   const dayMs = 86400000;
@@ -17,20 +24,16 @@ const RevolutEUR = (() => {
   const el = (tag,text) => Object.assign(document.createElement(tag),{textContent:text || ''});
   const money = (value,currency) => value.toLocaleString('pl-PL',{style:'currency',currency});
 
-  async function records(api, categories = []) {
-    const published = new Set(categories);
-    const names = new Set(categories.filter(s => /^T[123] .+ → .+/.test(s)).map(s => s.split(' → ')[0]));
-    const sheets = await api.cells([quote(tab)+'!A1:M', ...Array.from(names, s => quote(s)+'!A3:A')]);
-    const sheet = sheets.find(s => s.properties.title === tab);
-    if (!sheet) throw Error('Nie udało się odczytać rejestru Revolut EUR.');
+  function ledgerItems(sheet, account) {
     const items = [], ids = new Set();
+    const prefix=accountConfig(account).prefix;
     const rows = sheet.data[0].rowData || [];
     for (let i=1;i<rows.length;i++) {
       const [id,day,time,type,description,eur,pln,choice,booked,,commissionEur,ownersEur,commissionPln] = (rows[i].values||[]).map(c=>
         c.effectiveValue?.numberValue ?? c.effectiveValue?.stringValue);
       if (!id) continue;
-      if (!/^rev_[a-zA-Z0-9_]+$/.test(id) || ids.has(id) || !Number.isInteger(day) ||
-          !types.includes(type) || !Number.isFinite(eur) || !eur || !choice) throw Error('Sprawdź rejestr operacji Revolut EUR.');
+      if (typeof id!=='string' || !id.startsWith(prefix) || !/^[a-zA-Z0-9_]+$/.test(id.slice(prefix.length)) || ids.has(id) || !Number.isInteger(day) ||
+          !types.includes(type) || !Number.isFinite(eur) || !eur || !choice) throw Error('Sprawdź rejestr operacji '+account+'.');
       ids.add(id);
       let commission = null;
       if ([commissionEur, ownersEur, commissionPln].some(value => value != null)) {
@@ -44,19 +47,35 @@ const RevolutEUR = (() => {
       }
       const decision = choice===pending ? null : {sheetName:choice,description:choice};
       items.push({id,key:id,day,date:dateText(day),time:time||'',type,description,merchant:description,eur,pln,booked,commission,
-        amountCents:Math.round((commission?.eur ?? Math.abs(eur))*100),currency:'EUR',account:'Revolut EUR',accountLabel:'Revolut EUR',
+        amountCents:Math.round((commission?.eur ?? Math.abs(eur))*100),currency:'EUR',account,accountLabel:account,
         fx:true,choice,decision,postedEvidence:decision,ledgerRow:i+1});
     }
-    return {items,sheetId:sheet.properties.sheetId,incomePositions:incomePositions(sheets.filter(s=>names.has(s.properties.title)),published)};
+    return items;
+  }
+
+  async function records(api, categories = [], selectedAccounts = Array.from(accounts.keys())) {
+    const published = new Set(categories);
+    const names = new Set(categories.filter(s => /^T[123] .+ → .+/.test(s)).map(s => s.split(' → ')[0]));
+    const ranges = selectedAccounts.map(name=>quote(accountConfig(name).tab)+'!A1:M');
+    const sheets = await api.cells([...ranges,...Array.from(names,name=>quote(name)+'!A3:A')]);
+    const items=[], sheetIds=new Map();
+    for(const account of selectedAccounts){
+      const sheet=sheets.find(s=>s.properties.title===accounts.get(account).tab);
+      if(!sheet)throw Error('Nie udało się odczytać rejestru '+account+'.');
+      sheetIds.set(account,sheet.properties.sheetId);
+      items.push(...ledgerItems(sheet,account));
+    }
+    return {items,sheetIds,incomePositions:incomePositions(sheets.filter(s=>names.has(s.properties.title)),published)};
   }
 
   async function add(api, input) {
-    const latest = await records(api);
+    const account=input.account, config=accountConfig(account);
+    const latest=await records(api,[],[account]), sheetId=latest.sheetIds.get(account);
     const day = serial(input.date), cents=api.cents(input.eur), plnCents=api.cents(input.pln||'');
     const kind = types.indexOf(input.type), exchange=kind>=2;
     const description = input.description.trim() || (exchange ? 'Wymiana '+input.type : '');
     const today = new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Warsaw'}).format(new Date());
-    const opening = (await api.values('Revolut_EUR_BO')).values?.[0]?.[0];
+    const opening = (await api.values(config.opening)).values?.[0]?.[0];
     if (!Number.isInteger(day) || dateText(day)!==input.date || !Number.isInteger(opening) || day<opening || input.date>today ||
         !cents || kind<0 || !description || (exchange && !plnCents) ||
         (input.time && !/^([01]\d|2[0-3]):[0-5]\d$/.test(input.time))) throw Error('Sprawdź datę, opis i kwoty operacji.');
@@ -69,13 +88,13 @@ const RevolutEUR = (() => {
     if(!input.time && similar.length)throw Error('W tym dniu jest już operacja na tę kwotę. Sprawdź historię lub podaj godzinę odrębnej operacji.');
     const key=JSON.stringify([input.date,input.time,input.type,cents,exchange?plnCents:null,exchange?'':normalized(description)]);
     const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(key));
-    const id='rev_'+Array.from(new Uint8Array(digest),v=>v.toString(16).padStart(2,'0')).join('');
+    const id=config.prefix+Array.from(new Uint8Array(digest),v=>v.toString(16).padStart(2,'0')).join('');
     const cells=[id,day,input.time,input.type,description,eur,pln,exchange?'Wymiana':pending];
     try {
-      await batch(api,[reserve('FX_ADD_'+id,range(latest.sheetId,1,0)),
-        {appendCells:{sheetId:latest.sheetId,rows:[{values:cells.map(asCell)}],fields:'userEnteredValue'}}]);
+      await batch(api,[reserve('FX_ADD_'+id,range(sheetId,1,0)),
+        {appendCells:{sheetId,rows:[{values:cells.map(asCell)}],fields:'userEnteredValue'}}]);
     } catch(e) {
-      if(!(await records(api)).items.some(r=>r.id===id))throw e;
+      if(!(await records(api,[],[account])).items.some(r=>r.id===id))throw e;
     }
     return exchange?'Zapisano wymianę.':'Dodano do przypisania.';
   }
@@ -113,7 +132,9 @@ const RevolutEUR = (() => {
     if(!cents||!parts||parts[3]!==row.date.slice(0,7))throw Error('Sprawdź pozycję i kwotę w PLN.');
     const month=Number(parts[3].slice(5)), col=String.fromCharCode(65+month), n=Number(parts[2]);
     const sheet=quote(target.sheet)+'!', address=sheet+col+n;
-    const fresh=await records(api), item=fresh.items.find(x=>x.id===row.id);
+    const config=accountConfig(row.account);
+    const fresh=await records(api,[],[row.account]), item=fresh.items.find(x=>x.id===row.id);
+    const ledgerId=fresh.sheetIds.get(row.account);
     const choice=target.sheet+' → '+target.label+' ['+col+n+']';
     if(!item || !['Wpływ','Wydatek'].includes(item.type))throw Error('Nie znaleziono operacji do przypisania.');
     if(item.amountCents!==row.amountCents || item.commission?.eur!==row.commission?.eur ||
@@ -132,11 +153,11 @@ const RevolutEUR = (() => {
           cell(n,0)?.formattedValue?.trim()!==target.label.trim())throw Error('Zmieniła się pozycja lub miesiąc budżetu. Odśwież listę.');
       return cell(n,month);
     };
-    const dest=range(Number(parts[1]),n,month), line=item.ledgerRow, source=quote(tab)+'!';
+    const dest=range(Number(parts[1]),n,month), line=item.ledgerRow, source=quote(config.tab)+'!';
     const safe=s=>s.replace(/"/g,'""');
     const term='IF(AND('+source+'$A$'+line+'="'+safe(item.id)+'";'+source+'$H$'+line+'="'+safe(choice)+'");'+source+'$I$'+line+';0)';
     let value=await check();
-    if(!value?.userEnteredValue){await initializeEmpty(api,dest,fresh.sheetId);value=await check();}
+    if(!value?.userEnteredValue){await initializeEmpty(api,dest,ledgerId);value=await check();}
     if(!value?.userEnteredValue?.formulaValue?.includes(term)){
       if(!Number.isFinite(value?.effectiveValue?.numberValue))throw Error('Wybrana komórka nie zawiera kwoty.');
       const formula=value.userEnteredValue.formulaValue, number=value.userEnteredValue.numberValue;
@@ -149,10 +170,10 @@ const RevolutEUR = (() => {
     // Competing choices can install dormant terms. Only one receipt can activate
     // a term and the PLN amount, together, without touching the EUR movement.
     if(alreadyPosted)return;
-    try{await batch(api,[reserve('FX_POST_'+item.id,dest),put(range(fresh.sheetId,line,7,2),[choice,cents/100])]);}
+    try{await batch(api,[reserve('FX_POST_'+item.id,dest),put(range(ledgerId,line,7,2),[choice,cents/100])]);}
     catch(e){
       if(e.status===429)throw e;
-      const after=(await records(api)).items.find(x=>x.id===item.id);
+      const after=(await records(api,[],[row.account])).items.find(x=>x.id===item.id);
       if(after?.choice!==choice || Math.round(after?.booked*100)!==cents)throw e;
     }
   }
@@ -171,12 +192,14 @@ const RevolutEUR = (() => {
     }
   }
 
-  function entryForm(api,onSaved) {
-    const dialog=el('dialog');dialog.className='fx-dialog';dialog.setAttribute('aria-label','Operacja Revolut EUR');
-    dialog.innerHTML='<form><h2>Dodaj operację Revolut EUR</h2><label>Rodzaj<select name="type"></select></label><label>Data<input name="date" type="date" required></label><label>Godzina (opcjonalnie)<input name="time" type="time"></label><label>Kwota w EUR<input name="eur" inputmode="decimal" required placeholder="0,00"></label><label hidden>Kwota wymiany w PLN<input name="pln" inputmode="decimal" placeholder="0,00"></label><label>Opis<input name="description" maxlength="200" placeholder="Sklep, nadawca lub tytuł"></label><p role="status"></p><button type="submit">Zapisz operację</button> <button type="button" data-close>Zamknij</button></form>';
+  function entryForm(api,onSaved,initialType) {
+    const dialog=el('dialog');dialog.className='fx-dialog';dialog.setAttribute('aria-label','Dodaj operację w EUR');
+    dialog.innerHTML='<form><h2>Dodaj operację w EUR</h2><label>Rachunek<select name="account" required><option value="" disabled selected>Wybierz rachunek</option></select></label><label>Rodzaj<select name="type"></select></label><label>Data<input name="date" type="date" required></label><label>Godzina (opcjonalnie)<input name="time" type="time"></label><label>Kwota w EUR<input name="eur" inputmode="decimal" required placeholder="0,00"></label><label hidden>Kwota wymiany w PLN<input name="pln" inputmode="decimal" placeholder="0,00"></label><label>Opis<input name="description" maxlength="200" placeholder="Sklep, nadawca lub tytuł"></label><p role="status"></p><button type="submit">Zapisz operację</button> <button type="button" data-close>Zamknij</button></form>';
     const form=dialog.querySelector('form'), fields=form.elements, status=form.querySelector('[role=status]'), save=form.querySelector('[type=submit]');
     const close=form.querySelector('[data-close]');
+    for(const account of accounts.keys())fields.account.add(new Option(account,account));
     for(const t of types)fields.type.add(new Option(t,t));
+    fields.type.value=initialType==='Wydatek'?'Wydatek':'Wpływ';
     fields.date.value=fields.date.max=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Warsaw'}).format(new Date());
     fields.type.onchange=()=>{const swap=types.indexOf(fields.type.value)>=2;fields.pln.parentElement.hidden=!swap;fields.pln.required=swap;fields.description.required=!swap;};
     fields.type.onchange();close.onclick=()=>dialog.close();
@@ -222,7 +245,7 @@ const RevolutEUR = (() => {
       if(save.disabled)return;busy=true;onBusy(true);validate();pick.disabled=input.disabled=true;status.textContent='Zapisywanie…';
       try{
         await saveAssignment(api,row,selected,input.value,seconds=>{status.textContent='Limit Google. Ponowienie zapisu za '+seconds+' s…';});
-        confirmed=true;status.textContent='Zaksięgowano przypisanie Revolut EUR.';onSaved(status.textContent);
+        confirmed=true;status.textContent='Zaksięgowano przypisanie '+row.account+'.';onSaved(status.textContent);
       }catch(e){status.textContent=e.message;}
       finally{busy=false;onBusy(false);pick.disabled=input.disabled=confirmed;validate();}
     };

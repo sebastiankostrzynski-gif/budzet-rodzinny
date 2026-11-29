@@ -128,7 +128,7 @@ button,input,select,textarea{font-family:inherit}
 .fx-dialog label,.fx-book-amount {display:block;margin:8px 0;font-size:14px}
 .fx-dialog label[hidden] {display:none}
 .fx-dialog input,.fx-dialog select,.fx-book-amount input {display:block;box-sizing:border-box;width:100%;padding:9px;border:1px solid #a7b6aa;border-radius:8px;background:white;color:inherit;font:16px system-ui}
-.fx-dialog button,.fx-add {padding:10px 14px;border:1px solid #acbcae;border-radius:10px;background:#f3f7f3;color:#17432d;font:inherit;cursor:pointer}
+.fx-dialog button {padding:10px 14px;border:1px solid #acbcae;border-radius:10px;background:#f3f7f3;color:#17432d;font:inherit;cursor:pointer}
 .fx-dialog button[type=submit] {background:#174d35;color:white}
-.fx-add {margin:7px 0}
+.assignment-links button[hidden] {display:none}
 .fx-book-amount {grid-column:1/-1}

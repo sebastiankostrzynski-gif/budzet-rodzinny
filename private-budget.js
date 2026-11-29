@@ -248,7 +248,7 @@
         details.push('BO ' + day + ' · ' + amount + ' EUR');
       }
       const sheetAmount = Number.isFinite(balance) ? balance : null;
-      const amount = name === 'Revolut EUR' ? sheetAmount ?? native?.amount : native?.amount ?? sheetAmount;
+      const amount = sheetAmount ?? native?.amount;
       result.push({name:[name, ...details].join(' · '), amount:amount ?? null, currency:'EUR'});
     }
     return result;
@@ -1619,18 +1619,20 @@
         if(selection)frame.addEventListener('assignment-enqueued',()=>queueMicrotask(returnToQueue),{once:true});
         activeForm=frame;panel.append(frame);
       }
+      const expenseTools=[];
       for (const [file,title] of [['expense-editor.html','Podział, nowa pozycja lub korekta'],['manual-entry.html','Dodaj wydatek ręcznie']]) {
         const btn=make('button',title);btn.type='button';btn.onclick=()=>openForm(file,title);links.append(btn);
+        expenseTools.push(btn);
       }
+      const addEuro=make('button','Dodaj operację w EUR');
+      addEuro.type='button';
+      addEuro.onclick=()=>RevolutEUR.entryForm(revolutApi,fxSaved,income?'Wpływ':'Wydatek');
+      links.append(addEuro);
       const modes=make('div'), expenses=make('button','Wydatki'), incomes=make('button','Wpływy');
       modes.className='assignment-modes';modes.setAttribute('role','group');modes.setAttribute('aria-label','Rodzaj operacji');
       modes.append(expenses,incomes); advanced.append(links);root.append(head);
       mountSettlementControl(root);
       root.append(modes,tabs,list,status,advanced);
-      const addRevolut=make('button','Dodaj operację Revolut EUR');
-      addRevolut.type='button';addRevolut.className='fx-add';
-      addRevolut.onclick=()=>RevolutEUR.entryForm(revolutApi,fxSaved);
-      tabs.before(addRevolut);
       function fxSaved(message){
         status.textContent=message;
         window.dispatchEvent(new Event('budget-assignment-saved'));
@@ -1688,7 +1690,7 @@
         if(saving || next===income)return;
         income=next;history=false;head.textContent=income?'Przypisz wpływy':'Przypisz wydatki';
         incomes.setAttribute('aria-pressed',String(income));expenses.setAttribute('aria-pressed',String(!income));
-        advanced.hidden=income;
+        for(const btn of expenseTools)btn.hidden=income;
         if(state)render();
         if(!state || Date.now()-Date.parse(state.stamp)>120000)reload();
       }
@@ -1803,12 +1805,13 @@
         const incomeEditors=keepEditors && income && !history
           ? new Map(Array.from(list.querySelectorAll('[data-fx-income]'),card=>[card.dataset.fxIncome,card])) : new Map();
         list.replaceChildren();
-        if(state.fxReadFailed)list.append(make('p','Nie udało się odczytać operacji Revolut EUR. Wybierz „Odśwież”.'));
+        if(state.fxReadFailed)list.append(make('p','Nie udało się odczytać operacji w EUR. Wybierz „Odśwież”.'));
         if(history && state.fxRows?.some(r=>r.type.includes('→'))){
-          const swaps=make('details');swaps.append(make('summary','Wymiany Revolut EUR'));
-          for(const swap of state.fxRows.filter(r=>r.type.includes('→')).slice().reverse()){
+          const swaps=make('details');swaps.append(make('summary','Wymiany walut'));
+          const exchanges=state.fxRows.filter(r=>r.type.includes('→')).reverse().sort((a,b)=>b.date.localeCompare(a.date)||b.time.localeCompare(a.time));
+          for(const swap of exchanges){
             const fmt=(value,currency)=>value.toLocaleString('pl-PL',{style:'currency',currency,signDisplay:'always'});
-            swaps.append(make('p',swap.date+' · '+swap.type+' · '+fmt(swap.eur,'EUR')+' / '+fmt(swap.pln,'PLN')));
+            swaps.append(make('p',swap.date+' · '+swap.account+' · '+swap.type+' · '+fmt(swap.eur,'EUR')+' / '+fmt(swap.pln,'PLN')));
           }
           list.append(swaps);
         }

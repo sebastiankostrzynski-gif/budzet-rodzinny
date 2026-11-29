@@ -1,4 +1,4 @@
-const SHELL_CACHE = 'budzet-rodzinny-shell-revolut-picker-v3';
+const SHELL_CACHE = 'budzet-rodzinny-shell-euro-accounts-v1';
 const RUNTIME_CACHE = 'budzet-rodzinny-runtime-v8';
 
 const APP_SHELL = [
