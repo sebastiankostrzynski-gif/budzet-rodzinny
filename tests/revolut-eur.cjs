@@ -3,7 +3,12 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname,'../revolut-eur.js'),'utf8');
-const Revolut = vm.runInNewContext(source+'\nRevolutEUR',{crypto:require('node:crypto').webcrypto,TextEncoder});
+const waits=[];
+const element=()=>({textContent:'',value:'',children:[],append(...nodes){this.children.push(...nodes);},setAttribute(){}});
+const context=vm.createContext({crypto:require('node:crypto').webcrypto,TextEncoder,document:{createElement:element},
+  setTimeout(fn,ms){waits.push(ms);fn();}});
+const picker=vm.runInContext(fs.readFileSync(path.join(__dirname,'../budget-picker.js'),'utf8')+'\nBudgetPicker',context);
+const Revolut = vm.runInContext(source+'\nRevolutEUR',context);
 const sheetId=4, targetId=17;
 const serial = iso => Date.parse(iso+'T00:00:00Z')/86400000+25569;
 const cell = value => ({effectiveValue:typeof value==='number'?{numberValue:value}:{stringValue:value}});
@@ -14,7 +19,7 @@ const api={
   cents:text=>/^\d+(?:[,.]\d{1,2})?$/.test(text)?Math.round(Number(text.replace(',','.'))*100):null,
   values:async()=>({values:[[serial('2026-01-01'),5]]}),
   cells:async ranges=>{
-    if(ranges[0].includes('Operacje Revolut EUR'))return [{properties:{sheetId},data:[{rowData:data.map(row=>({values:row.map(v=>v==null?{}:cell(v))}))}]}];
+    if(ranges[0].includes('Operacje Revolut EUR'))return [{properties:{sheetId,title:'Operacje Revolut EUR'},data:[{rowData:data.map(row=>({values:row.map(v=>v==null?{}:cell(v))}))}]}];
     return [{properties:{sheetId:targetId},data:[
       {startRow:2,startColumn:1,rowData:[{values:[cell(serial('2026-01-01'))]}]},
       {startRow:7,rowData:[{values:[{formattedValue:'- Sprzedaż'}]}]},
@@ -69,7 +74,38 @@ const api={
   assert.equal(commission.amountCents,400);
   assert.equal(commission.commission.ownersEur,38);
   await assert.rejects(()=>Revolut.assign(api,commission,target,'176,82'));
-  await Revolut.assign(api,commission,target,'16,84');
+  const catalog=target.sheet+' → '+target.label;
+  const categorySheet={properties:{sheetId:targetId,title:target.sheet},data:[{startRow:2,rowData:
+    ['Sekcja','','','','',target.label].map(label=>({values:[{formattedValue:label}]}))}]};
+  let combined=0;
+  const queue=await Revolut.records({cells:async ranges=>{
+    combined++;assert.equal(ranges.length,2);
+    return [categorySheet,...await api.cells(ranges)];
+  }},[catalog,catalog]);
+  assert.equal(combined,1);
+  assert.equal(queue.incomePositions.length,1);
+  let reads=0,limited=true,saved=0;
+  const writeApi={...api,cells:async ranges=>{
+    reads++;if(limited)throw Object.assign(Error('quota'),{status:429,retryAfterMs:7000});
+    return api.cells(ranges);
+  }};
+  const card=element();
+  picker.open=(items,hints,choose)=>{assert.equal(items[0].key,target.key);choose(items[0]);};
+  Revolut.cardActions(writeApi,card,commission,{income:{revolutPositions:queue.incomePositions}},()=>{saved++;});
+  const [,pick,label,save,status]=card.children;
+  assert.equal(label.children[0].value,'16,84');
+  pick.onclick();pick.onclick();
+  assert.equal(reads,0);
+  assert.equal(save.disabled,false);
+  await save.onclick();
+  assert.equal(saved,0);
+  assert.deepEqual(waits,[7000,15000,45000]);
+  assert.equal(save.disabled,false);
+  assert.match(status.textContent,/Wybór pozycji/);
+  limited=false;
+  await save.onclick();await save.onclick();
+  assert.equal(saved,1);
+  assert.equal(save.disabled,true);
   await Revolut.assign(api,commission,target,'16,84');
   assert.equal(split[8],16.84);
   assert.equal(split[5],42);

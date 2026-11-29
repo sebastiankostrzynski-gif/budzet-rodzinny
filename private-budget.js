@@ -290,7 +290,14 @@
     const response = await fetch('https://sheets.googleapis.com/v4/spreadsheets/'+testFileId+path, {
       ...options,cache:'no-store',redirect:'error',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'}
     });
-    if (!response.ok) throw Error('Nie udało się połączyć z arkuszem ('+response.status+').');
+    if (!response.ok) {
+      const error=Error('Nie udało się połączyć z arkuszem ('+response.status+').');
+      error.status=response.status;
+      const retryAfter=response.headers.get('Retry-After');
+      if (retryAfter) error.retryAfterMs=/^\d+$/.test(retryAfter)
+        ? Number(retryAfter)*1000 : Math.max(0,Date.parse(retryAfter)-Date.now()) || 0;
+      throw error;
+    }
     return response.json();
   }
 
@@ -977,10 +984,12 @@
     return {byKey,incomeCommands};
   }
   async function readPhoneQueue() {
-    const [snapshot, commands, trLedger, credits, revolut] = await Promise.all([
-      queueSheets(queueRange('1:1')),queueSheets(queueRange('A2:D')),readTradeLedger(),
-      readCardCredits().catch(() => null), RevolutEUR.records(revolutApi).catch(() => null)
+    const ranges=[queueRange('1:1'),queueRange('A2:D'),trLedgerRange];
+    const [core, credits] = await Promise.all([
+      portfolioRequest('/values:batchGet?valueRenderOption=UNFORMATTED_VALUE&'+ranges.map(r=>'ranges='+r).join('&')),
+      readCardCredits().catch(() => null)
     ]);
+    const [snapshot, commands, trLedger]=core.valueRanges;
     const transfers=tradeLedgerEntries(trLedger.values);
     const [tag, stamp, parts, ...chunks] = snapshot.values[0];
     if (tag !== 'QUEUE_V1' || !Number.isInteger(+parts) || +parts < 1 || chunks.length < +parts)
@@ -988,10 +997,12 @@
     const bytes = Uint8Array.from(atob(chunks.slice(0,+parts).join('')), c => c.charCodeAt(0));
     const data = await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).json();
     const {byKey,incomeCommands}=assignmentCommands(commands.values || []);
+    const revolut=await RevolutEUR.records(revolutApi,data.income?.categories).catch(()=>null);
     const fxRows = revolut?.items || [];
     if (!data.income && (credits?.length || fxRows.some(r=>r.type==='Wpływ'))) data.income={rows:[],categories:[]};
     data.creditReadFailed = !credits;
     if (data.income?.rows) {
+      data.income.revolutPositions=revolut?.incomePositions || [];
       for(const row of data.income.rows) if(identifyTradeTransfer(row,transfers,true)) row.tradeTransfer=true;
       await markSettledRedemptions(data.income.rows);
       data.income.rows = [...fxRows.filter(r=>r.type==='Wpływ'),
@@ -1683,7 +1694,8 @@
       }
       incomes.onclick=()=>switchMode(true);expenses.onclick=()=>switchMode(false);
       expenses.setAttribute('aria-pressed','true');incomes.setAttribute('aria-pressed','false');
-      let state, history=false, saving=false, generation=0;
+      let state, history=false, saving=false, generation=0, fxWrites=0;
+      function onFxBusy(busy){fxWrites+=busy?1:-1;}
       const creditChoices = new Map();
       let focusedKey, focusedIndex=0;
       function focusExpense(rows){
@@ -1788,6 +1800,8 @@
         if (!state || !root.isConnected) return;
         const editors=keepEditors && !income && !history
           ? new Map(Array.from(list.querySelectorAll('[data-expense-key]'),card=>[card.dataset.expenseKey,card])) : new Map();
+        const incomeEditors=keepEditors && income && !history
+          ? new Map(Array.from(list.querySelectorAll('[data-fx-income]'),card=>[card.dataset.fxIncome,card])) : new Map();
         list.replaceChildren();
         if(state.fxReadFailed)list.append(make('p','Nie udało się odczytać operacji Revolut EUR. Wybierz „Odśwież”.'));
         if(history && state.fxRows?.some(r=>r.type.includes('→'))){
@@ -1799,7 +1813,7 @@
           list.append(swaps);
         }
         renderBankAlertArchive();
-        if(income){progress();renderIncome();return;}
+        if(income){progress();renderIncome(incomeEditors);return;}
         if(history)list.append(tradeFundingPanel());
         const pending = new Set(state.pending);
         const saved = state.rows.filter(r=>!pending.has(r));
@@ -1818,7 +1832,7 @@
           card.className='phone-expense';
           card.append(make('strong',row.description), make('b',new Intl.NumberFormat('pl-PL',{style:'currency',currency:row.currency||'PLN',useGrouping:true}).format(row.amountCents/100)), make('small',[row.date,row.accountLabel||row.account||row.sourceLabel].filter(Boolean).join(' · ')));
           if(row.fx){
-            RevolutEUR.cardActions(revolutApi,card,row,state.data,fxSaved);
+            RevolutEUR.cardActions(revolutApi,card,row,state.data,fxSaved,onFxBusy);
             list.append(card);
             continue;
           }
@@ -1999,7 +2013,7 @@
         card.append(form);
         update();
       }
-      function renderIncome() {
+      function renderIncome(editors) {
         const data=state.data.income;
         if(state.data.creditReadFailed)list.append(make('p','Nie udało się odczytać zwrotów na kartę. Odśwież listę.'));
         if(!data){pendingTab.textContent='Do przypisania';historyTab.textContent='Zapisane';list.append(make('p','Oczekiwanie na odczyt wpływów. Odśwież po następnym cyklu.'));return;}
@@ -2011,10 +2025,13 @@
         const visible=history?saved:pending;
         if(!visible.length)list.append(make('p',history?'Brak zapisanych wpływów.':'Brak wpływów do przypisania.'));
         for(const row of visible) {
+          const editorKey=row.fx && !history && JSON.stringify([row.key,row.date,row.eur,row.amountCents,row.commission]);
+          if(editorKey && editors.has(editorKey)){list.append(editors.get(editorKey));continue;}
           const card=make('article'), command=state.incomeCommands.get(row.key);
+          if(editorKey)card.dataset.fxIncome=editorKey;
           card.className='phone-expense';list.append(card);
           card.append(make('strong',row.merchant),make('b',new Intl.NumberFormat('pl-PL',{style:'currency',currency:row.currency||'PLN'}).format(row.amountCents/100)),make('small',row.date+' · '+row.account));
-          if(row.fx){RevolutEUR.cardActions(revolutApi,card,row,state.data,fxSaved);continue;}
+          if(row.fx){RevolutEUR.cardActions(revolutApi,card,row,state.data,fxSaved,onFxBusy);continue;}
           if(row.cardCredit){renderCardCredit(card,row);continue;}
           if(row.tradeTransfer){card.append(make('p','Transfer z Trade Republic'));continue;}
           if(row.settledRedemption){card.append(make('p','Wykup obligacji · rozliczono'));continue;}
@@ -2046,7 +2063,7 @@
         }
       }
       let postingTimer;
-      function followPosting(snapshot) {
+      function followPosting(snapshot,delay=5000) {
         clearTimeout(postingTimer);
         const waiting=snapshot.rows.some(row=>{
           const command=snapshot.byKey.get(row.key);
@@ -2057,7 +2074,8 @@
         const seq=generation;
         postingTimer=setTimeout(async()=>{
           if(seq!==generation || !root.isConnected)return;
-          if(document.hidden || saving){followPosting(snapshot);return;}
+          if(document.hidden || saving || fxWrites){followPosting(snapshot,delay);return;}
+          const nextDelay=Math.min(60000,delay*2);
           try{
             const fresh=await phoneQueue();
             if(seq!==generation || !root.isConnected)return;
@@ -2068,9 +2086,9 @@
               status.textContent='Koszt zaksięgowany.';
               return;
             }
-            state=fresh;render(true);followPosting(fresh);
-          } catch {if(seq===generation)followPosting(snapshot);}
-        },5000);
+            state=fresh;render(true);followPosting(fresh,nextDelay);
+          } catch {if(seq===generation)followPosting(snapshot,nextDelay);}
+        },delay);
       }
       async function reload(message) {
         const seq=++generation;status.textContent='Pobieranie kolejki…';

@@ -17,8 +17,12 @@ const RevolutEUR = (() => {
   const el = (tag,text) => Object.assign(document.createElement(tag),{textContent:text || ''});
   const money = (value,currency) => value.toLocaleString('pl-PL',{style:'currency',currency});
 
-  async function records(api) {
-    const [sheet] = await api.cells([quote(tab)+'!A1:M']);
+  async function records(api, categories = []) {
+    const published = new Set(categories);
+    const names = new Set(categories.filter(s => /^T[123] .+ → .+/.test(s)).map(s => s.split(' → ')[0]));
+    const sheets = await api.cells([quote(tab)+'!A1:M', ...Array.from(names, s => quote(s)+'!A3:A')]);
+    const sheet = sheets.find(s => s.properties.title === tab);
+    if (!sheet) throw Error('Nie udało się odczytać rejestru Revolut EUR.');
     const items = [], ids = new Set();
     const rows = sheet.data[0].rowData || [];
     for (let i=1;i<rows.length;i++) {
@@ -43,7 +47,7 @@ const RevolutEUR = (() => {
         amountCents:Math.round((commission?.eur ?? Math.abs(eur))*100),currency:'EUR',account:'Revolut EUR',accountLabel:'Revolut EUR',
         fx:true,choice,decision,postedEvidence:decision,ledgerRow:i+1});
     }
-    return {items,sheetId:sheet.properties.sheetId};
+    return {items,sheetId:sheet.properties.sheetId,incomePositions:incomePositions(sheets.filter(s=>names.has(s.properties.title)),published)};
   }
 
   async function add(api, input) {
@@ -76,20 +80,16 @@ const RevolutEUR = (() => {
     return exchange?'Zapisano wymianę.':'Dodano do przypisania.';
   }
 
-  async function incomeTargets(api, data, month) {
-    const published=new Set(data.income?.categories || []);
-    const sheets=[...new Set([...published].filter(x=>/^T[123] /.test(x)).map(x=>x.split(' → ')[0]))];
-    if(!sheets.length)throw Error('Brak listy kategorii wpływów. Odśwież kolejkę.');
-    const result=await api.cells(sheets.map(s=>quote(s)+'!A3:A'));
+  function incomePositions(sheets, published) {
     const targets=[];
-    for(const sheet of result) {
+    for(const sheet of sheets) {
       let section='';
       for(const [i,row] of (sheet.data[0].rowData||[]).entries()){
         const label=(row.values?.[0]?.formattedValue||'').trim(), name=sheet.properties.title;
         if(!label)continue;
         if(!published.has(name+' → '+label)){if(!label.startsWith('-'))section=label;continue;}
         if(label==='- Zwroty na kartę ujęte jako wpływ')continue;
-        targets.push({sheet:name,label,sectionName:section,month,key:['test-target',sheet.properties.sheetId,i+3,month].join('|')});
+        targets.push({sheet:name,label,sectionName:section,key:['test-target',sheet.properties.sheetId,i+(sheet.data[0].startRow??2)+1].join('|')});
       }
     }
     return targets;
@@ -151,8 +151,23 @@ const RevolutEUR = (() => {
     if(alreadyPosted)return;
     try{await batch(api,[reserve('FX_POST_'+item.id,dest),put(range(fresh.sheetId,line,7,2),[choice,cents/100])]);}
     catch(e){
+      if(e.status===429)throw e;
       const after=(await records(api)).items.find(x=>x.id===item.id);
       if(after?.choice!==choice || Math.round(after?.booked*100)!==cents)throw e;
+    }
+  }
+
+  async function saveAssignment(api,row,target,pln,onWait) {
+    const delays=[5000,15000,45000];
+    for(let attempt=0;;attempt++){
+      try { return await assign(api,row,target,pln); }
+      catch(error){
+        if(error.status!==429)throw error;
+        if(attempt===delays.length)throw Error('Arkusz nadal ogranicza zapisy. Wybór pozycji pozostał w formularzu. Spróbuj ponownie za chwilę.');
+        const delay=Math.max(delays[attempt],error.retryAfterMs || 0);
+        onWait(Math.ceil(delay/1000));
+        await new Promise(resolve=>setTimeout(resolve,delay));
+      }
     }
   }
 
@@ -177,7 +192,7 @@ const RevolutEUR = (() => {
     document.body.append(dialog);dialog.showModal();
   }
 
-  function cardActions(api,card,row,data,onSaved) {
+  function cardActions(api,card,row,data,onSaved,onBusy=()=>{}) {
     if(row.commission){
       card.append(el('small','Prowizja rodziny: '+money(row.commission.eur,'EUR')+
         ' · Pełny wpływ: '+money(row.eur,'EUR')+' · Dla właścicieli: '+money(row.commission.ownersEur,'EUR')));
@@ -191,20 +206,25 @@ const RevolutEUR = (() => {
     }
     const save=el('button','Zapisz przypisanie'), status=el('small');
     input.inputMode='decimal';input.placeholder='0,00';label.append(input);label.className='fx-book-amount';status.setAttribute('role','status');
-    let selected,busy=false;
-    const validate=()=>{save.disabled=busy||!selected||!api.cents(input.value);};input.oninput=validate;
-    pick.onclick=async()=>{
-      pick.disabled=true;
-      try{const month=row.date.slice(0,7), targets=row.type==='Wpływ'?await incomeTargets(api,data,month):data.existingRows;
+    let selected,busy=false,confirmed=false;
+    const validate=()=>{save.disabled=confirmed||busy||!selected||!api.cents(input.value);};input.oninput=validate;
+    pick.onclick=()=>{
+      status.textContent='';
+      try{const month=row.date.slice(0,7), targets=row.type==='Wpływ'
+        ? (data.income?.revolutPositions||[]).map(t=>({...t,month,key:t.key+'|'+month}))
+        : data.existingRows;
         const items=BudgetPicker.index(targets,month);
         if(!items.length)throw Error('Brak pozycji budżetu dla tego miesiąca.');
         BudgetPicker.open(items,{recent:[],suggested:[],frequency:new Map()},t=>{selected=t;pick.textContent=t.path;validate();});
-      }catch(e){status.textContent=e.message;}finally{pick.disabled=false;}
+      }catch(e){status.textContent=e.message;}
     };
     save.onclick=async()=>{
-      if(save.disabled)return;busy=true;validate();pick.disabled=input.disabled=true;status.textContent='Zapisywanie…';
-      try{await assign(api,row,selected,input.value);onSaved('Zaksięgowano przypisanie Revolut EUR.');}
-      catch(e){status.textContent=e.message;}finally{busy=false;pick.disabled=input.disabled=false;validate();}
+      if(save.disabled)return;busy=true;onBusy(true);validate();pick.disabled=input.disabled=true;status.textContent='Zapisywanie…';
+      try{
+        await saveAssignment(api,row,selected,input.value,seconds=>{status.textContent='Limit Google. Ponowienie zapisu za '+seconds+' s…';});
+        confirmed=true;status.textContent='Zaksięgowano przypisanie Revolut EUR.';onSaved(status.textContent);
+      }catch(e){status.textContent=e.message;}
+      finally{busy=false;onBusy(false);pick.disabled=input.disabled=confirmed;validate();}
     };
     validate();card.append(pick,label,save,status);
   }
