@@ -5874,6 +5874,12 @@ function openBalances_() {
   app.innerHTML=`<section class="sav-wrap wallet-view"><header class="wallet-header"><h1>Salda kont</h1>${privacyButton_()}</header><div class="sav-status"><span role="status" id="balances-status">Pobieranie sald…</span><button type="button" aria-label="Odśwież salda" id="wallet-refresh">↻</button></div><div id="balances-list"></div></section>`;
   document.getElementById('wallet-refresh').onclick=refresh;
   applyAmountPrivacy_();
+  const bankIcons = [
+    [/gotówka/i, 'cash'], [/alior/i, 'alior'], [/millennium/i, 'millennium'],
+    [/revolut/i, 'revolut'], [/trade republic/i, 'trade'],
+    [/erste|santander/i, 'erste'],
+    [/^(?:select|konto główne|karta kredytowa|konto oszczędnościowe|julka|konto julki)$/i, 'erste']
+  ];
   const status=document.getElementById('balances-status');
   const list=document.getElementById('balances-list');
   let reading=false;
@@ -5907,17 +5913,11 @@ function openBalances_() {
       for(const row of groups.get(title)){
         const card=document.createElement('div'),label=document.createElement('div'),value=document.createElement('strong');
         card.className='wallet-row';label.textContent=row.name;
-        const icons = [
-          [/gotówka/i,'cash'], [/alior/i,'alior'], [/millennium/i,'millennium'],
-          [/revolut/i,'revolut'], [/trade republic/i,'trade'],
-          [/erste|santander|^select$|^konto główne$|^karta kredytowa$/i,'erste'],
-          [/oszczędności/i,'savings','🐖'], [/julka/i,'junior','🌱']
-        ];
-        const icon = icons.find(([pattern])=>pattern.test(row.name));
+        const icon = bankIcons.find(([pattern])=>pattern.test(row.name.trim()));
         if (icon) {
           const mark=document.createElement('span');
           mark.className='wallet-bank-mark';mark.dataset.icon=icon[1];
-          mark.setAttribute('aria-hidden','true');mark.textContent=icon[2] || '';
+          mark.setAttribute('aria-hidden','true');
           label.prepend(mark);label.classList.add('wallet-brand-label');
           card.classList.add('has-wallet-icon');
         }
