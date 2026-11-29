@@ -18,19 +18,29 @@ const RevolutEUR = (() => {
   const money = (value,currency) => value.toLocaleString('pl-PL',{style:'currency',currency});
 
   async function records(api) {
-    const [sheet] = await api.cells([quote(tab)+'!A1:I']);
+    const [sheet] = await api.cells([quote(tab)+'!A1:M']);
     const items = [], ids = new Set();
     const rows = sheet.data[0].rowData || [];
     for (let i=1;i<rows.length;i++) {
-      const [id,day,time,type,description,eur,pln,choice,booked] = (rows[i].values||[]).map(c=>
+      const [id,day,time,type,description,eur,pln,choice,booked,,commissionEur,ownersEur,commissionPln] = (rows[i].values||[]).map(c=>
         c.effectiveValue?.numberValue ?? c.effectiveValue?.stringValue);
       if (!id) continue;
       if (!/^rev_[a-zA-Z0-9_]+$/.test(id) || ids.has(id) || !Number.isInteger(day) ||
           !types.includes(type) || !Number.isFinite(eur) || !eur || !choice) throw Error('Sprawdź rejestr operacji Revolut EUR.');
       ids.add(id);
+      let commission = null;
+      if ([commissionEur, ownersEur, commissionPln].some(value => value != null)) {
+        if (type !== 'Wpływ' || !Number.isFinite(commissionEur) || commissionEur <= 0 ||
+            !Number.isFinite(ownersEur) || ownersEur <= 0 ||
+            Math.round(commissionEur*100) + Math.round(ownersEur*100) !== Math.round(eur*100) ||
+            (commissionPln != null && !(Number.isFinite(commissionPln) && commissionPln > 0))) {
+          throw Error('Sprawdź podział wpływu na prowizję i środki właścicieli.');
+        }
+        commission = {eur:commissionEur, ownersEur, pln:commissionPln ?? null};
+      }
       const decision = choice===pending ? null : {sheetName:choice,description:choice};
-      items.push({id,key:id,day,date:dateText(day),time:time||'',type,description,merchant:description,eur,pln,booked,
-        amountCents:Math.round(Math.abs(eur)*100),currency:'EUR',account:'Revolut EUR',accountLabel:'Revolut EUR',
+      items.push({id,key:id,day,date:dateText(day),time:time||'',type,description,merchant:description,eur,pln,booked,commission,
+        amountCents:Math.round((commission?.eur ?? Math.abs(eur))*100),currency:'EUR',account:'Revolut EUR',accountLabel:'Revolut EUR',
         fx:true,choice,decision,postedEvidence:decision,ledgerRow:i+1});
     }
     return {items,sheetId:sheet.properties.sheetId};
@@ -106,6 +116,10 @@ const RevolutEUR = (() => {
     const fresh=await records(api), item=fresh.items.find(x=>x.id===row.id);
     const choice=target.sheet+' → '+target.label+' ['+col+n+']';
     if(!item || !['Wpływ','Wydatek'].includes(item.type))throw Error('Nie znaleziono operacji do przypisania.');
+    if(item.amountCents!==row.amountCents || item.commission?.eur!==row.commission?.eur ||
+       item.commission?.ownersEur!==row.commission?.ownersEur ||
+       (item.commission?.pln != null && Math.round(item.commission.pln*100)!==cents))
+      throw Error('Podział lub wycena prowizji uległy zmianie. Odśwież operację.');
     const alreadyPosted=item.choice===choice && Math.round(item.booked*100)===cents;
     if(!alreadyPosted && item.choice!==pending)throw Error('Operacja została już przypisana. Odśwież historię.');
     const allowedSheet=item.type==='Wpływ'?/^T[123] /:/^T(?:[4-9]|1[0-5]) /;
@@ -164,8 +178,17 @@ const RevolutEUR = (() => {
   }
 
   function cardActions(api,card,row,data,onSaved) {
+    if(row.commission){
+      card.append(el('small','Prowizja rodziny: '+money(row.commission.eur,'EUR')+
+        ' · Pełny wpływ: '+money(row.eur,'EUR')+' · Dla właścicieli: '+money(row.commission.ownersEur,'EUR')));
+    }
     if(row.decision){card.append(el('small',row.choice+' · '+money(row.booked,'PLN')));return;}
-    const pick=el('button','Wybierz pozycję'), input=el('input'), label=el('label','Kwota do budżetu w PLN');
+    const pick=el('button','Wybierz pozycję'), input=el('input');
+    const label=el('label',row.commission?'Wartość prowizji w budżecie (PLN)':'Kwota do budżetu w PLN');
+    if(row.commission?.pln != null){
+      input.value=row.commission.pln.toFixed(2).replace('.',',');
+      input.readOnly=true;
+    }
     const save=el('button','Zapisz przypisanie'), status=el('small');
     input.inputMode='decimal';input.placeholder='0,00';label.append(input);label.className='fx-book-amount';status.setAttribute('role','status');
     let selected,busy=false;

@@ -62,5 +62,18 @@ const api={
   assert.equal(data[1][8],51.99);
   await assert.rejects(()=>Revolut.assign(api,sale,target,'50,00'));
   await assert.rejects(()=>Revolut.assign(api,ledger.items[1],target,'8,80'));
+  const split = ['rev_commission',serial('2026-01-08'),'12:00','Wpływ','Sprzedaż w imieniu właścicieli',42,null,'Do przypisania',null,null,4,38,16.84];
+  data.push(split);
+  const commission = (await Revolut.records(api)).items.at(-1);
+  assert.equal(commission.eur,42);
+  assert.equal(commission.amountCents,400);
+  assert.equal(commission.commission.ownersEur,38);
+  await assert.rejects(()=>Revolut.assign(api,commission,target,'176,82'));
+  await Revolut.assign(api,commission,target,'16,84');
+  await Revolut.assign(api,commission,target,'16,84');
+  assert.equal(split[8],16.84);
+  assert.equal(split[5],42);
+  split[11]=37;
+  await assert.rejects(()=>Revolut.records(api),/podział wpływu/);
   console.log('PASS: manual EUR income, expense, both exchange legs, explicit PLN valuation and replay-safe allocation.');
 })().catch(e=>{console.error(e);process.exitCode=1;});
