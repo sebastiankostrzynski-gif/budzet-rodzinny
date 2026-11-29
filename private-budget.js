@@ -200,6 +200,18 @@
     return {...snapshot, periods:snapshot.periods.map(p => result.get(p.key) || p)};
   }
 
+  window.readErsteEuroBalance = async function(year) {
+    if (!['owner','viewer'].includes(window.budgetViewerRole) || !token || Date.now() >= expires)
+      throw Error('Sesja wygasła.');
+    const range = encodeURIComponent("'Wykonanie " + year + "'!T1:W60");
+    const response = await fetch('https://sheets.googleapis.com/v4/spreadsheets/' + testFileId + '/values/' + range + '?valueRenderOption=UNFORMATTED_VALUE',
+      {headers:{Authorization:'Bearer ' + token}, cache:'no-store', redirect:'error'});
+    if (!response.ok) throw Error('Nie udało się pobrać salda EUR.');
+    const rows = (await response.json()).values || [];
+    const matches = rows.filter(([name,,,currency]) => /^(?:konto )?(?:Santander|Erste) EUR$/i.test(String(name).trim()) && currency === 'EUR');
+    return matches.length === 1 && typeof matches[0][2] === 'number' ? matches[0][2] : null;
+  };
+
   const familyLoanRange=encodeURIComponent("'Zobowiązania dodatkowe'!A2:J");
   window.familyLoanApi={
     async read(){
