@@ -1,0 +1,66 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const source = fs.readFileSync(path.join(__dirname,'../revolut-eur.js'),'utf8');
+const Revolut = vm.runInNewContext(source+'\nRevolutEUR',{crypto:require('node:crypto').webcrypto,TextEncoder});
+const sheetId=4, targetId=17;
+const serial = iso => Date.parse(iso+'T00:00:00Z')/86400000+25569;
+const cell = value => ({effectiveValue:typeof value==='number'?{numberValue:value}:{stringValue:value}});
+const data = [['ID'],['rev_seed',serial('2026-01-05'),'10:15','Wpływ','Sprzedaż',12,null,'Do przypisania']];
+const names = new Set();
+let formula='=2+3', loseReceipt=false;
+const api={
+  cents:text=>/^\d+(?:[,.]\d{1,2})?$/.test(text)?Math.round(Number(text.replace(',','.'))*100):null,
+  values:async()=>({values:[[serial('2026-01-01'),5]]}),
+  cells:async ranges=>{
+    if(ranges[0].includes('Operacje Revolut EUR'))return [{properties:{sheetId},data:[{rowData:data.map(row=>({values:row.map(v=>v==null?{}:cell(v))}))}]}];
+    return [{properties:{sheetId:targetId},data:[
+      {startRow:2,startColumn:1,rowData:[{values:[cell(serial('2026-01-01'))]}]},
+      {startRow:7,rowData:[{values:[{formattedValue:'- Sprzedaż'}]}]},
+      {startRow:7,startColumn:1,rowData:[{values:[{userEnteredValue:{formulaValue:formula},effectiveValue:{numberValue:5}}]}]}
+    ]}];
+  },
+  replace:async(target,old,next)=>{if(old!==formula)return false;formula=next;return true;},
+  request:async(path,opts)=>{
+    const requests=JSON.parse(opts.body).requests;
+    const receipt=requests[0].addNamedRange.namedRange.name;
+    if(names.has(receipt))throw Error('duplicate');
+    names.add(receipt);
+    const write=requests[1].appendCells||requests[1].updateCells;
+    const vals=write.rows[0].values.map(c=>c.userEnteredValue?.stringValue??c.userEnteredValue?.numberValue??null);
+    if(requests[1].appendCells)data.push(vals);
+    else data[write.range.startRowIndex].splice(7,2,...vals);
+    if(loseReceipt){loseReceipt=false;throw Error('response lost');}
+    return {replies:[{},{}]};
+  }
+};
+(async()=>{
+  const draft={date:'2026-01-06',time:'12:10',eur:'2,00',pln:'8,80',type:'EUR → PLN',description:''};
+  loseReceipt=true;
+  await Revolut.add(api,draft);
+  await Revolut.add(api,draft);
+  assert.equal(data.length,3);
+  assert.deepEqual(data[2].slice(5,8),[-2,8.8,'Wymiana']);
+  await assert.rejects(()=>Revolut.add(api,{...draft,date:'2025-12-31'}));
+  await assert.rejects(()=>Revolut.add(api,{...draft,pln:''}));
+  await Revolut.add(api,{...draft,type:'PLN → EUR',time:'12:12',eur:'1.01',pln:'4,50'});
+  await Revolut.add(api,{...draft,type:'Wydatek',eur:'3,21',description:'Sklep'});
+  assert.deepEqual(data[3].slice(5,8),[1.01,-4.5,'Wymiana']);
+  assert.deepEqual(data[4].slice(5,8),[-3.21,null,'Do przypisania']);
+  const ledger=await Revolut.records(api), sale=ledger.items[0];
+  const target={sheet:'T2 Bonusy i inne wpływy',label:'- Sprzedaż',key:'test-target|17|8|2026-01'};
+  await assert.rejects(()=>Revolut.assign(api,sale,target,''));
+  loseReceipt=true;
+  await Revolut.assign(api,sale,target,'51,99');
+  const postedFormula=formula, count=names.size;
+  await Revolut.assign(api,sale,target,'51,99');
+  assert.equal(names.size,count);
+  assert.equal(formula,postedFormula);
+  assert.match(formula,/^=\(2\+3\)\+IF\(AND\(/);
+  assert.match(formula,/\$I\$2/);
+  assert.equal(data[1][8],51.99);
+  await assert.rejects(()=>Revolut.assign(api,sale,target,'50,00'));
+  await assert.rejects(()=>Revolut.assign(api,ledger.items[1],target,'8,80'));
+  console.log('PASS: manual EUR income, expense, both exchange legs, explicit PLN valuation and replay-safe allocation.');
+})().catch(e=>{console.error(e);process.exitCode=1;});

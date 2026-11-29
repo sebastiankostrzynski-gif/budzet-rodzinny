@@ -200,6 +200,9 @@
     return {...snapshot, periods:snapshot.periods.map(p => result.get(p.key) || p)};
   }
 
+  const revolutApi = {request:portfolioRequest, cells:creditCells, replace:creditReplace, cents:portfolioCents,
+    values:name=>queueSheets(encodeURIComponent(name)+'?valueRenderOption=UNFORMATTED_VALUE')};
+
   async function readWalletEuroRows(year) {
     if (!['owner','viewer'].includes(window.budgetViewerRole) || !token || Date.now() >= expires)
       throw Error('Sesja wygasła.');
@@ -244,7 +247,9 @@
         const amount = openingAmount.toLocaleString('pl-PL', {minimumFractionDigits:2, maximumFractionDigits:2});
         details.push('BO ' + day + ' · ' + amount + ' EUR');
       }
-      result.push({name:[name, ...details].join(' · '), amount:native?.amount ?? (Number.isFinite(balance) ? balance : null), currency:'EUR'});
+      const sheetAmount = Number.isFinite(balance) ? balance : null;
+      const amount = name === 'Revolut EUR' ? sheetAmount ?? native?.amount : native?.amount ?? sheetAmount;
+      result.push({name:[name, ...details].join(' · '), amount:amount ?? null, currency:'EUR'});
     }
     return result;
   };
@@ -972,7 +977,10 @@
     return {byKey,incomeCommands};
   }
   async function readPhoneQueue() {
-    const [snapshot, commands, trLedger, credits] = await Promise.all([queueSheets(queueRange('1:1')),queueSheets(queueRange('A2:D')),readTradeLedger(),readCardCredits().catch(() => null)]);
+    const [snapshot, commands, trLedger, credits, revolut] = await Promise.all([
+      queueSheets(queueRange('1:1')),queueSheets(queueRange('A2:D')),readTradeLedger(),
+      readCardCredits().catch(() => null), RevolutEUR.records(revolutApi).catch(() => null)
+    ]);
     const transfers=tradeLedgerEntries(trLedger.values);
     const [tag, stamp, parts, ...chunks] = snapshot.values[0];
     if (tag !== 'QUEUE_V1' || !Number.isInteger(+parts) || +parts < 1 || chunks.length < +parts)
@@ -980,15 +988,18 @@
     const bytes = Uint8Array.from(atob(chunks.slice(0,+parts).join('')), c => c.charCodeAt(0));
     const data = await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).json();
     const {byKey,incomeCommands}=assignmentCommands(commands.values || []);
-    if (!data.income && credits?.length) data.income={rows:[],categories:[]};
+    const fxRows = revolut?.items || [];
+    if (!data.income && (credits?.length || fxRows.some(r=>r.type==='Wpływ'))) data.income={rows:[],categories:[]};
     data.creditReadFailed = !credits;
     if (data.income?.rows) {
       for(const row of data.income.rows) if(identifyTradeTransfer(row,transfers,true)) row.tradeTransfer=true;
       await markSettledRedemptions(data.income.rows);
-      data.income.rows = mergeCardCredits(reconcileIncomeRows(data.income.rows, incomeCommands),credits || []);
+      data.income.rows = [...fxRows.filter(r=>r.type==='Wpływ'),
+        ...mergeCardCredits(reconcileIncomeRows(data.income.rows, incomeCommands),credits || [])];
     }
     const rows = data.rows.filter(r => !r.bridgeArchived);
     await reconcileExpenseRows(rows,transfers);
+    rows.push(...fxRows.filter(r=>r.type==='Wydatek'));
     const pending = rows.filter(r => !r.decision && !r.postedEvidence && !r.bridgeBlocked &&
       (!byKey.has(r.key) || byKey.get(r.key).result?.startsWith('Błąd')));
     for(const row of rows){
@@ -998,7 +1009,7 @@
         localStorage.removeItem(assignmentPrefix+row.key);
     }
     observeCardDecisions(rows);
-    return {data,rows,pending,byKey,incomeCommands,stamp,transfers};
+    return {data,rows,pending,byKey,incomeCommands,stamp,transfers,fxRows,fxReadFailed:!revolut};
   }
   function applyPublishedTargets(manual, published) {
     if (!Array.isArray(published.existingRows) || !Array.isArray(published.expenseSheets))
@@ -1605,6 +1616,14 @@
       modes.append(expenses,incomes); advanced.append(links);root.append(head);
       mountSettlementControl(root);
       root.append(modes,tabs,list,status,advanced);
+      const addRevolut=make('button','Dodaj operację Revolut EUR');
+      addRevolut.type='button';addRevolut.className='fx-add';
+      addRevolut.onclick=()=>RevolutEUR.entryForm(revolutApi,fxSaved);
+      tabs.before(addRevolut);
+      function fxSaved(message){
+        status.textContent=message;
+        window.dispatchEvent(new Event('budget-assignment-saved'));
+      }
       const progressNote=make('p');
       progressNote.className='assignment-progress';
       progressNote.setAttribute('role','status');list.before(progressNote);
@@ -1770,6 +1789,15 @@
         const editors=keepEditors && !income && !history
           ? new Map(Array.from(list.querySelectorAll('[data-expense-key]'),card=>[card.dataset.expenseKey,card])) : new Map();
         list.replaceChildren();
+        if(state.fxReadFailed)list.append(make('p','Nie udało się odczytać operacji Revolut EUR. Wybierz „Odśwież”.'));
+        if(history && state.fxRows?.some(r=>r.type.includes('→'))){
+          const swaps=make('details');swaps.append(make('summary','Wymiany Revolut EUR'));
+          for(const swap of state.fxRows.filter(r=>r.type.includes('→')).slice().reverse()){
+            const fmt=(value,currency)=>value.toLocaleString('pl-PL',{style:'currency',currency,signDisplay:'always'});
+            swaps.append(make('p',swap.date+' · '+swap.type+' · '+fmt(swap.eur,'EUR')+' / '+fmt(swap.pln,'PLN')));
+          }
+          list.append(swaps);
+        }
         renderBankAlertArchive();
         if(income){progress();renderIncome();return;}
         if(history)list.append(tradeFundingPanel());
@@ -1789,6 +1817,11 @@
           if(!history)card.dataset.expenseKey=row.key;
           card.className='phone-expense';
           card.append(make('strong',row.description), make('b',new Intl.NumberFormat('pl-PL',{style:'currency',currency:row.currency||'PLN',useGrouping:true}).format(row.amountCents/100)), make('small',[row.date,row.accountLabel||row.account||row.sourceLabel].filter(Boolean).join(' · ')));
+          if(row.fx){
+            RevolutEUR.cardActions(revolutApi,card,row,state.data,fxSaved);
+            list.append(card);
+            continue;
+          }
           if(history) {
             if(row.bridgeBlocked==='TRADE_REPUBLIC_TRANSFER'){card.append(make('p','Zasilenie Trade Republic'));list.append(card);continue;}
             card.append(make('p',row.postedEvidence?'Zaksięgowano':row.bridgeBlocked==='XTB_PENDING_MATCH'?'Oczekuje na uzgodnienie z wpłatą XTB z maila':row.bridgeBlocked?'Do sprawdzenia':row.decision?.action==='DEFER'?'Odłożone':'Oczekuje na zaksięgowanie'));
@@ -1980,7 +2013,8 @@
         for(const row of visible) {
           const card=make('article'), command=state.incomeCommands.get(row.key);
           card.className='phone-expense';list.append(card);
-          card.append(make('strong',row.merchant),make('b',new Intl.NumberFormat('pl-PL',{style:'currency',currency:'PLN'}).format(row.amountCents/100)),make('small',row.date+' · '+row.account));
+          card.append(make('strong',row.merchant),make('b',new Intl.NumberFormat('pl-PL',{style:'currency',currency:row.currency||'PLN'}).format(row.amountCents/100)),make('small',row.date+' · '+row.account));
+          if(row.fx){RevolutEUR.cardActions(revolutApi,card,row,state.data,fxSaved);continue;}
           if(row.cardCredit){renderCardCredit(card,row);continue;}
           if(row.tradeTransfer){card.append(make('p','Transfer z Trade Republic'));continue;}
           if(row.settledRedemption){card.append(make('p','Wykup obligacji · rozliczono'));continue;}
@@ -2066,7 +2100,7 @@
     try {
       const snapshot = publishedSnapshot?.pending ? publishedSnapshot : await phoneQueue();
       const {stamp} = snapshot;
-      if(snapshot.data.creditReadFailed || Date.now()-Date.parse(stamp)>20*60000)throw Error();
+      if(snapshot.data.creditReadFailed || snapshot.fxReadFailed || Date.now()-Date.parse(stamp)>20*60000)throw Error();
       const count=snapshot.pending.filter(r=>{const j=storedAssignment(r.key);return !j||j.phase==='error';}).length + pendingIncome(snapshot).length;
       badge.textContent = String(count);
       badge.hidden = count === 0;

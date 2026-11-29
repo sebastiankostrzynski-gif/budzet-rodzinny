@@ -1,0 +1,189 @@
+'use strict';
+
+const RevolutEUR = (() => {
+  const tab = 'Operacje Revolut EUR';
+  const pending = 'Do przypisania';
+  const types = ['Wpływ', 'Wydatek', 'EUR → PLN', 'PLN → EUR'];
+  const dayMs = 86400000;
+  const epoch = Date.UTC(1899, 11, 30);
+  const dateText = day => new Date(epoch + day * dayMs).toISOString().slice(0, 10);
+  const serial = date => (Date.parse(date + 'T00:00:00Z') - epoch) / dayMs;
+  const quote = s => "'" + s.replace(/'/g, "''") + "'";
+  const asCell = v => v == null ? {} : {userEnteredValue: typeof v === 'number' ? {numberValue:v} : {stringValue:v}};
+  const range = (sheetId,r,c,w=1,h=1) => ({sheetId,startRowIndex:r-1,endRowIndex:r-1+h,startColumnIndex:c,endColumnIndex:c+w});
+  const put = (where,values) => ({updateCells:{range:where,rows:[{values:values.map(asCell)}],fields:'userEnteredValue'}});
+  const reserve = (name,where) => ({addNamedRange:{namedRange:{name,range:where}}});
+  const batch = (api,requests) => api.request(':batchUpdate',{method:'POST',body:JSON.stringify({requests})});
+  const el = (tag,text) => Object.assign(document.createElement(tag),{textContent:text || ''});
+  const money = (value,currency) => value.toLocaleString('pl-PL',{style:'currency',currency});
+
+  async function records(api) {
+    const [sheet] = await api.cells([quote(tab)+'!A1:I']);
+    const items = [], ids = new Set();
+    const rows = sheet.data[0].rowData || [];
+    for (let i=1;i<rows.length;i++) {
+      const [id,day,time,type,description,eur,pln,choice,booked] = (rows[i].values||[]).map(c=>
+        c.effectiveValue?.numberValue ?? c.effectiveValue?.stringValue);
+      if (!id) continue;
+      if (!/^rev_[a-zA-Z0-9_]+$/.test(id) || ids.has(id) || !Number.isInteger(day) ||
+          !types.includes(type) || !Number.isFinite(eur) || !eur || !choice) throw Error('Sprawdź rejestr operacji Revolut EUR.');
+      ids.add(id);
+      const decision = choice===pending ? null : {sheetName:choice,description:choice};
+      items.push({id,key:id,day,date:dateText(day),time:time||'',type,description,merchant:description,eur,pln,booked,
+        amountCents:Math.round(Math.abs(eur)*100),currency:'EUR',account:'Revolut EUR',accountLabel:'Revolut EUR',
+        fx:true,choice,decision,postedEvidence:decision,ledgerRow:i+1});
+    }
+    return {items,sheetId:sheet.properties.sheetId};
+  }
+
+  async function add(api, input) {
+    const latest = await records(api);
+    const day = serial(input.date), cents=api.cents(input.eur), plnCents=api.cents(input.pln||'');
+    const kind = types.indexOf(input.type), exchange=kind>=2;
+    const description = input.description.trim() || (exchange ? 'Wymiana '+input.type : '');
+    const today = new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Warsaw'}).format(new Date());
+    const opening = (await api.values('Revolut_EUR_BO')).values?.[0]?.[0];
+    if (!Number.isInteger(day) || dateText(day)!==input.date || !Number.isInteger(opening) || day<opening || input.date>today ||
+        !cents || kind<0 || !description || (exchange && !plnCents) ||
+        (input.time && !/^([01]\d|2[0-3]):[0-5]\d$/.test(input.time))) throw Error('Sprawdź datę, opis i kwoty operacji.');
+    const eur=cents/100*([1,2].includes(kind)?-1:1);
+    const pln=exchange?plnCents/100*(kind===2?1:-1):null;
+    const normalized = s=>String(s).trim().toLocaleLowerCase('pl').replace(/\s+/g,' ');
+    const similar=latest.items.filter(r=>r.day===day && r.type===input.type && r.eur===eur && (r.pln??null)===pln);
+    const match=similar.find(r=>(!input.time || r.time===input.time) && (exchange || normalized(r.description)===normalized(description)));
+    if(match) return 'Ta operacja jest już zapisana.';
+    if(!input.time && similar.length)throw Error('W tym dniu jest już operacja na tę kwotę. Sprawdź historię lub podaj godzinę odrębnej operacji.');
+    const key=JSON.stringify([input.date,input.time,input.type,cents,exchange?plnCents:null,exchange?'':normalized(description)]);
+    const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(key));
+    const id='rev_'+Array.from(new Uint8Array(digest),v=>v.toString(16).padStart(2,'0')).join('');
+    const cells=[id,day,input.time,input.type,description,eur,pln,exchange?'Wymiana':pending];
+    try {
+      await batch(api,[reserve('FX_ADD_'+id,range(latest.sheetId,1,0)),
+        {appendCells:{sheetId:latest.sheetId,rows:[{values:cells.map(asCell)}],fields:'userEnteredValue'}}]);
+    } catch(e) {
+      if(!(await records(api)).items.some(r=>r.id===id))throw e;
+    }
+    return exchange?'Zapisano wymianę.':'Dodano do przypisania.';
+  }
+
+  async function incomeTargets(api, data, month) {
+    const published=new Set(data.income?.categories || []);
+    const sheets=[...new Set([...published].filter(x=>/^T[123] /.test(x)).map(x=>x.split(' → ')[0]))];
+    if(!sheets.length)throw Error('Brak listy kategorii wpływów. Odśwież kolejkę.');
+    const result=await api.cells(sheets.map(s=>quote(s)+'!A3:A'));
+    const targets=[];
+    for(const sheet of result) {
+      let section='';
+      for(const [i,row] of (sheet.data[0].rowData||[]).entries()){
+        const label=(row.values?.[0]?.formattedValue||'').trim(), name=sheet.properties.title;
+        if(!label)continue;
+        if(!published.has(name+' → '+label)){if(!label.startsWith('-'))section=label;continue;}
+        if(label==='- Zwroty na kartę ujęte jako wpływ')continue;
+        targets.push({sheet:name,label,sectionName:section,month,key:['test-target',sheet.properties.sheetId,i+3,month].join('|')});
+      }
+    }
+    return targets;
+  }
+
+  // Sheets Find/Replace does not match an empty cell. Initialize it without
+  // overwriting a number or formula entered since the read. The private staging
+  // pair and the restore are in one atomic Sheets batch (blanks sort last).
+  async function initializeEmpty(api,cell,ledgerId) {
+    const scratch = range(ledgerId,1,9,1,2), first=range(ledgerId,1,9), second=range(ledgerId,2,9);
+    const replace=(find,replacement)=>({findReplace:{range:cell,find,replacement,searchByRegex:true,includeFormulas:true,matchCase:true}});
+    const copy=(source,destination)=>({copyPaste:{source,destination,pasteType:'PASTE_VALUES'}});
+    await batch(api,[replace('^=','AFXFORM_'),put(first,['ZZFXEMPTY']),copy(cell,second),
+      {sortRange:{range:scratch,sortSpecs:[{dimensionIndex:9,sortOrder:'ASCENDING'}]}},copy(first,cell),
+      replace('^AFXFORM_','='),replace('^ZZFXEMPTY$','=0'),{updateCells:{range:scratch,fields:'userEnteredValue'}}]);
+  }
+
+  async function assign(api,row,target,pln) {
+    const cents=api.cents(pln);
+    const parts=/^test-target\|(\d+)\|(\d+)\|(\d{4}-\d{2})$/.exec(target.key);
+    if(!cents||!parts||parts[3]!==row.date.slice(0,7))throw Error('Sprawdź pozycję i kwotę w PLN.');
+    const month=Number(parts[3].slice(5)), col=String.fromCharCode(65+month), n=Number(parts[2]);
+    const sheet=quote(target.sheet)+'!', address=sheet+col+n;
+    const fresh=await records(api), item=fresh.items.find(x=>x.id===row.id);
+    const choice=target.sheet+' → '+target.label+' ['+col+n+']';
+    if(!item || !['Wpływ','Wydatek'].includes(item.type))throw Error('Nie znaleziono operacji do przypisania.');
+    const alreadyPosted=item.choice===choice && Math.round(item.booked*100)===cents;
+    if(!alreadyPosted && item.choice!==pending)throw Error('Operacja została już przypisana. Odśwież historię.');
+    const allowedSheet=item.type==='Wpływ'?/^T[123] /:/^T(?:[4-9]|1[0-5]) /;
+    if(!allowedSheet.test(target.sheet))throw Error('Wybierz pozycję właściwą dla tego rodzaju operacji.');
+    const check=async()=>{
+      const [s]=await api.cells([sheet+col+'3',sheet+'A'+n,address]);
+      const cell=(r,c)=>s.data.find(d=>(d.startRow||0)===r-1 && (d.startColumn||0)===c)?.rowData?.[0]?.values?.[0];
+      const period=cell(3,month)?.effectiveValue?.numberValue;
+      if(s.properties.sheetId!==Number(parts[1]) || !Number.isInteger(period) || dateText(period).slice(0,7)!==parts[3] ||
+          cell(n,0)?.formattedValue?.trim()!==target.label.trim())throw Error('Zmieniła się pozycja lub miesiąc budżetu. Odśwież listę.');
+      return cell(n,month);
+    };
+    const dest=range(Number(parts[1]),n,month), line=item.ledgerRow, source=quote(tab)+'!';
+    const safe=s=>s.replace(/"/g,'""');
+    const term='IF(AND('+source+'$A$'+line+'="'+safe(item.id)+'";'+source+'$H$'+line+'="'+safe(choice)+'");'+source+'$I$'+line+';0)';
+    let value=await check();
+    if(!value?.userEnteredValue){await initializeEmpty(api,dest,fresh.sheetId);value=await check();}
+    if(!value?.userEnteredValue?.formulaValue?.includes(term)){
+      if(!Number.isFinite(value?.effectiveValue?.numberValue))throw Error('Wybrana komórka nie zawiera kwoty.');
+      const formula=value.userEnteredValue.formulaValue, number=value.userEnteredValue.numberValue;
+      const base=formula?formula.slice(1):String(number).replace('.',',');
+      const next='=('+base+')+'+term;
+      const variants=formula?[formula]:[value.formattedValue,base,String(number)];
+      for(const old of new Set(variants))if(old && await api.replace(dest,old,next))break;
+      if(!(await check())?.userEnteredValue?.formulaValue?.includes(term))throw Error('Pozycja zmieniła się podczas zapisu. Spróbuj ponownie.');
+    }
+    // Competing choices can install dormant terms. Only one receipt can activate
+    // a term and the PLN amount, together, without touching the EUR movement.
+    if(alreadyPosted)return;
+    try{await batch(api,[reserve('FX_POST_'+item.id,dest),put(range(fresh.sheetId,line,7,2),[choice,cents/100])]);}
+    catch(e){
+      const after=(await records(api)).items.find(x=>x.id===item.id);
+      if(after?.choice!==choice || Math.round(after?.booked*100)!==cents)throw e;
+    }
+  }
+
+  function entryForm(api,onSaved) {
+    const dialog=el('dialog');dialog.className='fx-dialog';dialog.setAttribute('aria-label','Operacja Revolut EUR');
+    dialog.innerHTML='<form><h2>Dodaj operację Revolut EUR</h2><label>Rodzaj<select name="type"></select></label><label>Data<input name="date" type="date" required></label><label>Godzina (opcjonalnie)<input name="time" type="time"></label><label>Kwota w EUR<input name="eur" inputmode="decimal" required placeholder="0,00"></label><label hidden>Kwota wymiany w PLN<input name="pln" inputmode="decimal" placeholder="0,00"></label><label>Opis<input name="description" maxlength="200" placeholder="Sklep, nadawca lub tytuł"></label><p role="status"></p><button type="submit">Zapisz operację</button> <button type="button" data-close>Zamknij</button></form>';
+    const form=dialog.querySelector('form'), fields=form.elements, status=form.querySelector('[role=status]'), save=form.querySelector('[type=submit]');
+    const close=form.querySelector('[data-close]');
+    for(const t of types)fields.type.add(new Option(t,t));
+    fields.date.value=fields.date.max=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Warsaw'}).format(new Date());
+    fields.type.onchange=()=>{const swap=types.indexOf(fields.type.value)>=2;fields.pln.parentElement.hidden=!swap;fields.pln.required=swap;fields.description.required=!swap;};
+    fields.type.onchange();close.onclick=()=>dialog.close();
+    dialog.addEventListener('cancel',e=>{if(save.disabled)e.preventDefault()});
+    dialog.addEventListener('close',()=>dialog.remove(),{once:true});
+    form.onsubmit=async e=>{
+      e.preventDefault();if(save.disabled)return;
+      save.disabled=close.disabled=true;status.textContent='Zapisywanie…';
+      try{const msg=await add(api,Object.fromEntries(new FormData(form)));dialog.close();onSaved(msg);}
+      catch(err){status.textContent=err.message;}
+      finally{save.disabled=close.disabled=false;}
+    };
+    document.body.append(dialog);dialog.showModal();
+  }
+
+  function cardActions(api,card,row,data,onSaved) {
+    if(row.decision){card.append(el('small',row.choice+' · '+money(row.booked,'PLN')));return;}
+    const pick=el('button','Wybierz pozycję'), input=el('input'), label=el('label','Kwota do budżetu w PLN');
+    const save=el('button','Zapisz przypisanie'), status=el('small');
+    input.inputMode='decimal';input.placeholder='0,00';label.append(input);label.className='fx-book-amount';status.setAttribute('role','status');
+    let selected,busy=false;
+    const validate=()=>{save.disabled=busy||!selected||!api.cents(input.value);};input.oninput=validate;
+    pick.onclick=async()=>{
+      pick.disabled=true;
+      try{const month=row.date.slice(0,7), targets=row.type==='Wpływ'?await incomeTargets(api,data,month):data.existingRows;
+        const items=BudgetPicker.index(targets,month);
+        if(!items.length)throw Error('Brak pozycji budżetu dla tego miesiąca.');
+        BudgetPicker.open(items,{recent:[],suggested:[],frequency:new Map()},t=>{selected=t;pick.textContent=t.path;validate();});
+      }catch(e){status.textContent=e.message;}finally{pick.disabled=false;}
+    };
+    save.onclick=async()=>{
+      if(save.disabled)return;busy=true;validate();pick.disabled=input.disabled=true;status.textContent='Zapisywanie…';
+      try{await assign(api,row,selected,input.value);onSaved('Zaksięgowano przypisanie Revolut EUR.');}
+      catch(e){status.textContent=e.message;}finally{busy=false;pick.disabled=input.disabled=false;validate();}
+    };
+    validate();card.append(pick,label,save,status);
+  }
+  return {records,entryForm,cardActions,add,assign};
+})();

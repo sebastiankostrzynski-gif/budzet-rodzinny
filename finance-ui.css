@@ -121,3 +121,14 @@ button,input,select,textarea{font-family:inherit}
 }
 .pick-category::after { content: '›'; }
 .pick-sheet section .pick-option { grid-template-columns: minmax(0, 1fr); box-sizing: border-box; }
+
+.fx-dialog {width:min(92vw,25rem);max-height:85dvh;overflow:auto;padding:20px;border:1px solid #d6ded6;border-radius:18px;color:#173d31;background:#fffefa;font:inherit}
+.fx-dialog::backdrop {background:#10251c66}
+.fx-dialog h2 {margin:0 0 16px;font-size:1.2rem}
+.fx-dialog label,.fx-book-amount {display:block;margin:8px 0;font-size:14px}
+.fx-dialog label[hidden] {display:none}
+.fx-dialog input,.fx-dialog select,.fx-book-amount input {display:block;box-sizing:border-box;width:100%;padding:9px;border:1px solid #a7b6aa;border-radius:8px;background:white;color:inherit;font:16px system-ui}
+.fx-dialog button,.fx-add {padding:10px 14px;border:1px solid #acbcae;border-radius:10px;background:#f3f7f3;color:#17432d;font:inherit;cursor:pointer}
+.fx-dialog button[type=submit] {background:#174d35;color:white}
+.fx-add {margin:7px 0}
+.fx-book-amount {grid-column:1/-1}
