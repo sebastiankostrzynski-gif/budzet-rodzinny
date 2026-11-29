@@ -1731,7 +1731,7 @@ body.amounts-hidden .history-chart{visibility:hidden}
 </style>
 
 <style>.form-return-status:empty{display:none}</style>
-<link rel="stylesheet" href="./finance-ui.css"><link rel="stylesheet" href="./loan-terms.css"><script src="./new-loans.js"></script><script src="./budget-plan.js"></script><script src="./budget-picker.js"></script></head>
+<link rel="stylesheet" href="./finance-ui.css"><link rel="stylesheet" href="./loan-terms.css"><script src="./new-loans.js"></script><script src="./budget-plan.js"></script><script src="./budget-picker.js"></script><style>.wallet-brand-label{position:relative;padding-inline-start:2.45rem;min-height:1.85rem;align-content:center}.wallet-bank-mark{position:absolute;inset-inline-start:0;top:50%;transform:translateY(-50%);display:grid;place-items:center;width:1.85rem;height:1.85rem;border-radius:.55rem;font:700 .95rem/1 system-ui;letter-spacing:-.05em}</style></head>
 
 
 <body>
@@ -5874,15 +5874,24 @@ function openBalances_() {
   function refresh(){
     if(!status.isConnected || document.hidden || reading || !navigator.onLine)return;
     reading=true;
-    budgetApi.script.run.withSuccessHandler(data=>{
+    budgetApi.script.run.withSuccessHandler(async data=>{
+      const euroName = /^(?:konto )?(?:Erste|Santander) EUR$/i;
+      const accounts = data.accounts.slice();
+      if (!accounts.some(row => euroName.test(row.name) && row.currency === 'EUR')) {
+        const year = Number(new Intl.DateTimeFormat('en',{year:'numeric',timeZone:'Europe/Warsaw'}).format(new Date()));
+        const amount = typeof window.readErsteEuroBalance === 'function' ? await window.readErsteEuroBalance(year).catch(()=>null) : null;
+        const index = accounts.findIndex(row => euroName.test(row.name));
+        const euro = {name:'Erste EUR',amount,currency:'EUR'};
+        if (index < 0) accounts.push(euro); else accounts[index] = euro;
+      }
       reading=false;
       if(!status.isConnected)return;
     const groups=new Map();
-    for(const row of data.accounts){
+    for(const row of accounts){
       const [name, ...details]=String(row.name).split(/\s+·\s+/);
       const group=/karta kredytowa/i.test(name)?'Limit karty':/Trade Republic/i.test(name)?'Trade Republic':/gotówka/i.test(name)?'Gotówka':'Rachunki';
       if(!groups.has(group))groups.set(group,[]);
-      groups.get(group).push({name,details:details.join(' · '),amount:row.amount});
+      groups.get(group).push({name,details:details.join(' · '),amount:row.amount,currency:row.currency});
     }
     const fragment=document.createDocumentFragment();
     for(const title of ['Rachunki','Gotówka','Limit karty','Trade Republic']){
@@ -5892,8 +5901,22 @@ function openBalances_() {
       for(const row of groups.get(title)){
         const card=document.createElement('div'),label=document.createElement('div'),value=document.createElement('strong');
         card.className='wallet-row';label.textContent=row.name;
+        const brands = [
+          [/alior/i,'A','#773041','#fff3c8'], [/millennium/i,'m','#b80057','white'],
+          [/erste|santander|select/i,'E','#064476','white'], [/revolut/i,'R','#222333','white'],
+          [/oszczędności/i,'◆','#e0efe4','#226347'], [/julka/i,'J','#eee3f6','#684080'],
+          [/trade republic/i,'TR','#222','white'], [/gotówka/i,'▤','#ede8d7','#645025'],
+          [/karta kredytowa/i,'▰','#e4ebf0','#2e5065']
+        ];
+        const brand = brands.find(([pattern])=>pattern.test(row.name));
+        if (brand) {
+          const mark=document.createElement('span');
+          mark.className='wallet-bank-mark';mark.setAttribute('aria-hidden','true');
+          mark.textContent=brand[1];mark.style.backgroundColor=brand[2];mark.style.color=brand[3];
+          label.prepend(mark);label.classList.add('wallet-brand-label');
+        }
         if(row.details){const detail=document.createElement('small');detail.textContent=row.details;label.append(detail);}
-        value.textContent=row.amount==null?'Brak danych':formatPLN(row.amount);
+        value.textContent=row.amount==null?'Brak danych':row.currency === 'EUR' ? new Intl.NumberFormat('pl-PL',{minimumFractionDigits:2,maximumFractionDigits:2}).format(row.amount)+' EUR' : formatPLN(row.amount);
         card.append(label,value);section.append(card);
       }
       fragment.append(section);
@@ -6173,9 +6196,9 @@ function applyAmountPrivacy_(){
  for(const [node,original] of amountOriginal_){if(!node.isConnected){amountOriginal_.delete(node);continue;}if(!amountsHidden_){node.nodeValue=original;amountOriginal_.delete(node);}}
  for(const [el,attrs] of amountAttributes_){if(!el.isConnected){amountAttributes_.delete(el);continue;}if(!amountsHidden_){for(const [name,value] of Object.entries(attrs))el.setAttribute(name,value);amountAttributes_.delete(el);}}
  if(!amountsHidden_)return;
- for(const el of app.querySelectorAll('[title],[aria-label]')){for(const name of ['title','aria-label']){const value=el.getAttribute(name);if(value&&/\d.*(?:zł|%)/.test(value)){const saved=amountAttributes_.get(el)||{};saved[name]=value;amountAttributes_.set(el,saved);el.setAttribute(name,value.replace(/[+−-]?\d[\d \u00a0\u202f.,]*\s*(?:zł|%)/g,'••••'));}}}
+ for(const el of app.querySelectorAll('[title],[aria-label]')){for(const name of ['title','aria-label']){const value=el.getAttribute(name);if(value&&/\d.*(?:zł|EUR|%)/.test(value)){const saved=amountAttributes_.get(el)||{};saved[name]=value;amountAttributes_.set(el,saved);el.setAttribute(name,value.replace(/[+−-]?\d[\d \u00a0\u202f.,]*\s*(?:zł|EUR|%)/g,'••••'));}}}
  const walk=document.createTreeWalker(app,NodeFilter.SHOW_TEXT);let node;
- const money=/[+−-]?\d[\d \u00a0\u202f.,]*\s*(?:zł|%|tys\.|k\b)/g;
+ const money=/[+−-]?\d[\d \u00a0\u202f.,]*\s*(?:zł|EUR|%|tys\.|k\b)/g;
  while(node=walk.nextNode()){
   if(node.parentElement&&node.parentElement.closest('script,style,select'))continue;
   const value=node.nodeValue,replaced=value.replace(money,'••••');
