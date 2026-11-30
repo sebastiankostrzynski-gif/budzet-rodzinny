@@ -751,7 +751,7 @@
     return target.sheet+'!'+String.fromCharCode(65+Number(target.month.slice(5)))+parts[2];
   }
   function mergeIkzeMail(data, notices, movements, bookings, commands) {
-    const byId = new Map(), bankOwners = new Map(), knownAccounts = new Set(), knownTitles = new Set();
+    const byId = new Map(), bankOwners = new Map(), knownAccounts = new Set();
     function index(map,key,value) {
       if (!key) return;
       if (!map.has(key)) map.set(key,[]);
@@ -771,7 +771,6 @@
           r2Day(book[0][1])===r2Day(n[2]) && Math.round(book[0][4]*100)===n[6] && fingerprint(n) &&
           n[3]==='RACHUNEK' && n[4]==='DBIT' && n[5]==='R2' && n[7]==='PLN') {
         knownAccounts.add(fingerprint(n));
-        if(n[10]) knownTitles.add(JSON.stringify([fingerprint(n),n[10]]));
       }
       const bank = n[13]==='POTWIERDZONE W API' && bankKey(n[14]);
       if (bank) index(bankOwners,bank,n[0]);
@@ -784,8 +783,9 @@
           currency!=='PLN' || !Number.isSafeInteger(cents) || cents<=0 || !date) continue;
       const movs = byMail.get(id)||[], m = movs[0], key = 'external-mail|'+id;
       const explicit = /\bIKZE\b/i.test(n[11]);
-      if (!knownTitles.has(JSON.stringify([fingerprint(n),n[10]])) &&
-          !(explicit && (knownAccounts.has(fingerprint(n)) || (m && n[15]===id)))) continue;
+      // A verified external institution and account identify an outgoing payment.
+      // Its title may be masked or change; the owner still chooses the savings position.
+      if (!knownAccounts.has(fingerprint(n)) && !(explicit && m && n[15]===id)) continue;
       const bank = bankKey(m?.[4]), proof = n[13]==='POTWIERDZONE W API' && bankKey(n[14]);
       const aliases = [...new Set([key,bank,proof].filter(Boolean))];
       const existing = data.rows.filter(r=>aliases.includes(r.key));

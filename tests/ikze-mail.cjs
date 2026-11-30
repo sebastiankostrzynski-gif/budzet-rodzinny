@@ -29,7 +29,9 @@ function queue(n,m=[],b=[],rows=[],cmds=[]){
 assert.equal(queue([real]).pending[0].key,key);
 assert.equal(queue([real,independent]).pending.length,2);
 assert.equal(queue([notice(id,'previous','Przelew')]).pending.length,1);
-assert.equal(queue([notice(id,'other','Przelew')]).pending.length,0);
+assert.equal(queue([notice(id,'other','Przelew')]).pending.length,1);
+const unknown=notice(id,'other','Przelew');unknown[9]='different account';
+assert.equal(queue([unknown]).pending.length,0);
 assert.equal(queue([[...real.slice(0,4),'CRDT',...real.slice(5)]]).pending.length,0);
 assert.equal(queue([real],movements,[],[{key:bank,date:day,amountCents:150000,accountLabel:'R2',currency:'PLN'}]).pending[0].key,key);
 assert.equal(queue([real],movements,[booking(bank,'T4 Finansowe!L51')]).pending.length,0);
