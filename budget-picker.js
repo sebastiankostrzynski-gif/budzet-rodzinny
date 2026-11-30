@@ -25,7 +25,7 @@ const BudgetPicker=(()=>{
   }
   function index(rows,month){
     return rows.filter(r=>r.month===month&&clean(r.label)).map(r=>{
-      const path=[clean(r.sheet),clean(r.sectionName),clean(r.label)].filter(Boolean).join(' → ');
+      const path=ikzeLabel(r) || [clean(r.sheet),clean(r.sectionName),clean(r.label)].filter(Boolean).join(' → ');
       const words=fold(path).split(/[^a-z0-9]+/);
       if(ikzeLabel(r))words.push('oszczednosci');
       if(words.some(w=>w==='obuwie'||w==='buty'))words.push('obuwie','buty');
@@ -142,5 +142,5 @@ const BudgetPicker=(()=>{
     document.body.append(dialog);dialog.showModal();fit();viewport?.addEventListener('resize',fit);viewport?.addEventListener('scroll',fit);
     (browse?close:input).focus({preventScroll:true});
   }
-  return {index,search,recommendations,open,ikzeOptions,refundOptions};
+  return {index,search,recommendations,open,ikzeLabel,ikzeOptions,refundOptions};
 })();

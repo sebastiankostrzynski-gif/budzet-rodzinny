@@ -740,11 +740,96 @@
     return String(label||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/ł/gi,'l')
       .replace(/^Wydatek z maila:\s*/i,'').trim().match(/^XTB\s+SPOLKA\s+AKCYJNA\s*[-–]\s*(Julka|Olek)$/i)?.[1].toLowerCase();
   }
-  async function postedR2Payments(rows){
+  function r2Day(value) {
+    if (Number.isInteger(value) && value > 0 && value < 100000)
+      return new Date((value - 25569) * 86400000).toISOString().slice(0,10);
+    return /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : '';
+  }
+  function ikzeAddress(target) {
+    const parts = /^test-target\|(\d+)\|(\d+)\|(\d{4}-\d{2})$/.exec(target.key);
+    if (!parts || target.month !== parts[3]) return '';
+    return target.sheet+'!'+String.fromCharCode(65+Number(target.month.slice(5)))+parts[2];
+  }
+  function mergeIkzeMail(data, notices, movements, bookings, commands) {
+    const byId = new Map(), bankOwners = new Map(), knownAccounts = new Set(), knownTitles = new Set();
+    function index(map,key,value) {
+      if (!key) return;
+      if (!map.has(key)) map.set(key,[]);
+      map.get(key).push(value);
+    }
+    const byMail = new Map(), byBooking = new Map();
+    for (const n of notices) index(byId,n[0],n);
+    for (const movement of movements) index(byMail,movement[0],movement);
+    for (const b of bookings) index(byBooking,b[0],b);
+    const targets = new Set(data.existingRows.filter(t=>BudgetPicker.ikzeLabel(t)).map(t=>t.sheet+'!'+t.key.split('|')[2]));
+    const destination = address => String(address||'').replace(/!\$?[A-Z]+\$?(\d+)$/,'!$1');
+    const fingerprint = n => n[8] && n[9] && JSON.stringify([n[8],n[9]]);
+    function bankKey(value) { return value && 'bank-n26|'+String(value).replace(/^bank-n26\|/,''); }
+    for (const n of notices) {
+      const key = 'external-mail|'+n[0], book = byBooking.get(key);
+      if (book?.length===1 && book[0][3]==='POSTED_TEST_R2' && targets.has(destination(book[0][5])) &&
+          r2Day(book[0][1])===r2Day(n[2]) && Math.round(book[0][4]*100)===n[6] && fingerprint(n) &&
+          n[3]==='RACHUNEK' && n[4]==='DBIT' && n[5]==='R2' && n[7]==='PLN') {
+        knownAccounts.add(fingerprint(n));
+        if(n[10]) knownTitles.add(JSON.stringify([fingerprint(n),n[10]]));
+      }
+      const bank = n[13]==='POTWIERDZONE W API' && bankKey(n[14]);
+      if (bank) index(bankOwners,bank,n[0]);
+    }
+    for (const m of movements) if (m[4]) index(bankOwners,bankKey(m[4]),m[0]);
+    const months = new Set(data.existingRows.map(t=>t.month));
+    for (const n of notices) {
+      const [id,,,type,dir,account,cents,currency] = n, date = r2Day(n[2]);
+      if (!/^[a-f0-9]{16}$/.test(id) || type!=='RACHUNEK' || dir!=='DBIT' || account!=='R2' ||
+          currency!=='PLN' || !Number.isSafeInteger(cents) || cents<=0 || !date) continue;
+      const movs = byMail.get(id)||[], m = movs[0], key = 'external-mail|'+id;
+      const explicit = /\bIKZE\b/i.test(n[11]);
+      if (!knownTitles.has(JSON.stringify([fingerprint(n),n[10]])) &&
+          !(explicit && (knownAccounts.has(fingerprint(n)) || (m && n[15]===id)))) continue;
+      const bank = bankKey(m?.[4]), proof = n[13]==='POTWIERDZONE W API' && bankKey(n[14]);
+      const aliases = [...new Set([key,bank,proof].filter(Boolean))];
+      const existing = data.rows.filter(r=>aliases.includes(r.key));
+      const entries = aliases.flatMap(k=>byBooking.get(k)||[]);
+      if(entries.length && !months.has(date.slice(0,7)) && !existing.length)continue;
+      const decisions = existing.filter(r=>r.decision||r.bridgeArchived||r.postedEvidence||r.bridgeBlocked||r.targetNeedsReview);
+      const receipts = aliases.map(k=>commands.get(k)).filter(Boolean);
+      const active = receipts.filter(c=>!/^Błąd/i.test(c.result||''));
+      // An unlinked bank booking can require review, but cannot prove identity.
+      const payee=String(n[11]||'').replace(/^Wydatek z maila:\s*/i,'').split(' · ')[0].trim().toUpperCase();
+      const orphan=!bank && !proof && !entries.length && payee && bookings.some(b=>
+        String(b[0]).startsWith('bank-n26|') && !bankOwners.has(b[0]) &&
+        b[3]==='POSTED_TEST_R2' && r2Day(b[1])===date && Math.round(b[4]*100)===cents &&
+        String(b[2]||'').trim().toUpperCase()===payee);
+      const conflict = orphan || byId.get(id).length!==1 || movs.length>1 ||
+        (m && (m[2]!==dir || m[3]!==cents || r2Day(m[1])!==date || (m[4] && !m[6]))) ||
+        (bank && proof && bank!==proof) || aliases.some(k=>new Set(bankOwners.get(k)).size>1) ||
+        (n[15] && n[15]!==id) || !['POTWIERDZONE W API','OCZEKUJE NA POTWIERDZENIE API','ŚLAD W REJESTRZE'].includes(n[13]) ||
+        entries.length>1 || entries.some(b=>b[3]!=='POSTED_TEST_R2' || Math.round(b[4]*100)!==cents || !b[5]) ||
+        existing.some(r=>r.amountCents!==cents || r.currency!=='PLN' || r.accountLabel!=='R2') ||
+        decisions.length>1 || active.length>1;
+      if (conflict) {
+        for (const r of existing) { r.targetNeedsReview=true; r.bridgeBlocked='IKZE_REVIEW'; }
+        if (!existing.length && !data.rows.some(r=>r.key===key)) data.rows.push({key,date,currency,amountCents:cents,accountLabel:account,
+          description:n[11]||'Wpłata IKZE',bridgeBlocked:'IKZE_REVIEW',targetNeedsReview:true});
+        continue;
+      }
+      const row = decisions[0] || existing.find(r=>r.key===key) || existing[0] || {};
+      // Preserve the key of a decision already in flight in either source.
+      const stableKey = active[0]?.request.key || (decisions.length ? row.key : key);
+      const receipt = active[0] || receipts.find(c=>c.request.key===stableKey);
+      if (receipt) commands.set(stableKey,receipt);
+      Object.assign(row,{key:stableKey,date,currency,amountCents:cents,accountLabel:account,
+        description:n[11]||row.description||'Wpłata IKZE',ikzeMail:id,ikzeAliases:aliases});
+      if (entries.length) row.postedEvidence={status:entries[0][3],target:entries[0][5],amountCents:cents};
+      data.rows=data.rows.filter(r=>r===row || !aliases.includes(r.key));
+      if (!data.rows.includes(row)) data.rows.push(row);
+    }
+  }
+  async function postedR2Payments(rows, sources){
     const read=name=>queueSheets(encodeURIComponent("'"+name+"'!A2:G")+'?valueRenderOption=UNFORMATTED_VALUE').then(response=>response.values||[]);
     const bankRows=rows.filter(r=>r.key?.startsWith('bank-n26|'));
-    const [ledger,links,external]=await Promise.all([read('Automat konta R2 DEV'),read('Przelewy hipoteczne TEST'),
-      bankRows.length?read('Ruchy zewnętrzne R2 TEST'):[]]);
+    const [ledger,links,external]=await Promise.all([sources?.bookings || read('Automat konta R2 DEV'),read('Przelewy hipoteczne TEST'),
+      sources?.movements || (bankRows.length?read('Ruchy zewnętrzne R2 TEST'):[])]);
     const posted=new Map();
     for(const [key,,,status,amount,target] of ledger){
       if(status==='POSTED_TEST_R2' && target && typeof amount==='number')
@@ -852,7 +937,7 @@
       return {id:row.key,aliases:new Set([row.key]),account,date:row.date,cents:row.amountCents,card:true};
     }
   }
-  async function reconcileExpenseRows(rows, transfers){
+  async function reconcileExpenseRows(rows, transfers, sources){
     if (!transfers) transfers=tradeLedgerEntries((await readTradeLedger()).values);
     for (const row of rows) {
       const tr = identifyTradeTransfer(row,transfers);
@@ -860,7 +945,7 @@
     }
     const unchecked=rows.filter(row=>row.accountLabel==='R2' && row.bridgeBlocked!=='TRADE_REPUBLIC_TRANSFER' && !row.decision && !row.postedEvidence && !row.targetNeedsReview);
     if(unchecked.length){
-      const evidence=await postedR2Payments(unchecked);
+      const evidence=await postedR2Payments(unchecked,sources);
       for(const row of unchecked){
         if(evidence.has(row.key))row.postedEvidence=evidence.get(row.key);
         else if(evidence.possibleRepeats.has(row.key))row.bridgeBlocked='XTB_PENDING_MATCH';
@@ -905,6 +990,106 @@
       {findReplace:{range,find,replacement,matchCase:true,includeFormulas:true,matchEntireCell:true}}
     ]})});
     return res.replies?.[0]?.findReplace?.occurrencesChanged === 1;
+  }
+  function sameIkzePosting(row,request,targets) {
+    const target=targets.find(t=>t.key===request?.targetManualKey);
+    return !!target && row.postedEvidence?.target===ikzeAddress(target) &&
+      row.postedEvidence.amountCents===request.amountCents && row.date===request.date;
+  }
+  async function ikzeTargetState(target,date) {
+    const address=ikzeAddress(target), month=Number(date.slice(5,7)), tab=creditQuote(target.sheet)+'!';
+    if (!address || !BudgetPicker.ikzeLabel(target) || target.month!==date.slice(0,7))
+      throw Error('Sprawdź pozycję IKZE i miesiąc wpłaty.');
+    const [,gid,row]=target.key.split('|'), column=String.fromCharCode(65+month);
+    const ledger='Automat konta R2 DEV';
+    const sheets=await creditCells([tab+column+'3',tab+'A'+row,tab+column+row,creditQuote(ledger)+'!A1:G1']);
+    const sheet=sheets.find(s=>s.properties.title===target.sheet), book=sheets.find(s=>s.properties.title===ledger);
+    const cell=(r,c)=>sheet?.data.find(d=>(d.startRow||0)===r-1 && (d.startColumn||0)===c)?.rowData?.[0]?.values?.[0];
+    const headers=book?.data[0]?.rowData?.[0]?.values?.map(v=>v.effectiveValue?.stringValue);
+    if(sheet?.properties.sheetId!==Number(gid) || r2Day(cell(3,month)?.effectiveValue?.numberValue).slice(0,7)!==target.month ||
+       cell(Number(row),0)?.effectiveValue?.stringValue?.trim()!==target.label.trim() ||
+       headers?.join('|')!=='Id transakcji|Data|Opis|Status|Kwota PLN|Komórki|Źródło')
+      throw Error('Pozycja oszczędności lub rejestr R2 uległy zmianie. Odśwież dane.');
+    const value=cell(Number(row),month), source='ACCOUNT_EMAIL_IKZE_'+target.month.replace('-','_');
+    const l=creditQuote(ledger)+'!';
+    const term='SUMIFS('+l+'E:E;'+l+'G:G;"'+source+'";'+l+'F:F;"'+address+'";'+l+'D:D;"POSTED_TEST_R2")';
+    return {range:cellRange(Number(gid),Number(row),month),bookId:book.properties.sheetId,
+      address,source,term,value,formula:value?.userEnteredValue?.formulaValue||'',
+      seed:'IKZE_MONTH_'+gid+'_'+row+'_'+target.month.replace('-','_')};
+  }
+  function rangeLock(name,range) { return {addNamedRange:{namedRange:{name,range}}}; }
+  async function ikzeBatch(requests) {
+    return portfolioRequest(':batchUpdate',{method:'POST',body:JSON.stringify({requests})});
+  }
+  async function prepareIkzeMonth(target,date) {
+    let state=await ikzeTargetState(target,date);
+    for(let i=0;i<3 && !state.formula.includes(state.term);i++){
+      const {value,formula,term,range,seed}=state;
+      const number=value?.userEnteredValue?.numberValue;
+      if(value?.userEnteredValue && !formula && !Number.isFinite(number))
+        throw Error('Sprawdź zawartość miesięcznej pozycji IKZE.');
+      const base=formula?formula.slice(1):String(number||0).replace('.',',');
+      const next='=('+base+')+'+term;
+      if(!value?.userEnteredValue){
+        // Only one client may initialise this empty position for the month.
+        try { await ikzeBatch([rangeLock(seed,range),{updateCells:{range,fields:'userEnteredValue',
+          rows:[{values:[{userEnteredValue:{formulaValue:next}}]}]}}]); }
+        catch(error){if(error.status!==400)throw error;}
+      }else{
+        const candidates=formula?[formula]:[...new Set([value.formattedValue,String(number),base])];
+        for(const old of candidates) if(old && await creditReplace(range,old,next))break;
+      }
+      state=await ikzeTargetState(target,date);
+    }
+    if(!state.formula.includes(state.term) || !Number.isFinite(state.value?.effectiveValue?.numberValue))
+      throw Error('Pozycja IKZE wymaga sprawdzenia. Odśwież dane przed przypisaniem.');
+    return state;
+  }
+  async function deliverIkze(job) {
+    const req=job.request;
+    try {
+      const current=await readPhoneQueue();
+      const row=current.rows.find(r=>r.ikzeMail && r.ikzeAliases.includes(req.key));
+      const target=current.data.existingRows.find(t=>t.key===req.targetManualKey && t.sheet===req.sheetName);
+      if (!row || row.date!==req.date || row.amountCents!==req.amountCents || !target ||
+          target.month!==row.date.slice(0,7) || !BudgetPicker.ikzeLabel(target) ||
+          row.bridgeBlocked || row.targetNeedsReview) throw Error('Źródła wpłaty IKZE lub pozycja zmieniły się. Sprawdź historię.');
+      if (!row.postedEvidence) {
+        if(!current.pending.includes(row))throw Error('Wpłata ma już decyzję lub oczekujące polecenie. Sprawdź historię.');
+        const position=await prepareIkzeMonth(target,row.date);
+        const check=await readPhoneQueue();
+        const live=check.rows.find(r=>r.ikzeMail===row.ikzeMail);
+        if(!live || live.bridgeBlocked || live.targetNeedsReview || (!live.postedEvidence && !check.pending.includes(live)) ||
+           live.date!==row.date || live.amountCents!==row.amountCents)throw Error('Stan wpłaty zmienił się. Sprawdź historię.');
+        if(live.postedEvidence){
+          if(!sameIkzePosting(live,req,check.data.existingRows))throw Error('Wpłata ma już inne przypisanie.');
+        }else{
+          const key='external-mail|'+row.ikzeMail;
+          const cells=[key,row.date,row.description,'POSTED_TEST_R2',row.amountCents/100,position.address,position.source]
+            .map(v=>({userEnteredValue:typeof v==='number'?{numberValue:v}:{stringValue:v}}));
+          // The budget formula reads only these ledger rows. A replay, a second device
+          // or a later API alias cannot produce another increment for this email.
+          job.phase='sending';recordAssignment(job);
+          try {await ikzeBatch([rangeLock('R2_ASSIGN_'+row.ikzeMail,cellRange(position.bookId,1,0)),
+            {appendCells:{sheetId:position.bookId,rows:[{values:cells}],fields:'userEnteredValue'}}]);}
+          catch(error){if(error.status!==400)throw error;}
+        }
+        const after=await readPhoneQueue();
+        const posted=after.rows.find(r=>r.ikzeMail===row.ikzeMail);
+        if(!posted || !sameIkzePosting(posted,req,after.data.existingRows))
+          throw Error('Brak zgodnego potwierdzenia przypisania IKZE. Sprawdź historię.');
+      }else if(!sameIkzePosting(row,req,current.data.existingRows)){
+        throw Error('Ta wpłata ma już inne przypisanie. Sprawdź historię.');
+      }
+      const targetState=await ikzeTargetState(target,row.date);
+      if(!Number.isFinite(targetState.value?.effectiveValue?.numberValue))
+        throw Error('Wpłata widnieje w historii. Sprawdź wartość miesięcznej pozycji IKZE.');
+      job.phase='confirmed';recordAssignment(job);lastEditorData=null;
+      window.dispatchEvent(new Event('budget-assignment-saved'));
+    }catch(error){
+      if(!navigator.onLine || error instanceof TypeError || error.status===429 || error.status>=500)return;
+      job.phase='error';job.message=error.message;recordAssignment(job);
+    }
   }
   function refundChoice(target) {
     return target.key+' · '+target.sheet+' → '+target.label;
@@ -984,12 +1169,13 @@
     return {byKey,incomeCommands};
   }
   async function readPhoneQueue() {
-    const ranges=[queueRange('1:1'),queueRange('A2:D'),trLedgerRange];
+    const ranges=[queueRange('1:1'),queueRange('A2:D'),trLedgerRange,
+      ...["'Rejestr wiadomości Erste TEST'!A2:P","'Ruchy zewnętrzne R2 TEST'!A2:G","'Automat konta R2 DEV'!A2:G"].map(encodeURIComponent)];
     const [core, credits] = await Promise.all([
       portfolioRequest('/values:batchGet?valueRenderOption=UNFORMATTED_VALUE&'+ranges.map(r=>'ranges='+r).join('&')),
       readCardCredits().catch(() => null)
     ]);
-    const [snapshot, commands, trLedger]=core.valueRanges;
+    const [snapshot, commands, trLedger, notices, movements, bookings]=core.valueRanges;
     const transfers=tradeLedgerEntries(trLedger.values);
     const [tag, stamp, parts, ...chunks] = snapshot.values[0];
     if (tag !== 'QUEUE_V1' || !Number.isInteger(+parts) || +parts < 1 || chunks.length < +parts)
@@ -1008,14 +1194,21 @@
       data.income.rows = [...fxRows.filter(r=>r.type==='Wpływ'),
         ...mergeCardCredits(reconcileIncomeRows(data.income.rows, incomeCommands),credits || [])];
     }
+    const sources={movements:movements.values||[],bookings:bookings.values||[]};
+    mergeIkzeMail(data,notices.values||[],sources.movements,sources.bookings,byKey);
     const rows = data.rows.filter(r => !r.bridgeArchived);
-    await reconcileExpenseRows(rows,transfers);
+    await reconcileExpenseRows(rows,transfers,sources);
     rows.push(...fxRows.filter(r=>r.type==='Wydatek'));
     const pending = rows.filter(r => !r.decision && !r.postedEvidence && !r.bridgeBlocked &&
       (!byKey.has(r.key) || byKey.get(r.key).result?.startsWith('Błąd')));
     for(const row of rows){
+      for(const alias of row.ikzeAliases||[]){
+        const local=storedAssignment(alias);
+        if(local?.phase==='error' && sameIkzePosting(row,local.request,data.existingRows)) localStorage.removeItem(assignmentPrefix+alias);
+      }
       const job=storedAssignment(row.key);
-      const obsoleteError = job?.phase==='error' && row.postedEvidence && job.request?.key===row.key;
+      const obsoleteError = job?.phase==='error' && row.postedEvidence && job.request?.key===row.key &&
+        (!row.ikzeMail || sameIkzePosting(row,job.request,data.existingRows));
       if(obsoleteError || (job?.phase==='confirmed' && (row.decision || row.postedEvidence || (job.method==='ASSIGN_V1' && byKey.has(row.key)))))
         localStorage.removeItem(assignmentPrefix+row.key);
     }
@@ -1227,6 +1420,9 @@
       previewEligible:!row.decision&&!row.postedEvidence&&!row.bridgeBlocked&&!row.bridgeArchived&&!row.targetNeedsReview && row.currency==='PLN' &&
         (method==='ASSIGN_V1'||['EXISTING_ROW','NEW_ROW','MULTI_SPLIT'].includes(req.action)),
       cardExpense:isCardExpense(row,req),previewCents:row.amountCents,previewDate:row.date,guard:assignmentGuard(data,req),editorDraft,startedAt:Date.now()};
+    if(method==='ASSIGN_V1' && row.ikzeMail && BudgetPicker.ikzeOptions(data.existingRows,row).some(o=>o.target.key===req.targetManualKey)) {
+      job.ikzeSaving=true; job.previewEligible=false;
+    }
     recordAssignment(job);
     runAssignment(req.key);
   }
@@ -1234,6 +1430,7 @@
     const job=storedAssignment(key);
     if(!job || ['error','confirmed'].includes(job.phase) || window.budgetViewerRole!=='owner' || !navigator.onLine)return;
     const quick=job.method==='ASSIGN_V1';
+    if(job.ikzeSaving){await deliverIkze(job);return;}
     const range=quick?queueRange:formSheet;
     try{
       if(job.phase==='ready'){
@@ -1840,9 +2037,11 @@
             continue;
           }
           if(history) {
+            if(row.bridgeBlocked==='IKZE_REVIEW'){card.append(make('p','Sprawdź zgodność alertu IKZE z rejestrem R2 i wcześniejszym przypisaniem.'));list.append(card);continue;}
             if(row.bridgeBlocked==='TRADE_REPUBLIC_TRANSFER'){card.append(make('p','Zasilenie Trade Republic'));list.append(card);continue;}
             card.append(make('p',row.postedEvidence?'Zaksięgowano':row.bridgeBlocked==='XTB_PENDING_MATCH'?'Oczekuje na uzgodnienie z wpłatą XTB z maila':row.bridgeBlocked?'Do sprawdzenia':row.decision?.action==='DEFER'?'Odłożone':'Oczekuje na zaksięgowanie'));
-            const category=row.decision?.sheetName || command?.request.sheetName;
+            const saving=BudgetPicker.ikzeOptions(state.data.existingRows,row).find(o=>row.postedEvidence?.target===ikzeAddress(o.target));
+            const category=saving?.caption || row.decision?.sheetName || command?.request.sheetName;
             if(category)card.append(make('small',category));
           } else {
             card.querySelector('strong').tabIndex=-1;
@@ -1851,6 +2050,7 @@
             category.setAttribute('aria-label','Kategoria');target.setAttribute('aria-label','Pozycja budżetu');
             category.add(new Option('Wybierz kategorię',''));
             const ikze=BudgetPicker.ikzeOptions(state.data.existingRows,row);
+            if(row.ikzeMail && !ikze.length)card.append(make('p','Brak opublikowanej pozycji IKZE za '+row.date.slice(0,7)+'. Sprawdź miesiąc w budżecie.'));
             for(const option of ikze)category.add(new Option(option.caption,option.target.key));
             for(const sheet of state.data.expenseSheets)category.add(new Option(sheet.replace(/^T\d+\s+/,''),sheet));
             const trip=make('select'),addTrip=tripCreator();
@@ -1865,7 +2065,7 @@
                 return;
               }
               target.replaceChildren(new Option('Wybierz pozycję',''));
-              for(const t of state.data.existingRows.filter(t=>t.sheet===category.value&&t.month===row.date.slice(0,7)))
+              for(const t of state.data.existingRows.filter(t=>t.sheet===category.value&&t.month===row.date.slice(0,7)&&!BudgetPicker.ikzeLabel(t)))
                 target.add(new Option([t.sectionName,t.label].filter(Boolean).join(' · '),t.key));
               if(category.value===travelSheet){
                 const options=state.data.existingRows.filter(t=>t.sheet===travelSheet&&t.month===row.date.slice(0,7));
@@ -1911,7 +2111,7 @@
             const month=row.date.slice(0,7);
             if(!pickerMonths.has(month))pickerMonths.set(month,BudgetPicker.index(state.data.existingRows,month));
             const items=pickerMonths.get(month),hints=BudgetPicker.recommendations(items,state.rows,row.description);
-            const shortcut=hints.suggested[0];
+            const shortcut=hints.suggested.find(t=>!row.ikzeMail || !BudgetPicker.ikzeLabel(t));
             let quick;
             function selectItem(item){
               const saving=ikze.find(o=>o.target.key===item.key);
@@ -1931,7 +2131,7 @@
               quick.onclick=()=>{selectItem(shortcut);save.click();};card.append(quick);pick.textContent='Wybierz inną';
             }
             card.append(pick);
-            if(ikze.length && /\bIKZE\b|\bING AKCJI EUROPEJSKICH\b/i.test(row.description)){
+            if(ikze.length && (row.ikzeMail || /\bIKZE\b|\bING AKCJI EUROPEJSKICH\b/i.test(row.description))){
               const choices=make('div');choices.className='split-toggle';
               for(const option of ikze){
                 const choice=make('button',option.caption);choice.onclick=()=>selectItem(option.target);choices.append(choice);
@@ -2105,6 +2305,13 @@
           status.textContent=state?'Nie udało się odświeżyć. Ostatni odczyt: '+new Date(state.stamp).toLocaleString('pl-PL')+'.':'Nie udało się wczytać listy. Wybierz „Odśwież”, aby spróbować ponownie.';
         }
       }
+      const onQueueRead=event=>{
+        if(!root.isConnected){window.removeEventListener('budget-queue-read',onQueueRead);return;}
+        if(state && event.detail!==state && !saving && !fxWrites && Date.parse(event.detail.stamp)>=Date.parse(state.stamp)){
+          state=event.detail;render(true);
+        }
+      };
+      window.addEventListener('budget-queue-read',onQueueRead);
       refresh.onclick=()=>{if(!saving){reload();root.querySelector('.u47-control')?.dispatchEvent(new Event('refresh-settlement'));}};pendingTab.onclick=()=>{history=false;render();};historyTab.onclick=()=>{history=true;render();};
       reload();
     };
@@ -2120,6 +2327,7 @@
     const tab = badge.closest('button');
     try {
       const snapshot = publishedSnapshot?.pending ? publishedSnapshot : await phoneQueue();
+      window.dispatchEvent(new CustomEvent('budget-queue-read',{detail:snapshot}));
       const {stamp} = snapshot;
       if(snapshot.data.creditReadFailed || snapshot.fxReadFailed || Date.now()-Date.parse(stamp)>20*60000)throw Error();
       const count=snapshot.pending.filter(r=>{const j=storedAssignment(r.key);return !j||j.phase==='error';}).length + pendingIncome(snapshot).length;
