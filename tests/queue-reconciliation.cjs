@@ -65,6 +65,23 @@ manual.window.manualExpenses.reconcile(null,[{id:'some-other-purchase'}]);
 manual.window.manualExpenses.reconcile(null,[{id:'purchase-one'}]);
 assert.deepEqual(removed,['saved:manual:purchase-one']);
 
+const request={id:'manual-purchase',kind:'WYDATEK',account:'Rachunek A',date:'2025-03-31',cents:1234};
+const failed={id:'delivery',method:'krSaveDEV',phase:'error',request};
+let current=failed;
+const recovered=vm.createContext({storedAssignment:()=>current,recordAssignment:job=>{current=job;}});
+vm.runInContext(between('  function jobKey(', '  // Freeze the pre-click balance'),recovered);
+const entry={...request,budgetStatus:'POSTED_TEST_BUDGET'};
+for(const mismatch of [{id:'other'},{kind:'BO'},{account:'Rachunek B'},{date:'2025-04-01'},{cents:1235},{budgetStatus:'PENDING'}]){
+  recovered.confirmPostedManual([failed],[[''],[JSON.stringify({...entry,...mismatch})]]);
+  assert.equal(current.phase,'error');
+}
+recovered.confirmPostedManual([failed],[[JSON.stringify(entry)]]);
+assert.equal(current.phase,'confirmed');
+const retry={...failed,id:'new-attempt'};
+current=retry;
+recovered.confirmPostedManual([failed],[[JSON.stringify(entry)]]);
+assert.equal(current,retry);
+
 async function replayPayment() {
   const entry = {key: 'bank-n26|2026-11-26/3/8', amountCents: 80000, date: '2026-11-26',
     description: 'XTB S.A. Prosta 67 ref. 12345678', currency: 'PLN'};

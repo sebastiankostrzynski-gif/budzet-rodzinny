@@ -1238,11 +1238,14 @@
   async function readPhoneQueue() {
     const ranges=[queueRange('1:1'),queueRange('A2:D'),trLedgerRange,
       ...["'Rejestr wiadomości Erste TEST'!A2:P","'Ruchy zewnętrzne R2 TEST'!A2:G","'Automat konta R2 DEV'!A2:G"].map(encodeURIComponent)];
+    const failedManual=assignments().filter(job=>job.method==='krSaveDEV' && job.phase==='error');
+    if(failedManual.length)ranges.push(encodeURIComponent("'Konta ręczne DEV'!A3:A"));
     const [core, credits] = await Promise.all([
       portfolioRequest('/values:batchGet?valueRenderOption=UNFORMATTED_VALUE&'+ranges.map(r=>'ranges='+r).join('&')),
       readCardCredits().catch(() => null)
     ]);
-    const [snapshot, commands, trLedger, notices, movements, bookings]=core.valueRanges;
+    const [snapshot, commands, trLedger, notices, movements, bookings, manualLedger]=core.valueRanges;
+    if(manualLedger)confirmPostedManual(failedManual,manualLedger.values||[]);
     const transfers=tradeLedgerEntries(trLedger.values);
     const [tag, stamp, parts, ...chunks] = snapshot.values[0];
     if (tag !== 'QUEUE_V1' || !Number.isInteger(+parts) || +parts < 1 || chunks.length < +parts)
@@ -1341,6 +1344,21 @@
     return Object.keys(localStorage).filter(key=>key.startsWith(assignmentPrefix)).map(key=>JSON.parse(localStorage.getItem(key))).filter(Boolean);
   }
   function jobKey(job){return job.method==='krSaveDEV'?'manual:'+job.request.id:job.request.key;}
+  function confirmPostedManual(jobs,rows){
+    const posted=new Map();
+    for(const [json] of rows){
+      try{
+        const entry=JSON.parse(json);
+        if(entry?.budgetStatus==='POSTED_TEST_BUDGET' && entry.kind==='WYDATEK')posted.set(entry.id,entry);
+      }catch{ /* Other rows are not expense receipts. */ }
+    }
+    for(const job of jobs){
+      const request=job.request,entry=posted.get(request.id);
+      if(!entry || entry.date!==request.date || entry.account!==request.account || entry.cents!==request.cents)continue;
+      const latest=storedAssignment(jobKey(job));
+      if(latest?.id===job.id && latest.phase==='error')recordAssignment({...latest,phase:'confirmed',message:''});
+    }
+  }
   // Freeze the pre-click balance while these receipts are in flight. A later
   // dashboard snapshot may already contain some of them.
   const expensePreviews=new Map();
