@@ -45,7 +45,7 @@ const people=['Seba','Ewa','Julka','Olek'];let requestId=crypto.randomUUID(),bus
 function cents(v){let s=String(v).trim().replace(/\s/g,'').replace(',','.');if(!/^\d+(\.\d{1,2})?$/.test(s))return null;let a=s.split('.'),n=Number(a[0])*100+Number((a[1]||'').padEnd(2,'0'));return Number.isSafeInteger(n)?n:null;}
 function inputCents(n){return (n/100).toFixed(2).replace('.',',');}
 function setOptions(select,items){select.replaceChildren();items.forEach(x=>select.add(new Option(x[1],x[0])));}
-function renderAsOf(){if(!state||!state.daily||!state.daily.length)return;let date=$('asOf').value,day=state.daily.find(x=>x.date===date);if(!day){$('dayBalances').textContent='Wybierz dzień z listopada.';return;}
+function renderAsOf(){if(!state||!state.daily||!state.daily.length)return;let date=$('asOf').value,day=state.daily.find(x=>x.date===date);if(!day){$('dayBalances').textContent='Wybierz dzień z dostępnego zakresu.';return;}
  $('dayBalances').replaceChildren();state.accounts.forEach(a=>{let p=document.createElement('p'),value=day.balances[a.name];p.textContent=a.name+' · BZ '+date+': '+(value==null?'brak BO':money(value));$('dayBalances').append(p);});
  $('dayInfo').textContent=date>state.bankThrough?'Dane bankowe obejmują operacje do '+state.bankThrough+'. BZ dla późniejszego dnia jest wyliczone z dostępnych przelewów i zapisanych zakupów; nowsze przelewy mogą je zmienić.':'BZ po wszystkich zapisanych operacjach z tego dnia.';
  $('dayChanges').replaceChildren();if(day.changes.length){let h=document.createElement('strong');h.textContent='Zmiany w tym dniu';$('dayChanges').append(h);let ul=document.createElement('ul');day.changes.forEach(e=>{let li=document.createElement('li');li.textContent=e.account+' · '+(e.deltaCents>=0?'+':'−')+money(Math.abs(e.deltaCents))+' · '+e.description+' · '+(e.source==='BANK'?'przelew bankowy':e.deltaCents>=0?'przychód ręczny':'zakup ręczny');ul.append(li);});$('dayChanges').append(ul);}else $('dayChanges').textContent='Brak zapisanych operacji w tym dniu.';}
@@ -67,7 +67,7 @@ function renderState(data, keepForm=false){
  $('bankAge').textContent='Dane bankowe z: '+new Date(data.bankSourceAt).toLocaleString('pl-PL',{timeZone:'Europe/Warsaw'})+'. Późniejsze przelewy pojawią się po odświeżeniu wymiany.';
  $('transfers').replaceChildren();(data.transfers||[]).forEach(t=>{let li=document.createElement('li');li.textContent=t.date+' · '+t.account+' · '+(t.deltaCents>=0?'+':'−')+money(Math.abs(t.deltaCents))+' · '+t.description;$('transfers').append(li);});
  $('withdrawals').replaceChildren();(data.withdrawals||[]).forEach(w=>{let li=document.createElement('li');li.textContent=w.date+' · '+w.description+' · +'+money(w.amountCents);$('withdrawals').append(li);});
- if(!(data.withdrawals||[]).length){let li=document.createElement('li');li.textContent='Brak nowych, potwierdzonych wypłat w listopadzie.';$('withdrawals').append(li);}
+ if(!(data.withdrawals||[]).length){let li=document.createElement('li');li.textContent='Brak potwierdzonych wypłat w tym okresie.';$('withdrawals').append(li);}
  $('history').replaceChildren();data.rows.slice().reverse().forEach(r=>{let li=document.createElement('li'),d=r.budgetDecision,status=r.budgetStatus==='POSTED_TEST_BUDGET'?'zaksięgowano':r.kind==='WYDATEK'?'oczekuje na księgowanie':'';li.textContent=[r.date,r.account,r.kind,money(r.cents),r.description,d?d.sheetName:'',d?d.action==='EXISTING_ROW'?'dodaj do pozycji':'osobny wpis':'',status].filter(Boolean).join(' · ');$('history').append(li);});
 }
 function renderControls(){
