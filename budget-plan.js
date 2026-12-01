@@ -39,7 +39,7 @@ const BudgetPlan = (() => {
   function remember(state){
     if(!Number.isSafeInteger(state?.revision)||!Array.isArray(state.entries))return;
     const previous=cachedOffsets();
-    if(previous && (previous.revision>state.revision || (previous.revision===state.revision && previous.monthlySaved)))return;
+    if(previous && previous.revision>state.revision)return;
     const offsets={}, savings={}, monthlySaved={};
     for(const e of state.entries){
       if(!Number.isSafeInteger(e.cents))return;
@@ -51,7 +51,9 @@ const BudgetPlan = (() => {
       }
       if(e.target)offsets[e.target]=(offsets[e.target]||0)+e.cents;
     }
-    confirmed={revision:state.revision,offsets,savings,monthlySaved};
+    const next={revision:state.revision,offsets,savings,monthlySaved};
+    if(JSON.stringify(previous)===JSON.stringify(next))return;
+    confirmed=next;
     try{localStorage.setItem(cacheKey,JSON.stringify(confirmed));}catch{}
     document.dispatchEvent(new Event('budget-plan-balance'));
   }
@@ -64,7 +66,7 @@ const BudgetPlan = (() => {
   async function mount(root,data,api) {
     if(!root)return;
     const month=data.year+'-'+String(data.monthNumber).padStart(2,'0');
-    const base=Math.round(Number(data.wolneSrodki)*100);
+
     const canEdit=window.budgetViewerRole==='owner';
     if(canEdit || window.budgetViewerRole==='viewer'){
       if(updateActiveCard)document.removeEventListener('budget-plan-balance',updateActiveCard);
@@ -95,6 +97,8 @@ const BudgetPlan = (() => {
     function render(){
       if(!root.isConnected)return;
       remember(state);
+      const closure=state.entries.find(e=>e.id==='zamkniecie-'+month);
+      const base=data.isClosedMonth && Number.isSafeInteger(closure?.baseCents) ? closure.baseCents : Math.round(Number(data.wolneSrodki)*100);
       const t=totals(state.entries,month,base);
       const grid=root.closest('.monthly-settlement')?.querySelector('.disposition-grid');
       if(grid){

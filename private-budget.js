@@ -203,6 +203,73 @@
   const revolutApi = {request:portfolioRequest, cells:creditCells, replace:creditReplace, cents:portfolioCents,
     values:name=>queueSheets(encodeURIComponent(name)+'?valueRenderOption=UNFORMATTED_VALUE')};
 
+  async function openInterestForm(onSaved) {
+    const dialog=document.createElement('dialog');
+    dialog.className='fx-dialog';
+    dialog.setAttribute('aria-label','Odsetki od oszczędności');
+    dialog.innerHTML='<form><h2>Odsetki od oszczędności</h2><label>Miesiąc<select name="month" required></select></label><label>Rachunek<select name="account" required></select></label><label>Łączne odsetki netto za miesiąc (zł)<input name="amount" inputmode="decimal" placeholder="0,00" required></label><p role="status"></p><button type="submit" disabled>Zapisz odsetki</button><button type="button" data-close>Zamknij</button></form>';
+    const form=dialog.querySelector('form'), {month,account,amount}=form.elements;
+    const save=form.querySelector('[type=submit]'), status=form.querySelector('[role=status]');
+    form.querySelector('[data-close]').onclick=()=>dialog.close();
+    dialog.onclose=()=>dialog.remove();
+    document.body.append(dialog);
+    dialog.showModal();
+    status.textContent='Wczytywanie rachunków…';
+    const labels={Erste:'Erste – konto oszczędnościowe',TR:'Trade Republic – moje środki'};
+    try {
+      const metadata=await portfolioRequest('?fields=namedRanges(name,range),sheets(properties(title,sheetId))');
+      const ledger=metadata.sheets.find(s=>s.properties.title==='Lokaty i obligacje kr');
+      const slots=[];
+      for(const {name,range} of metadata.namedRanges||[]){
+        const match=/^OdsetkiNetto_(Erste|TR)_(\d{4})_(0[1-9]|1[0-2])$/.exec(name);
+        if(match && range.sheetId===ledger?.properties.sheetId)
+          slots.push({name,range,key:match[2]+'-'+match[3],account:match[1]});
+      }
+      if(!slots.length)throw Error('Brak przygotowanego miesiąca do zapisu odsetek.');
+      const cells=(await creditCells(slots.map(s=>s.name)))[0]?.data||[];
+      for(const slot of slots){
+        const cell=cells.find(c=>(c.startRow||0)===slot.range.startRowIndex && (c.startColumn||0)===slot.range.startColumnIndex)?.rowData?.[0]?.values?.[0];
+        slot.formula=cell?.userEnteredValue?.formulaValue;
+        slot.current=cell?.effectiveValue?.numberValue;
+      }
+      for(const key of [...new Set(slots.map(s=>s.key))].sort().reverse()){
+        const date=new Date(key+'-15T12:00:00Z');
+        month.add(new Option(date.toLocaleDateString('pl-PL',{year:'numeric',month:'long'}),key));
+      }
+      const selected=()=>slots.find(s=>s.key===month.value && s.account===account.value);
+      function showAmount(){
+        const slot=selected();
+        const ready=Number.isFinite(slot?.current) && /^=\d+\/100$/.test(slot?.formula);
+        amount.value=ready && slot.current!==0?slot.current.toFixed(2).replace('.',','):'';
+        status.textContent=ready?'Wpisz kwotę po podatku za cały miesiąc.':'Zmieniono komórkę w arkuszu. Sprawdź sposób naliczania odsetek.';
+        save.disabled=!ready;
+      }
+      month.onchange=()=>{
+        account.replaceChildren();
+        for(const slot of slots.filter(s=>s.key===month.value))account.add(new Option(labels[slot.account],slot.account));
+        showAmount();
+      };
+      account.onchange=showAmount;
+      month.onchange();
+      form.onsubmit=async event=>{
+        event.preventDefault();
+        if(save.disabled)return;
+        const slot=selected(), cents=portfolioCents(amount.value);
+        if(cents===null){status.textContent='Wpisz kwotę w złotych z dokładnością do grosza.';return;}
+        const next='='+cents+'/100';
+        save.disabled=month.disabled=account.disabled=amount.disabled=true;
+        try{
+          if(next!==slot.formula && !await creditReplace(slot.range,slot.formula,next)){
+            const fresh=(await creditCells([slot.name]))[0]?.data?.[0]?.rowData?.[0]?.values?.[0];
+            if(fresh?.userEnteredValue?.formulaValue!==next)throw Error('Kwota w arkuszu zmieniła się. Otwórz formularz ponownie.');
+          }
+          onSaved('Zapisano odsetki · '+labels[slot.account]+' · '+slot.key);
+          dialog.close();
+        }catch(error){status.textContent=error.message;save.disabled=month.disabled=account.disabled=amount.disabled=false;}
+      };
+    }catch(error){status.textContent=error.message;}
+  }
+
   async function readWalletEuroRows(year) {
     if (!['owner','viewer'].includes(window.budgetViewerRole) || !token || Date.now() >= expires)
       throw Error('Sesja wygasła.');
@@ -1824,7 +1891,9 @@
       const addEuro=make('button','Dodaj operację w EUR');
       addEuro.type='button';
       addEuro.onclick=()=>RevolutEUR.entryForm(revolutApi,fxSaved,income?'Wpływ':'Wydatek');
-      links.append(addEuro);
+      const interest=make('button','Odsetki od oszczędności');
+      interest.type='button';interest.onclick=()=>openInterestForm(fxSaved);
+      links.append(addEuro,interest);
       const modes=make('div'), expenses=make('button','Wydatki'), incomes=make('button','Wpływy');
       modes.className='assignment-modes';modes.setAttribute('role','group');modes.setAttribute('aria-label','Rodzaj operacji');
       modes.append(expenses,incomes); advanced.append(links);root.append(head);
