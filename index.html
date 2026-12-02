@@ -4767,6 +4767,7 @@ function alerty24Start_() {
           month
         );
 
+      scheduleExpenseEntriesWarm_(categoryName, year, month);
       if (cached && cached.data && categoryMatchesDashboard_(cached.data, categoryName, year, month)) {
         renderCategoryDetails(cached.data, keepPosition);
         window.budgetDiagnosticMark?.('category-cache');
@@ -6218,6 +6219,22 @@ function unifiedHeader_(type,title,periods,key,back){
 
 // V22: on-demand monthly entries; no extra requests during closed-panel startup.
 const entryViewsV22_=new Map();
+const entryRenderedV23_=new WeakMap();
+let entryWarmTimer_=0, entryWarmBusy_=false;
+
+// Only the visible category is eligible. Start after its first paint, in
+// parallel with a cold category-summary request, never from the dashboard.
+function scheduleExpenseEntriesWarm_(category,year,month){
+ clearTimeout(entryWarmTimer_);
+ if(category===foodCategory_ || !navigator.onLine || navigator.connection?.saveData)return;
+ entryWarmTimer_=setTimeout(()=>{
+  if(document.hidden || entryWarmBusy_ || activeView_!=='category' || activeCategory_!==category ||
+     Number(selectedYear)!==year || Number(selectedMonth)!==month)return;
+  const panel=document.getElementById('entry-panel');
+  if(panel && panel.dataset.category===category &&
+     Number(panel.dataset.year)===year && Number(panel.dataset.month)===month)entryFetchV22_(panel,false,true);
+ },160);
+}
 function entryPanelV22_(category){
  if(category==='Wyżywienie i chemia')return '';
  return `<details class="entry-panel" id="entry-panel" data-category="${escapeHtml(category)}" data-year="${selectedYear}" data-month="${selectedMonth}" ontoggle="entryToggleV22_(this)"><summary><span>${category==='Wpływy'?'Źródła wpływów':'Na co wydaliśmy'}</span><span class="entry-chevron" aria-hidden="true">⌄</span></summary><div class="entry-content"></div></details>`;
@@ -6250,21 +6267,31 @@ function entryRenderV22_(el,state){
  area.innerHTML=`${data?`<div class="entry-total"><span>Łącznie</span><strong>${money(data.total)}</strong></div>${data.groups.length?data.groups.map(group).join(''):'<p class="entry-muted">Brak zapisanych pozycji w tym miesiącu.</p>'}${diff(data.difference)}`:`<p class="entry-muted" role="status">${state.error?'Nie udało się pobrać szczegółów.':navigator.onLine?'Pobieranie szczegółów…':'Połącz się z internetem, aby pobrać szczegóły po raz pierwszy.'}</p>`}<div class="entry-footer"><span role="status">${fresh}${data?' Zapisane: '+new Date(data.fetchedAt).toLocaleString('pl-PL',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}):''}</span><button type="button" onclick="entryFetchV22_(this.closest('.entry-panel'),true)" ${state.busy?'disabled':''}>${state.error?'Spróbuj ponownie':'Odśwież'}</button></div>`;
  if(typeof applyAmountPrivacy_==='function')applyAmountPrivacy_();
 }
-function entryFetchV22_(el,force){
+function entryFetchV22_(el,force,quiet=false){
  const state=entryStateV22_(el),key=entryKeyV22_(el);
  if(state.busy||!navigator.onLine)return;
  if(!force&&state.requested&&Date.now()-state.requested<60000)return;
- const requestEpoch=categoryEpoch_(Number(el.dataset.year),Number(el.dataset.month));
- state.busy=true;state.error=false;state.requested=Date.now();entryRenderV22_(el,state);
- const update=()=>{const current=document.getElementById('entry-panel');if(current&&entryKeyV22_(current)===key&&current.open)entryRenderV22_(current,state);};
+ const year=Number(el.dataset.year),month=Number(el.dataset.month),requestEpoch=categoryEpoch_(year,month);
+ const wasError=state.error;
+ state.busy=true;state.error=false;state.requested=Date.now();
+ if(quiet)entryWarmBusy_=true;
+ if(!quiet&&(wasError||el.dataset.category==='Wpływy'))entryRenderV22_(el,state);
+ const currentPanel=()=>{const current=document.getElementById('entry-panel');return current&&entryKeyV22_(current)===key?current:null;};
+ const update=()=>{const current=currentPanel();if(current?.open)entryRenderV22_(current,state);};
+ const done=()=>{state.busy=false;if(quiet)entryWarmBusy_=false;};
+ const failed=()=>{state.error=true;if(quiet)state.requested=0;update();};
  budgetApi.script.run.withSuccessHandler(data=>{
-  state.busy=false;
-  if(requestEpoch!==categoryEpoch_(Number(el.dataset.year),Number(el.dataset.month))){
-   state.requested=0;const current=document.getElementById('entry-panel');
-   if(current&&entryKeyV22_(current)===key)entryFetchV22_(current,true);return;
+  done();
+  if(requestEpoch!==categoryEpoch_(year,month)){
+   state.requested=0;const current=currentPanel();
+   if(current?.open&&(!quiet||current.querySelector('.entry-subdetails[open]')))entryFetchV22_(current,true);
+   return;
   }
-  if(entryValidV22_(data,el)){state.data=data;state.error=false;try{localStorage.setItem('budget-entries-v22|'+key,JSON.stringify(data));}catch(_){}}else state.error=true;update();
- }).withFailureHandler(()=>{state.busy=false;state.error=true;update();}).getBudgetEntries(el.dataset.category,Number(el.dataset.year),Number(el.dataset.month));
+  if(!entryValidV22_(data,el)){failed();return;}
+  state.data=data;state.error=false;
+  try{localStorage.setItem('budget-entries-v22|'+key,JSON.stringify(data));}catch(_){}
+  update();
+ }).withFailureHandler(()=>{done();failed();}).getBudgetEntries(el.dataset.category,year,month);
 }
 function entryNormV23_(s){return String(s).normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[łŁ]/g,'l').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();}
 function entryMatchesV23_(category,name,group){
@@ -6315,17 +6342,23 @@ function renderSubEntriesV23_(el,state){
  el.innerHTML=data.groups.map((g,i)=>`<div class="subcategory-card"><div class="subcategory-top"><div class="subcategory-name">${escapeHtml(g.name)}</div><strong>${formatPLN(g.items.reduce((s,x)=>s+x.amount,0))}</strong></div><details class="entry-subdetails" data-direct-group="${i}"><summary><span>Szczegóły wydatków</span><span class="entry-chevron">⌄</span></summary><div class="entry-subcontent"></div></details></div>`).join('')||'<p class="entry-muted">Brak zapisanych wydatków.</p>';
  details=[...el.querySelectorAll('.entry-subdetails:not(.annual-trips)')];details.forEach(d=>{d.ontoggle=()=>{if(d.open)renderSubEntriesV23_(el,state);};});
  }
- if(data&&details.some(d=>d.dataset.subName)){
+ if(data&&details.some(d=>d.dataset.subName)&&entryRenderedV23_.get(el)?.data!==data){
+ entryRenderedV23_.set(el,{data});
  const unmatched=data.groups.filter(g=>!details.some(d=>d.dataset.subName&&entryMatchesV23_(el.dataset.category,d.dataset.subName,g.name)));
  let extra=el.querySelector('.entry-unmatched');
  if(unmatched.length){if(!extra){extra=document.createElement('div');extra.className='entry-unmatched';el.append(extra);}extra.innerHTML=unmatched.map(g=>`<details class="entry-group"><summary>${escapeHtml(g.name)} <span aria-hidden="true">⌄</span></summary>${[...(g.items||[])].sort((a,b)=>(Number(b.amount)||0)-(Number(a.amount)||0)).map(i=>`<div class="entry-row"><span>${escapeHtml(i.name)}</span><strong>${formatPLN(i.amount)}</strong></div>`).join('')}</details>`).join('');}else extra?.remove();
  }
+ if(!data){el.querySelector('.entry-unmatched')?.remove();entryRenderedV23_.delete(el);}
  let diff=el.querySelector('.entry-reconcile');
  if(data&&Math.abs(data.difference||0)>=.005){if(!diff){diff=document.createElement('p');diff.className='entry-reconcile entry-muted';el.append(diff);}diff.textContent='Różnica między sumą pozycji a podsumowaniem: '+formatPLN(data.difference)+'.';}else diff?.remove();
  for(const d of details){
+ if(!d.open)continue;
  const area=d.querySelector('.entry-subcontent');
+ const previous=entryRenderedV23_.get(d),online=navigator.onLine;
+ if(previous&&previous.data===data&&previous.error===state.error&&previous.online===online)continue;
+ entryRenderedV23_.set(d,{data,error:state.error,online});
  if(!data){area.innerHTML=`<p class="entry-muted" role="status">${state.error?'Nie udało się pobrać szczegółów.':!navigator.onLine?'Połącz się z internetem, aby pobrać szczegóły.':'Pobieranie szczegółów…'}</p><button type="button" onclick="entryFetchV22_(this.closest('.entry-panel'),true)">Spróbuj ponownie</button>`;continue;}
- const groups=d.dataset.allEntries?data.groups:d.dataset.directGroup!==undefined?[data.groups[Number(d.dataset.directGroup)]]:data.groups.filter(g=>entryMatchesV23_(el.dataset.category,d.dataset.subName,g.name));
+ const groups=d.dataset.allEntries?data.groups:d.dataset.directGroup!==undefined?[data.groups[Number(d.dataset.directGroup)]].filter(Boolean):data.groups.filter(g=>entryMatchesV23_(el.dataset.category,d.dataset.subName,g.name));
  area.innerHTML=groups.map(g=>`${groups.length>1?`<h3>${escapeHtml(g.name.split(' / ').pop())}</h3>`:''}${[...(g.items||[])].sort((a,b)=>(Number(b.amount)||0)-(Number(a.amount)||0)).map(i=>`<div class="entry-row"><div>${escapeHtml(i.name)}${i.note?`<small>${escapeHtml(i.note)}</small>`:''}</div><strong>${formatPLN(i.amount)}</strong></div>`).join('')}`).join('')||'<p class="entry-muted">Brak zapisanych pozycji w tej podkategorii.</p>';
  if(state.error)area.innerHTML+='<p class="entry-muted">Nie udało się odświeżyć. Pokazujemy zapisane dane.</p>';
  }
