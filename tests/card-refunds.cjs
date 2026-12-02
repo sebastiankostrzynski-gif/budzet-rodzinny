@@ -19,3 +19,21 @@ assert.equal(ctx.mergeCardCredits([{key:settled[5],account:'R1'},{key:settled[5]
 const cancelled = [...settled];cancelled[3]=0;cancelled[6]='ANULOWANY';cancelled[8]='DO PRZYPISANIA';
 assert.ok(ctx.cardCredits([cancelled])[0].decision);
 console.log('PASS: mail authorization, duplicate delivery, independent equal credits, API alias, income decision and cancellation.');
+
+async function verifyPurchaseMonths(){
+  const target={sheet:'T12 Test',label:'Zakup',key:'test-target|123|8|2026-12',month:'2026-12'};
+  const number=n=>({effectiveValue:{numberValue:n}});
+  const headers=Array.from({length:12},(_,i)=>number(Date.UTC(2026,i,1)/86400000+25569));
+  const values=[{effectiveValue:{stringValue:'Zakup'}}];
+  values[11]=number(100);
+  ctx.creditCells=async()=>[{properties:{sheetId:123},data:[
+    {startRow:2,startColumn:1,rowData:[{values:headers}]},{startRow:7,rowData:[{values}]}
+  ]}];
+  const options=()=>ctx.creditPurchaseMonths(target,{amountCents:7500,date:'2026-12-02'});
+  assert.equal((await options())[0].key,'test-target|123|8|2026-11');
+  values[12]=number(80);
+  assert.equal((await options()).map(t=>t.month).join(','),'2026-12,2026-11');
+  values[11]=number(60);
+  assert.equal((await options()).length,1);
+}
+verifyPurchaseMonths().catch(e=>{console.error(e);process.exitCode=1;});

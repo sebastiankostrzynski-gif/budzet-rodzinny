@@ -1,4 +1,4 @@
-const SHELL_CACHE = 'budzet-rodzinny-shell-manual-receipts-v2';
+const SHELL_CACHE = 'budzet-rodzinny-shell-refund-month-v1';
 const RUNTIME_CACHE = 'budzet-rodzinny-runtime-v8';
 
 const APP_SHELL = [

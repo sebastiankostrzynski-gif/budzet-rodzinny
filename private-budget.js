@@ -1161,6 +1161,25 @@
   function refundChoice(target) {
     return target.key+' · '+target.sheet+' → '+target.label;
   }
+  async function creditPurchaseMonths(target,credit) {
+    const parts=/^test-target\|(\d+)\|(\d+)\|(?:\d{4}-\d{2})$/.exec(target.key);
+    if(!parts)throw Error('Odśwież listę pozycji wydatków.');
+    const tab=creditQuote(target.sheet)+'!', row=Number(parts[2]);
+    const [sheet]=await creditCells([tab+'B3:M3',tab+'A'+row+':M'+row]);
+    const cells=(r,c)=>sheet.data.find(d=>(d.startRow||0)===r-1 && (d.startColumn||0)===c)?.rowData?.[0]?.values||[];
+    const values=cells(row,0), headers=cells(3,1);
+    if(sheet.properties.sheetId!==Number(parts[1]) || values[0]?.effectiveValue?.stringValue?.trim()!==target.label.trim())
+      throw Error('Pozycja wydatku uległa zmianie. Odśwież listę.');
+    const months=[];
+    headers.forEach((header,index)=>{
+      const date=header.effectiveValue?.numberValue, amount=values[index+1]?.effectiveValue?.numberValue;
+      if(!Number.isFinite(date) || !Number.isFinite(amount) || Math.round(amount*100)<credit.amountCents)return;
+      const month=new Date((date-25569)*86400000).toISOString().slice(0,7);
+      if(Number(month.slice(5))===index+1 && month<=credit.date.slice(0,7))
+        months.push({...target,month,key:target.key.replace(/[^|]+$/,month)});
+    });
+    return months.reverse();
+  }
   async function prepareCreditExpense(credit, target) {
     const parts = /^test-target\|(\d+)\|(\d+)\|(\d{4}-\d{2})$/.exec(target.key);
     if (!parts || !/^T(?:[4-9]|1[0-5]) /.test(target.sheet) || parts[3] !== target.month)
@@ -1183,8 +1202,8 @@
     const term = 'IF(AND('+link+'$A$'+credit.ledgerRow+'="'+credit.id+'";'+link+'$I$'+credit.ledgerRow+'="'+choice+'");'+link+'$D$'+credit.ledgerRow+'/100;0)';
     const formula = value?.userEnteredValue?.formulaValue;
     if (formula?.includes(term)) return;
-    if (!Number.isFinite(value?.effectiveValue?.numberValue) || value.effectiveValue.numberValue <= 0)
-      throw Error('W tej pozycji nie ma dodatniego wydatku do pomniejszenia.');
+    if (!Number.isFinite(value?.effectiveValue?.numberValue) || Math.round(value.effectiveValue.numberValue*100) < credit.amountCents)
+      throw Error('Pozostały wydatek jest mniejszy od kwoty zwrotu.');
     const numeric = value.userEnteredValue?.numberValue;
     if (!formula && !Number.isFinite(numeric)) throw Error('Sprawdź wybraną pozycję wydatku.');
     const base = formula ? formula.slice(1) : String(numeric).replace('.',',');
@@ -2251,7 +2270,8 @@
         }
         const form = make('div'), actions = make('div'), detail = make('small');
         const expense = make('button','Pomniejsz wydatek'), incomeButton = make('button','Zapisz jako wpływ');
-        const save = make('button');
+        const save = make('button'), period=make('select');
+        period.setAttribute('aria-label','Miesiąc zakupu');
         form.className = 'credit-form';
         actions.className = 'credit-actions';
         actions.setAttribute('role','group');
@@ -2264,7 +2284,11 @@
         let target;
         function update() {
           const choice = creditChoices.get(row.key);
-          target = targets.find(t => t.key === choice && t.month === row.date.slice(0,7));
+          target = choice?.target;
+          period.replaceChildren();
+          for(const option of choice?.months||[])period.add(new Option(option.month,option.key));
+          if(target)period.value=target.key;
+          period.hidden=!target; period.disabled=saving || period.options.length<2;
           const asIncome = choice === 'WPŁYW';
           expense.setAttribute('aria-pressed',String(!!target));
           incomeButton.setAttribute('aria-pressed',String(asIncome));
@@ -2277,12 +2301,17 @@
         }
         expense.onclick = () => {
           const {items,hints} = BudgetPicker.refundOptions(targets,state.rows,row);
-          BudgetPicker.open(items,hints,item=>{
-            creditChoices.set(row.key,item.key);
+          BudgetPicker.open(items,hints,async item=>{
+            try{
+              const months=await creditPurchaseMonths(item,row);
+              if(!months.length)throw Error('Brak wydatku w tej pozycji, który pokrywa kwotę zwrotu.');
+              creditChoices.set(row.key,{target:months[0],months});
+            }catch(error){creditChoices.delete(row.key);update();status.textContent=error.message;return;}
             if (card.isConnected) { update(); save.focus({preventScroll:true}); }
             else if (root.isConnected && income && !history) render();
           });
         };
+        period.onchange=()=>{const choice=creditChoices.get(row.key);choice.target=choice.months.find(t=>t.key===period.value);update();};
         incomeButton.onclick = () => { creditChoices.set(row.key,'WPŁYW'); update(); };
         save.onclick = async () => {
           if (saving || save.disabled) return;
@@ -2299,7 +2328,7 @@
           }
         };
         actions.append(expense,incomeButton);
-        form.append(actions,detail,save);
+        form.append(actions,detail,period,save);
         card.append(form);
         update();
       }
