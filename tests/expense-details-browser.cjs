@@ -108,8 +108,10 @@ const mock = `(() => {
     await fuel.getByText('Test paliwa').waitFor();
     // Read-ahead errors keep the open list usable and allow an explicit retry.
     await page.evaluate(()=>{window.failEntries=1;invalidateCategoryMonth_(2026,12);entryFetchV22_(document.querySelector('#entry-panel'),true,true);});
-    await fuel.getByText('Nie udało się pobrać szczegółów.').waitFor();
-    await fuel.getByRole('button',{name:'Spróbuj ponownie'}).click();
+    await page.locator('.entry-read-status').getByText(/Nie udało się odświeżyć/).waitFor();
+    await fuel.getByText('Test paliwa').waitFor();
+    await page.getByRole('button',{name:'Ponów odczyt'}).click();
+    await page.waitForFunction(()=>!document.querySelector('.entry-read-status'));
     await fuel.getByText('Test paliwa').waitFor();
     assert.equal((await calls()).length,5);
    }
