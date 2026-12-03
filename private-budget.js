@@ -215,34 +215,76 @@
     document.body.append(dialog);
     dialog.showModal();
     status.textContent='Wczytywanie rachunków…';
-    const labels={Erste:'Erste – konto oszczędnościowe',TR:'Trade Republic – moje środki'};
+    const labels={Erste:'Erste – konto oszczędnościowe',Julka:'Konto Julki',TRRazem:'Trade Republic – wspólne odsetki'};
+    const splitTab='Podział odsetek TR';
+    const money=new Intl.NumberFormat('pl-PL',{style:'currency',currency:'PLN'});
+    const preview=document.createElement('p');
+    preview.setAttribute('aria-live','polite');
+    amount.closest('label').after(preview);
     try {
       const metadata=await portfolioRequest('?fields=namedRanges(name,range),sheets(properties(title,sheetId))');
-      const ledger=metadata.sheets.find(s=>s.properties.title==='Lokaty i obligacje kr');
+      const tabs=new Map(metadata.sheets.map(s=>[s.properties.title,s.properties.sheetId]));
       const slots=[];
       for(const {name,range} of metadata.namedRanges||[]){
-        const match=/^OdsetkiNetto_(Erste|TR)_(\d{4})_(0[1-9]|1[0-2])$/.exec(name);
-        if(match && range.sheetId===ledger?.properties.sheetId)
-          slots.push({name,range,key:match[2]+'-'+match[3],account:match[1]});
+        const match=/^OdsetkiNetto_(Erste|Julka|TRRazem)_(\d{4})_(0[1-9]|1[0-2])$/.exec(name);
+        if(!match)continue;
+        const split=match[1]==='TRRazem';
+        if(range.sheetId!==tabs.get(split?splitTab:'Lokaty i obligacje kr'))continue;
+        const row=range.startRowIndex+1;
+        slots.push({name,range,key:match[2]+'-'+match[3],account:match[1],split,
+          read:split?creditQuote(splitTab)+'!B'+row+':F'+row:name});
       }
       if(!slots.length)throw Error('Brak przygotowanego miesiąca do zapisu odsetek.');
-      const cells=(await creditCells(slots.map(s=>s.name)))[0]?.data||[];
+      const sheets=await creditCells(slots.map(s=>s.read));
+      function valuesFor(slot,sheets){
+        const sheet=sheets.find(s=>s.properties.sheetId===slot.range.sheetId);
+        const grid=sheet?.data.find(g=>(g.startRow||0)===slot.range.startRowIndex &&
+          (g.startColumn||0)===slot.range.startColumnIndex);
+        return grid?.rowData?.[0]?.values||[];
+      }
       for(const slot of slots){
-        const cell=cells.find(c=>(c.startRow||0)===slot.range.startRowIndex && (c.startColumn||0)===slot.range.startColumnIndex)?.rowData?.[0]?.values?.[0];
-        slot.formula=cell?.userEnteredValue?.formulaValue;
-        slot.current=cell?.effectiveValue?.numberValue;
+        const [input,base,due]=valuesFor(slot,sheets);
+        slot.formula=input?.userEnteredValue?.formulaValue;
+        slot.current=input?.effectiveValue?.numberValue;
+        slot.base=base?.effectiveValue?.numberValue;
+        slot.due=due?.effectiveValue?.numberValue;
       }
       for(const key of [...new Set(slots.map(s=>s.key))].sort().reverse()){
         const date=new Date(key+'-15T12:00:00Z');
         month.add(new Option(date.toLocaleDateString('pl-PL',{year:'numeric',month:'long'}),key));
       }
+      const today=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Warsaw',year:'numeric',month:'2-digit'}).format(new Date());
+      const [yearNow,monthNow]=today.split('-').map(Number);
+      const lastClosed=new Date(Date.UTC(yearNow,monthNow-2,15)).toISOString().slice(0,7);
+      if(slots.some(s=>s.key===lastClosed))month.value=lastClosed;
       const selected=()=>slots.find(s=>s.key===month.value && s.account===account.value);
+      function showSplit(){
+        const slot=selected();
+        preview.hidden=!slot?.split;
+        if(!slot?.split)return;
+        if(!Number.isFinite(slot.due)||!Number.isFinite(slot.base)){
+          preview.textContent='Sprawdź saldo taty i stawkę oprocentowania dla tego miesiąca.';
+          return;
+        }
+        const total=portfolioCents(amount.value);
+        const due=Math.round(slot.due*100);
+        preview.textContent='Saldo do naliczenia odsetek taty: '+money.format(slot.base)+'. ';
+        if(total===null){
+          preview.textContent+='Część taty za ten miesiąc: do '+money.format(slot.due)+'.';
+        }else{
+          const father=Math.min(total,due);
+          preview.textContent+='Dla taty: '+money.format(father/100)+'. Dla Ciebie: '+money.format((total-father)/100)+'.';
+          if(total>0 && total<due)preview.textContent+=' Wpisana suma jest niższa od wyliczonej części taty.';
+        }
+      }
       function showAmount(){
         const slot=selected();
-        const ready=Number.isFinite(slot?.current) && /^=\d+\/100$/.test(slot?.formula);
-        amount.value=ready && slot.current!==0?slot.current.toFixed(2).replace('.',','):'';
-        status.textContent=ready?'Wpisz kwotę po podatku za cały miesiąc.':'Zmieniono komórkę w arkuszu. Sprawdź sposób naliczania odsetek.';
+        const ready=Number.isFinite(slot?.current) && /^=\d+\/100$/.test(slot?.formula) &&
+          (!slot.split || (Number.isFinite(slot.base)&&slot.base>=0&&Number.isFinite(slot.due)&&slot.due>=0));
+        amount.value=Number.isFinite(slot.current)&&slot.current!==0?slot.current.toFixed(2).replace('.',','):'';
+        status.textContent=ready?'Wpisz kwotę po podatku za cały miesiąc.':'Sprawdź dane w arkuszu odsetek.';
         save.disabled=!ready;
+        showSplit();
       }
       month.onchange=()=>{
         account.replaceChildren();
@@ -250,6 +292,7 @@
         showAmount();
       };
       account.onchange=showAmount;
+      amount.oninput=showSplit;
       month.onchange();
       form.onsubmit=async event=>{
         event.preventDefault();
@@ -259,11 +302,17 @@
         const next='='+cents+'/100';
         save.disabled=month.disabled=account.disabled=amount.disabled=true;
         try{
-          if(next!==slot.formula && !await creditReplace(slot.range,slot.formula,next)){
-            const fresh=(await creditCells([slot.name]))[0]?.data?.[0]?.rowData?.[0]?.values?.[0];
-            if(fresh?.userEnteredValue?.formulaValue!==next)throw Error('Kwota w arkuszu zmieniła się. Otwórz formularz ponownie.');
+          if(next!==slot.formula)await creditReplace(slot.range,slot.formula,next);
+          const [input,,,father,owner]=valuesFor(slot,await creditCells([slot.read]));
+          if(input?.userEnteredValue?.formulaValue!==next)throw Error('Kwota w arkuszu zmieniła się. Otwórz formularz ponownie.');
+          let message='Zapisano odsetki · '+labels[slot.account]+' · '+slot.key;
+          if(slot.split){
+            const f=father?.effectiveValue?.numberValue, o=owner?.effectiveValue?.numberValue;
+            if(!Number.isFinite(f)||!Number.isFinite(o)||Math.round(f*100)+Math.round(o*100)!==cents)
+              throw Error('Kwota zapisana. Otwórz ponownie, żeby sprawdzić podział odsetek.');
+            message+=' · Dla taty: '+money.format(f)+' · Dla Ciebie: '+money.format(o);
           }
-          onSaved('Zapisano odsetki · '+labels[slot.account]+' · '+slot.key);
+          onSaved(message);
           dialog.close();
         }catch(error){status.textContent=error.message;save.disabled=month.disabled=account.disabled=amount.disabled=false;}
       };
