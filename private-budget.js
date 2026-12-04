@@ -386,7 +386,72 @@
       if(result.updates?.updatedRows!==1)throw Error('Brak potwierdzenia zapisu.');
     }
   };
+  // The monthly total comes from the execution sheet. Detail rows can include
+  // formulas written by the income register as well as amounts entered by hand.
+  function bonusItemsFromSheet(ranges, year, month, expectedCents) {
+    const [labels, amounts, receipts] = ranges.map(range=>range.values || []);
+    const period = year+'-'+String(month).padStart(2,'0');
+    if (r2Day(amounts?.[0]?.[0]).slice(0,7)!==period) return null;
+    const totalRow = labels.findIndex(([label])=>String(label).trim()==='RAZEM:');
+    if (totalRow<1) return null;
+
+    const column = String.fromCharCode(65+month);
+    const receiptsByCell = new Map();
+    for (const [category, description, cents, date, address] of receipts) {
+      if (r2Day(date).slice(0,7)!==period || !Number.isSafeInteger(cents) || !cents || !description) continue;
+      if (!receiptsByCell.has(address)) receiptsByCell.set(address, []);
+      receiptsByCell.get(address).push({category, name:description, cents});
+    }
+
+    const items = [];
+    let children = false, sum = 0;
+    for (let i=1;i<totalRow;i++) {
+      const label = String(labels[i]?.[0] || '').trim();
+      if (/^(?:[IVX]+|[A-Z])\.\s/.test(label)) children = /^[A-Z]\.\s*Środki\s+.+:\s*$/i.test(label);
+      if (children || !label.startsWith('-')) continue;
+      const value = amounts[i]?.[0];
+      if (value==null || value==='' || value===0) continue;
+      if (!Number.isFinite(value)) return null;
+      const cents = Math.round(value*100);
+      const booked = receiptsByCell.get('T2 Bonusy i inne wpływy!'+column+(i+3)) || [];
+      if (booked.length && booked.every(r=>String(r.category).split('→').pop().trim()===label) &&
+          booked.reduce((subtotal,r)=>subtotal+r.cents,0)===cents) {
+        items.push(...booked.map(r=>({name:r.name,amount:r.cents/100})));
+      } else {
+        items.push({name:label.replace(/^-\s*/,''),amount:cents/100});
+      }
+      sum+=cents;
+    }
+    return sum===expectedCents ? items : null;
+  }
+  async function completeBonusEntries(data,year,month) {
+    const bonus=data?.groups?.find(group=>group.name==='Bonusy i inne wpływy');
+    if (!bonus || !Number.isFinite(bonus.amount) || !Math.round(bonus.difference*100) ||
+        data.category!=='Wpływy' || data.year!==year || data.month!==month ||
+        !Number.isInteger(month) || month<1 || month>12 ||
+        !['owner','viewer'].includes(window.budgetViewerRole) || !token || Date.now()>=expires) return data;
+
+    const column=String.fromCharCode(65+month);
+    const query=new URLSearchParams({valueRenderOption:'UNFORMATTED_VALUE'});
+    for (const range of ["'T2 Bonusy i inne wpływy'!A3:A","'T2 Bonusy i inne wpływy'!"+column+'3:'+column,
+                         "'Księgowania wpływów TEST V4'!B2:F"]) query.append('ranges',range);
+    try {
+      const response=await fetch('https://sheets.googleapis.com/v4/spreadsheets/'+testFileId+'/values:batchGet?'+query,
+        {headers:{Authorization:'Bearer '+token},cache:'no-store',redirect:'error'});
+      if (!response.ok) return data;
+      const {valueRanges}=await response.json();
+      if (valueRanges?.length!==3) return data;
+      const items=bonusItemsFromSheet(valueRanges,year,month,Math.round(bonus.amount*100));
+      if (!items) return data;
+      const repaired={...bonus,items,difference:0};
+      delete repaired.children;
+      return {...data,groups:data.groups.map(group=>group===bonus?repaired:group)};
+    } catch { return data; }
+  }
   window.budgetRpc = async (method, args) => {
+    if (method==='getBudgetEntries' && args[0]==='Wpływy')
+      return shareRead('income-entries|'+token+'|'+JSON.stringify(args),async()=>
+        completeBonusEntries(await rpc(method,args),args[1],args[2]));
     if (!['getDebtsData','saveInstallmentSplit'].includes(method) || window.budgetViewerRole !== 'owner')
       return rpc(method,args);
     const version = scheduleVersion;
