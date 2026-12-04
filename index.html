@@ -6069,7 +6069,8 @@ function renderSavingsContentV24_(){
  const at=savingsData_.periods.findIndex(p=>p.key===savingsPeriod_),p=savingsWithReserve_(savingsData_.periods[at]),prev=savingsWithReserve_(savingsData_.periods[at-1]);
  const value=savingsValue_(p),delta=prev?value-savingsValue_(prev):null;
  const comparison=prev?'Porównanie: '+savingsLabel_(prev.key):'Początek zapisanej historii';
- const title=savingsGroup_?savingsMeta_[savingsGroup_].name:'Oszczędności i inwestycje razem';
+ const title=savingsGroup_==='cash' && BudgetPlan.usesTransferLedger({year:p.year,monthNumber:p.month})
+  ? 'Odłożone w budżecie' : savingsGroup_?savingsMeta_[savingsGroup_].name:'Oszczędności i inwestycje razem';
  const changeLine=balanceChange_(value,prev?savingsValue_(prev):null,prev);
 
  let content='';

@@ -1,8 +1,9 @@
 'use strict';
 const BudgetPlan = (() => {
+  const firstTransferLedgerMonth = 202612;
   const money = cents => (cents / 100).toLocaleString('pl-PL', {style:'currency',currency:'PLN',useGrouping:true});
   function usesTransferLedger(data){
-    return Number(data.year)*100+Number(data.monthNumber)>=202612;
+    return Number(data.year)*100+Number(data.monthNumber)>=firstTransferLedgerMonth;
   }
   function totals(entries, month, base) {
     let saved=0, reserved=0, incoming=0;
@@ -235,7 +236,13 @@ const BudgetPlan = (() => {
     }
   }
   function reservedSavings(month){
-    const byMonth=cachedOffsets()?.savings || {};
+    const plan=cachedOffsets();
+    const byMonth={...plan?.savings};
+    // Older closing balances already include linked transfers. With budget-based
+    // savings the decision counts once, whether or not a bank transfer is linked.
+    for(const [source,cents] of Object.entries(plan?.monthlySaved || {})){
+      if(Number(source.replace('-',''))>=firstTransferLedgerMonth)byMonth[source]=cents;
+    }
     return Object.entries(byMonth).reduce((sum,[source,cents])=>source<=month?sum+cents:sum,0)/100;
   }
   return {mount,totals,available,remember,reservedSavings,savingsCaption,usesTransferLedger,fundsCaption};
