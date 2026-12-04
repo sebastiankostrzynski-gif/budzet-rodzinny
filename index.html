@@ -6264,7 +6264,7 @@ function scheduleExpenseEntriesWarm_(category,year,month){
 }
 function entryPanelV22_(category){
  if(category==='Wyżywienie i chemia')return '';
- return `<details class="entry-panel" id="entry-panel" data-category="${escapeHtml(category)}" data-year="${selectedYear}" data-month="${selectedMonth}" ontoggle="entryToggleV22_(this)"><summary><span>${category==='Wpływy'?'Źródła wpływów':'Na co wydaliśmy'}</span><span class="entry-chevron" aria-hidden="true">⌄</span></summary><div class="entry-content"></div></details>`;
+ return `<details class="entry-panel" id="entry-panel" data-category="${escapeHtml(category)}" data-year="${selectedYear}" data-month="${selectedMonth}" ontoggle="entryToggleV22_(this)"><summary><span>${category==='Wpływy'?'Źródła wpływów':'Zestawienie wydatków'}</span><span class="entry-chevron" aria-hidden="true">⌄</span></summary><div class="entry-content"></div></details>`;
 }
 function entryKeyV22_(el){return [el.dataset.category,el.dataset.year,el.dataset.month].join('|');}
 function entryValidV22_(data,el){return data&&data.schema===1&&data.category===el.dataset.category&&data.year===Number(el.dataset.year)&&data.month===Number(el.dataset.month)&&Number.isFinite(data.total)&&Number.isFinite(data.fetchedAt)&&Array.isArray(data.groups);}
@@ -6377,7 +6377,7 @@ function initSubEntriesV23_(){
  el.open=true;const state=entryStateV22_(el);state.open=true;
  if(['Inne wydatki','Jednorazowe wydatki'].includes(el.dataset.category)){
   const heading=el.previousElementSibling;if(heading?.classList.contains('subcategories-title'))heading.remove();
-  el.innerHTML='<div class="subcategory-card"><details class="entry-subdetails" data-all-entries="true"><summary><span>Z czego składa się kwota</span><span class="entry-chevron" aria-hidden="true">⌄</span></summary><div class="entry-subcontent"></div></details></div>';
+  el.innerHTML='<div class="subcategory-card"><details class="entry-subdetails" data-all-entries="true"><summary><span>Zestawienie wydatków</span><span class="entry-chevron" aria-hidden="true">⌄</span></summary><div class="entry-subcontent"></div></details></div>';
   const d=el.querySelector('details');
   for(const group of state.data?.groups||[]){
    if(state.expanded.delete('group:'+group.name))state.expanded.add('all-entries');
@@ -6397,7 +6397,7 @@ function initSubEntriesV23_(){
  annual.open=state.expanded.has('annual-trips');annual.ontoggle=()=>{if(annual.open)state.expanded.add('annual-trips');else state.expanded.delete('annual-trips');};
  }
  const d=document.createElement('details');d.className='entry-subdetails';d.dataset.subName=name;
- d.innerHTML='<summary><span>Szczegóły wydatków</span><span class="entry-chevron" aria-hidden="true">⌄</span></summary><div class="entry-subcontent"></div>';
+ d.innerHTML='<summary><span>Zestawienie wydatków</span><span class="entry-chevron" aria-hidden="true">⌄</span></summary><div class="entry-subcontent"></div>';
  const matchedGroups=(state.data?.groups||[]).filter(g=>state.expanded.has('group:'+g.name) && entryMatchesV23_(el.dataset.category,name,g.name));
  if(matchedGroups.length){
   state.expanded.add('sub:'+name);
@@ -6415,7 +6415,7 @@ function renderSubEntriesV23_(el,state){
  if(!details.length&&!data){el.innerHTML=`<p class="entry-muted">${state.error?'Nie udało się pobrać szczegółów.':'Pobieranie szczegółów…'}</p><button onclick="entryFetchV22_(this.closest('.entry-panel'),true)">Spróbuj ponownie</button>`;return;}
  if(data && (!details.length || details[0].hasAttribute('data-direct-group')) && el.directEntriesData!==data){
   el.directEntriesData=data;
-  el.innerHTML=data.groups.map((g,i)=>`<div class="subcategory-card"><div class="subcategory-top"><div class="subcategory-name">${escapeHtml(g.name)}</div><strong>${formatPLN(g.items.reduce((s,x)=>s+x.amount,0))}</strong></div><details class="entry-subdetails" data-direct-group="${i}"><summary><span>Szczegóły wydatków</span><span class="entry-chevron">⌄</span></summary><div class="entry-subcontent"></div></details></div>`).join('')||'<p class="entry-muted">Brak zapisanych wydatków.</p>';
+  el.innerHTML=data.groups.map((g,i)=>`<div class="subcategory-card"><div class="subcategory-top"><div class="subcategory-name">${escapeHtml(g.name)}</div><strong>${formatPLN(g.items.reduce((s,x)=>s+x.amount,0))}</strong></div><details class="entry-subdetails" data-direct-group="${i}"><summary><span>Zestawienie wydatków</span><span class="entry-chevron">⌄</span></summary><div class="entry-subcontent"></div></details></div>`).join('')||'<p class="entry-muted">Brak zapisanych wydatków.</p>';
   details=[...el.querySelectorAll('.entry-subdetails')];
   details.forEach(d=>{
    const key='group:'+data.groups[Number(d.dataset.directGroup)].name;
