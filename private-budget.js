@@ -207,9 +207,24 @@
     const dialog=document.createElement('dialog');
     dialog.className='fx-dialog';
     dialog.setAttribute('aria-label','Odsetki od oszczędności');
-    dialog.innerHTML='<form><h2>Odsetki od oszczędności</h2><label>Miesiąc<select name="month" required></select></label><label>Rachunek<select name="account" required></select></label><label>Łączne odsetki netto za miesiąc (zł)<input name="amount" inputmode="decimal" placeholder="0,00" required></label><p role="status"></p><button type="submit" disabled>Zapisz odsetki</button><button type="button" data-close>Zamknij</button></form>';
-    const form=dialog.querySelector('form'), {month,account,amount}=form.elements;
+    dialog.innerHTML=`<form>
+      <h2>Odsetki od oszczędności</h2>
+      <label>Miesiąc<select name="month" required></select></label>
+      <label>Rachunek<select name="account" required></select></label>
+      <label>Sposób wpisania<select name="entryMode" disabled>
+        <option value="gross">Odsetki brutto i podatek</option><option value="net">Kwota netto</option>
+      </select></label>
+      <label>Odsetki brutto (zł)<input name="gross" inputmode="decimal" placeholder="0,00" required></label>
+      <label>Podatek pobrany przez bank (zł)<input name="tax" inputmode="decimal" placeholder="0,00" required></label>
+      <label hidden>Łączne odsetki netto za miesiąc (zł)<input name="amount" inputmode="decimal" placeholder="0,00" disabled required></label>
+      <p data-result aria-live="polite"></p>
+      <p data-split aria-live="polite" hidden></p>
+      <p role="status"></p>
+      <button type="submit" disabled>Zapisz odsetki</button> <button type="button" data-close>Zamknij</button>
+    </form>`;
+    const form=dialog.querySelector('form'), {month,account,entryMode,amount,gross,tax}=form.elements;
     const save=form.querySelector('[type=submit]'), status=form.querySelector('[role=status]');
+    const result=form.querySelector('[data-result]'), preview=form.querySelector('[data-split]');
     form.querySelector('[data-close]').onclick=()=>dialog.close();
     dialog.onclose=()=>dialog.remove();
     document.body.append(dialog);
@@ -218,9 +233,6 @@
     const labels={Erste:'Erste – konto oszczędnościowe',Julka:'Konto Julki',TRRazem:'Trade Republic – wspólne odsetki'};
     const splitTab='Podział odsetek TR';
     const money=new Intl.NumberFormat('pl-PL',{style:'currency',currency:'PLN'});
-    const preview=document.createElement('p');
-    preview.setAttribute('aria-live','polite');
-    amount.closest('label').after(preview);
     try {
       const metadata=await portfolioRequest('?fields=namedRanges(name,range),sheets(properties(title,sheetId))');
       const tabs=new Map(metadata.sheets.map(s=>[s.properties.title,s.properties.sheetId]));
@@ -258,7 +270,22 @@
       const lastClosed=new Date(Date.UTC(yearNow,monthNow-2,15)).toISOString().slice(0,7);
       if(slots.some(s=>s.key===lastClosed))month.value=lastClosed;
       const selected=()=>slots.find(s=>s.key===month.value && s.account===account.value);
-      function showSplit(){
+      function netEntry(){
+        const formatHint='Wpisz kwotę w złotych z dokładnością do grosza.';
+        if(entryMode.value==='net'){
+          const cents=portfolioCents(amount.value);
+          return {cents,hint:amount.value && cents===null?formatHint:''};
+        }
+        const beforeTax=portfolioCents(gross.value.trim().replace(/^\+/,''));
+        const withheld=portfolioCents(tax.value.trim().replace(/^[-−+]/,''));
+        if((gross.value && beforeTax===null) || (tax.value && withheld===null))
+          return {cents:null,hint:formatHint};
+        if(beforeTax===null || withheld===null)
+          return {cents:null,hint:'Wpisz obie kwoty z banku. Jeśli nie pobrano podatku, wpisz 0.'};
+        if(withheld>beforeTax)return {cents:null,hint:'Podatek przekracza kwotę odsetek brutto.'};
+        return {cents:beforeTax-withheld,hint:''};
+      }
+      function showSplit(total){
         const slot=selected();
         preview.hidden=!slot?.split;
         if(!slot?.split)return;
@@ -266,7 +293,6 @@
           preview.textContent='Sprawdź saldo taty i stawkę oprocentowania dla tego miesiąca.';
           return;
         }
-        const total=portfolioCents(amount.value);
         const due=Math.round(slot.due*100);
         preview.textContent='Saldo do naliczenia odsetek taty: '+money.format(slot.base)+'. ';
         if(total===null){
@@ -277,14 +303,30 @@
           if(total>0 && total<due)preview.textContent+=' Wpisana suma jest niższa od wyliczonej części taty.';
         }
       }
+      let ready=false;
+      function refresh(){
+        const netOnly=entryMode.value==='net';
+        for(const field of [amount,gross,tax]){
+          const hidden=netOnly ? field!==amount : field===amount;
+          field.closest('label').hidden=hidden;
+          field.disabled=hidden || !ready;
+        }
+        const {cents,hint}=netEntry();
+        result.hidden=netOnly || cents===null;
+        result.textContent=result.hidden?'':'Odsetki netto za miesiąc: '+money.format(cents/100);
+        status.textContent=ready?hint:'Sprawdź dane w arkuszu odsetek.';
+        save.disabled=!ready || cents===null;
+        showSplit(cents);
+      }
       function showAmount(){
         const slot=selected();
-        const ready=Number.isFinite(slot?.current) && /^=\d+\/100$/.test(slot?.formula) &&
+        ready=Number.isFinite(slot?.current) && /^=\d+\/100$/.test(slot?.formula) &&
           (!slot.split || (Number.isFinite(slot.base)&&slot.base>=0&&Number.isFinite(slot.due)&&slot.due>=0));
-        amount.value=Number.isFinite(slot.current)&&slot.current!==0?slot.current.toFixed(2).replace('.',','):'';
-        status.textContent=ready?'Wpisz kwotę po podatku za cały miesiąc.':'Sprawdź dane w arkuszu odsetek.';
-        save.disabled=!ready;
-        showSplit();
+        amount.value=Number.isFinite(slot?.current)&&slot.current!==0?slot.current.toFixed(2).replace('.',','):'';
+        gross.value=tax.value='';
+        entryMode.value=amount.value?'net':'gross';
+        entryMode.disabled=!ready;
+        refresh();
       }
       month.onchange=()=>{
         account.replaceChildren();
@@ -292,20 +334,21 @@
         showAmount();
       };
       account.onchange=showAmount;
-      amount.oninput=showSplit;
+      entryMode.onchange=refresh;
+      for(const field of [amount,gross,tax])field.oninput=refresh;
       month.onchange();
       form.onsubmit=async event=>{
         event.preventDefault();
         if(save.disabled)return;
-        const slot=selected(), cents=portfolioCents(amount.value);
-        if(cents===null){status.textContent='Wpisz kwotę w złotych z dokładnością do grosza.';return;}
+        const slot=selected(), {cents}=netEntry();
+        if(cents===null){refresh();return;}
         const next='='+cents+'/100';
-        save.disabled=month.disabled=account.disabled=amount.disabled=true;
+        for(const control of [save,month,account,entryMode,amount,gross,tax])control.disabled=true;
         try{
           if(next!==slot.formula)await creditReplace(slot.range,slot.formula,next);
           const [input,,,father,owner]=valuesFor(slot,await creditCells([slot.read]));
           if(input?.userEnteredValue?.formulaValue!==next)throw Error('Kwota w arkuszu zmieniła się. Otwórz formularz ponownie.');
-          let message='Zapisano odsetki · '+labels[slot.account]+' · '+slot.key;
+          let message='Zapisano odsetki netto · '+money.format(cents/100)+' · '+labels[slot.account]+' · '+slot.key;
           if(slot.split){
             const f=father?.effectiveValue?.numberValue, o=owner?.effectiveValue?.numberValue;
             if(!Number.isFinite(f)||!Number.isFinite(o)||Math.round(f*100)+Math.round(o*100)!==cents)
@@ -314,7 +357,11 @@
           }
           onSaved(message);
           dialog.close();
-        }catch(error){status.textContent=error.message;save.disabled=month.disabled=account.disabled=amount.disabled=false;}
+        }catch(error){
+          month.disabled=account.disabled=entryMode.disabled=false;
+          refresh();
+          status.textContent=error.message;
+        }
       };
     }catch(error){status.textContent=error.message;}
   }
