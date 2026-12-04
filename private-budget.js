@@ -471,34 +471,46 @@
     }
     return sum===expectedCents ? items : null;
   }
-  async function completeBonusEntries(data,year,month) {
-    const bonus=data?.groups?.find(group=>group.name==='Bonusy i inne wpływy');
-    if (!bonus || !Number.isFinite(bonus.amount) || !Math.round(bonus.difference*100) ||
-        data.category!=='Wpływy' || data.year!==year || data.month!==month ||
-        !Number.isInteger(month) || month<1 || month>12 ||
-        !['owner','viewer'].includes(window.budgetViewerRole) || !token || Date.now()>=expires) return data;
-
+  async function readBonusRanges(month) {
     const column=String.fromCharCode(65+month);
     const query=new URLSearchParams({valueRenderOption:'UNFORMATTED_VALUE'});
     for (const range of ["'T2 Bonusy i inne wpływy'!A3:A","'T2 Bonusy i inne wpływy'!"+column+'3:'+column,
                          "'Księgowania wpływów TEST V4'!B2:F"]) query.append('ranges',range);
+    const response=await fetch('https://sheets.googleapis.com/v4/spreadsheets/'+testFileId+'/values:batchGet?'+query,
+      {headers:{Authorization:'Bearer '+token},cache:'no-store',redirect:'error'});
+    if (!response.ok) throw Error('Nie udało się odczytać szczegółów bonusów.');
+    const {valueRanges}=await response.json();
+    if (valueRanges?.length!==3) throw Error('Niepełny odczyt szczegółów bonusów.');
+    return valueRanges;
+  }
+  async function completeBonusEntries(data,year,month,readRanges) {
+    const bonus=data?.groups?.find(group=>group.name==='Bonusy i inne wpływy');
+    if (!bonus || !Number.isFinite(bonus.amount) || !Math.round(bonus.difference*100) ||
+        data.category!=='Wpływy' || data.year!==year || data.month!==month ||
+        !Number.isInteger(month) || month<1 || month>12) return data;
     try {
-      const response=await fetch('https://sheets.googleapis.com/v4/spreadsheets/'+testFileId+'/values:batchGet?'+query,
-        {headers:{Authorization:'Bearer '+token},cache:'no-store',redirect:'error'});
-      if (!response.ok) return data;
-      const {valueRanges}=await response.json();
-      if (valueRanges?.length!==3) return data;
+      if (!['owner','viewer'].includes(window.budgetViewerRole) || !token || Date.now()>=expires)
+        throw Error('Sesja wygasła.');
+      const valueRanges=await readRanges();
       const items=bonusItemsFromSheet(valueRanges,year,month,Math.round(bonus.amount*100));
       if (!items) return data;
       const repaired={...bonus,items,difference:0};
       delete repaired.children;
       return {...data,groups:data.groups.map(group=>group===bonus?repaired:group)};
-    } catch { return data; }
+    } catch { return {...data,bonusReadFailed:true}; }
   }
-  window.budgetRpc = async (method, args) => {
-    if (method==='getBudgetEntries' && args[0]==='Wpływy')
-      return shareRead('income-entries|'+token+'|'+JSON.stringify(args),async()=>
-        completeBonusEntries(await rpc(method,args),args[1],args[2]));
+  window.budgetRpc = async (method, args, preview) => {
+    if (method==='getBudgetEntries' && args[0]==='Wpływy') {
+      const [,year,month]=args;
+      let ranges;
+      const readRanges=()=>ranges??=shareRead('bonus-ranges|'+token+'|'+year+'|'+month,()=>readBonusRanges(month));
+      if(preview?.saved){
+        completeBonusEntries(preview.saved,year,month,readRanges).then(repaired=>{
+          if(repaired!==preview.saved && !repaired.bonusReadFailed)preview.show(repaired);
+        });
+      }
+      return completeBonusEntries(await rpc(method,args),year,month,readRanges);
+    }
     if (!['getDebtsData','saveInstallmentSplit'].includes(method) || window.budgetViewerRole !== 'owner')
       return rpc(method,args);
     const version = scheduleVersion;
