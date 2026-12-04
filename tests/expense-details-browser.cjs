@@ -27,7 +27,10 @@ const mock = `(() => {
     {name:'Wynajem samochodów',budget:300,execution:50,remaining:250}
   ]};
   const sync={dayKey:'2026-12-02',sourceUpdatedMs:2000,buildVersion:'fixture'};
-  const dashboard={year,monthNumber:month,maxYear:year,maxMonth:month,categories:[summary],sync};
+  const dashboard={year,monthNumber:month,maxYear:year,maxMonth:month,categories:[summary],sync,
+    isCurrentMonth:true,dochody:2000,wydatki:150,wolneSrodki:2050,financialFlows:{savings:-200}};
+  window.budgetPlanApi={read:async()=>({revision:1,entries:[{id:'one',source:'2026-12',kind:'save',cents:1000}]}),
+    pending:()=>null,transferBreakdown:async()=>[{date:'2026-12-01',account:'Trade Republic',cents:-20000}]};
   window.fixtureCalls=[];
   window.failEntries=0;
   window.budgetViewerRole='viewer';
@@ -73,6 +76,18 @@ const mock = `(() => {
    const rental=page.locator('details[data-sub-name="Wynajem samochodów"]');
    const calls=()=>page.evaluate(()=>window.fixtureCalls.filter(x=>x.method==='getBudgetEntries'));
    assert.equal((await calls()).length,0,'no entries read at dashboard startup');
+   if(path==='/'){
+     await page.locator('.monthly-settlement > summary').click();
+     const monthly=page.locator('.monthly-settlement');
+     const transfers=monthly.locator('[data-own-transfers]');
+     await transfers.locator('summary').waitFor();
+     assert((await transfers.innerText()).includes('Przelewy między własnymi kontami'));
+     const amount=text=>text.replace(/[^0-9,-]/g,'');
+     assert.equal(amount(await monthly.locator('.disposition-total-value').innerText()),'10,00');
+     await transfers.locator('summary').click();
+     assert.equal(amount(await transfers.locator('dd').first().innerText()),'200,00');
+     await monthly.locator(':scope > summary').click();
+   }
    await card.click();
    await fuel.locator('summary').waitFor();
    await page.waitForTimeout(410); // time spent reading the category after its 430 ms cold response

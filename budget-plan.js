@@ -1,6 +1,9 @@
 'use strict';
 const BudgetPlan = (() => {
   const money = cents => (cents / 100).toLocaleString('pl-PL', {style:'currency',currency:'PLN',useGrouping:true});
+  function usesTransferLedger(data){
+    return Number(data.year)*100+Number(data.monthNumber)>=202612;
+  }
   function totals(entries, month, base) {
     let saved=0, reserved=0, incoming=0;
     for (const entry of entries) {
@@ -28,6 +31,11 @@ const BudgetPlan = (() => {
     if(!plan)return null;
     const month=data.year+'-'+String(data.monthNumber).padStart(2,'0');
     return (((window.budgetViewerRole==='owner'?window.expensePreview?.base(data):null)??Math.round(Number(data.wolneSrodki)*100))+(plan.offsets[month]||0))/100;
+  }
+  function fundsCaption(data){
+    const value=Number(data.financialFlows?.savings)||0;
+    if(!usesTransferLedger(data)||!value)return 'Środki pozostające po bieżących wydatkach';
+    return value<0?'W tym '+money(Math.round(-value*100))+' przeniesione z oszczędności':'Po przelewach na oszczędności · '+money(Math.round(value*100));
   }
   function savingsCaption(month){
     const cents=cachedOffsets()?.monthlySaved?.[month]||0;
@@ -67,6 +75,32 @@ const BudgetPlan = (() => {
     if(!root)return;
     const month=data.year+'-'+String(data.monthNumber).padStart(2,'0');
 
+    const transfers=root.closest('.monthly-settlement')?.querySelector('[data-own-transfers]');
+    if(transfers && api.transferBreakdown && window.budgetViewerRole==='owner'){
+      let loading=false,loaded=false;
+      transfers.ontoggle=async()=>{
+        if(!transfers.open||loading||loaded)return;
+        loading=true;
+        const body=transfers.querySelector('[data-transfer-lines]');
+        body.textContent='Wczytywanie przelewów…';
+        try{
+          const lines=await api.transferBreakdown(month);
+          if(!body.isConnected)return;
+          if(lines.reduce((sum,r)=>sum+r.cents,0)!==Math.round(Number(data.financialFlows.savings)*100)){
+            body.textContent='Saldo przelewów zmieniło się. Odśwież budżet, aby zobaczyć aktualny podział.';return;
+          }
+          const list=document.createElement('dl');
+          for(const row of lines){
+            const item=element('div','');
+            const flow=row.cents<0?row.account+' → konto główne':'Konto główne → '+row.account;
+            item.append(element('dt',row.date.slice(8)+'.'+row.date.slice(5,7)+' · '+flow),element('dd',money(Math.abs(row.cents))));
+            list.append(item);
+          }
+          body.replaceChildren(list);loaded=true;
+        }catch{body.textContent='Nie udało się odczytać przelewów. Zamknij i rozwiń szczegóły ponownie.';}
+        finally{loading=false;}
+      };
+    }
     const canEdit=window.budgetViewerRole==='owner';
     if(canEdit || window.budgetViewerRole==='viewer'){
       if(updateActiveCard)document.removeEventListener('budget-plan-balance',updateActiveCard);
@@ -81,7 +115,7 @@ const BudgetPlan = (() => {
         if(caption){
           const reserved=savingsCaption(month);
           const pending=canEdit && window.expensePreview?.base(data)!=null;
-          caption.textContent=[pending?'Po przypisaniu · podgląd':'',reserved].filter(Boolean).join(' · ')||'Środki pozostające po bieżących wydatkach';
+          caption.textContent=[pending?'Po przypisaniu · podgląd':'',reserved,usesTransferLedger(data)&&data.financialFlows?.savings?fundsCaption(data):''].filter(Boolean).join(' · ')||fundsCaption(data);
         }
         card.classList.toggle('main-card-negative',value!==null && value<0);
         const status=card.querySelector('.main-card-status');
@@ -100,6 +134,8 @@ const BudgetPlan = (() => {
       const closure=state.entries.find(e=>e.id==='zamkniecie-'+month);
       const base=data.isClosedMonth && Number.isSafeInteger(closure?.baseCents) ? closure.baseCents : Math.round(Number(data.wolneSrodki)*100);
       const t=totals(state.entries,month,base);
+      const beforeTransfer=root.closest('.monthly-settlement')?.querySelector('[data-funds-before-transfer]');
+      if(beforeTransfer)beforeTransfer.textContent=money(t.available+Math.round(Number(data.financialFlows.savings)*100));
       const grid=root.closest('.monthly-settlement')?.querySelector('.disposition-grid');
       if(grid){
         const total=grid.parentElement.querySelector('.disposition-total-value[data-base-cents]');
@@ -108,7 +144,7 @@ const BudgetPlan = (() => {
           total.textContent=money(cents);
           total.style.color=cents<0?'#e74c3c':cents>0?'#39aa6b':'#777';
         }
-        const recorded=Math.round((Number(data.financialFlows?.savings)||0)*100);
+        const recorded=usesTransferLedger(data)?0:Math.round((Number(data.financialFlows?.savings)||0)*100);
         const recordedTile=recorded>0 && grid.querySelector('.disposition-item:not([data-saved-plan]) [data-art="cash"]')?.parentElement;
         if(recordedTile)recordedTile.querySelector('.disposition-item-value').textContent='+'+money(recorded+t.saved);
         let tile=grid.querySelector('[data-saved-plan]');
@@ -202,5 +238,5 @@ const BudgetPlan = (() => {
     const byMonth=cachedOffsets()?.savings || {};
     return Object.entries(byMonth).reduce((sum,[source,cents])=>source<=month?sum+cents:sum,0)/100;
   }
-  return {mount,totals,available,remember,reservedSavings,savingsCaption};
+  return {mount,totals,available,remember,reservedSavings,savingsCaption,usesTransferLedger,fundsCaption};
 })();

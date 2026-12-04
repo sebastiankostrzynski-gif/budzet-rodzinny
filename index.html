@@ -4092,7 +4092,8 @@ function alerty24Start_() {
       const dashboardWasVisible=!!app.querySelector('#budget-period');
       const savedDashboardY=window.scrollY,savedDashboardFocus=app.contains(document.activeElement)?document.activeElement.id:'';
       const pinsWasOpen=!!app.querySelector('details.category-pins[open]');
-      const surplusWasOpen = !!app.querySelector('details.surplus-disclosure[open]');
+      const surplusWasOpen = !!app.querySelector('details.surplus-disclosure:not([data-own-transfers])[open]');
+      const transfersWereOpen=!!app.querySelector('details[data-own-transfers][open]');
       const dispositionWasOpen = !!app.querySelector('details.disposition-card[open]');
       const dochody =
         Number(data.dochody) || 0;
@@ -4142,6 +4143,9 @@ function alerty24Start_() {
       const mortgageOverpayment =
         Number(financialFlows.mortgageOverpayment) || 0;
 
+      // Starting with the December register, the savings flow is the net of own R2 transfers.
+      const transferMonth = BudgetPlan.usesTransferLedger(data);
+      const allocatedSavings = transferMonth ? 0 : savings;
       const savingsLabel =
         savings < 0
           ? 'Pobrano z oszczędności'
@@ -4162,7 +4166,7 @@ function alerty24Start_() {
       const dispositionBalance =
         mortgageOverpayment +
         investmentTotal +
-        savings;
+        allocatedSavings;
 
       const isCurrentMonth =
         Boolean(data.isCurrentMonth);
@@ -4416,7 +4420,7 @@ function alerty24Start_() {
                         ? 'Wpływy były wyższe od wydatków · miesiąc zamknięty'
                         : 'Wpływy pokryły wydatki · miesiąc zamknięty'
                   )
-                : (window.budgetPlanApi && BudgetPlan.savingsCaption(data.year+'-'+String(data.monthNumber).padStart(2,'0'))) || 'Środki pozostające po bieżących wydatkach'
+                : (window.budgetPlanApi && BudgetPlan.savingsCaption(data.year+'-'+String(data.monthNumber).padStart(2,'0'))) || BudgetPlan.fundsCaption(data)
             }
           </div>
 
@@ -4465,7 +4469,7 @@ function alerty24Start_() {
               hasInvestmentBreakdown && personalInvestments
                 ? {art:'investments',label:'Inwestycje własne',value:personalInvestments}
                 : null,
-              savings ? {art:'cash',label:savingsLabel,value:savings,kind:savingsValueClass} : null
+              allocatedSavings ? {art:'cash',label:savingsLabel,value:allocatedSavings,kind:savingsValueClass} : null
             ].filter(item => item && item.value !== 0).map(function(item) {
               return `<div class="disposition-item ${item.kind || ''}">
                 <span class="glass-mini" data-art="${item.art}" aria-hidden="true"></span>
@@ -4496,6 +4500,11 @@ function alerty24Start_() {
             </div>
           </div>
 
+        ${transferMonth && savings ? `<details class="surplus-disclosure" data-own-transfers>
+          <summary>Przelewy między własnymi kontami</summary>
+          <div class="plan-panel"><dl><div><dt>${savings<0?'Na konto główne netto':'Z konta głównego netto'}</dt><dd>${formatPLN(Math.abs(savings))}</dd></div></dl>
+          ${!isClosedMonth && mainCardValue!==null ? `<dl><div><dt>Wolne środki przed przelewami własnymi</dt><dd data-funds-before-transfer>${formatPLN(mainCardValue+savings)}</dd></div></dl>` : ''}
+          <div data-transfer-lines></div></div></details>` : ''}
         ${window.budgetViewerRole==="owner" ? '<details class="surplus-disclosure"><summary>Zarządzaj nadwyżką</summary><section class="plan-panel" id="surplus-plan" aria-label="Zarządzaj nadwyżką"></section></details>' : window.budgetViewerRole==="viewer" ? '<details class="surplus-disclosure"><summary>Rezerwacje w budżecie</summary><section class="plan-panel" id="surplus-plan" aria-label="Rezerwacje w budżecie"></section></details>' : ""}
           </div>
         </details>
@@ -4516,7 +4525,8 @@ function alerty24Start_() {
       // PWA zapisuje gotowy widok dashboardu poza iframe. Przy kolejnym
       // zimnym starcie może go pokazać natychmiast, zanim Apps Script się pobierze.
       if(window.budgetPlanApi)BudgetPlan.mount(app.querySelector('#surplus-plan'),data,window.budgetPlanApi);
-      const surplusNode=app.querySelector('details.surplus-disclosure');if(surplusNode)surplusNode.open=surplusWasOpen;
+      const transfersNode=app.querySelector('[data-own-transfers]');if(transfersNode)transfersNode.open=transfersWereOpen;
+      const surplusNode=app.querySelector('details.surplus-disclosure:not([data-own-transfers])');if(surplusNode)surplusNode.open=surplusWasOpen;
       const dispositionNode=app.querySelector('details.disposition-card');if(dispositionNode)dispositionNode.open=dispositionWasOpen;
       const pinsNode=app.querySelector('details.category-pins');if(pinsNode)pinsNode.open=pinsWasOpen;
       if(dashboardWasVisible){if(savedDashboardFocus){const el=document.getElementById(savedDashboardFocus);if(el)el.focus({preventScroll:true});}window.scrollTo(0,savedDashboardY);}

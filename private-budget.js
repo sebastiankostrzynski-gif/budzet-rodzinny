@@ -1163,9 +1163,9 @@
   }
   const splitLedger='Podziały wydatków R2';
   const splitBook='Automat konta R2 DEV';
-  function r2SplitTargets(req,row,data){
+  function r2SplitTargets(req,row,data,single=false){
     if(row.accountLabel!=='R2'||row.currency!=='PLN'||!Number.isSafeInteger(row.amountCents)||
-       !Array.isArray(data.existingRows)||!Array.isArray(data.expenseSheets)||!Array.isArray(req.parts)||req.parts.length<2||req.parts.length>20)
+       !Array.isArray(data.existingRows)||!Array.isArray(data.expenseSheets)||!Array.isArray(req.parts)||req.parts.length<(single?1:2)||req.parts.length>20)
       throw Error('Sprawdź rachunek, walutę i liczbę części.');
     const month=row.date.slice(0,7);
     let sum=0;
@@ -1234,17 +1234,42 @@
       throw Error('Przelew ma już inne przypisanie. Sprawdź historię.');
     return b[0];
   }
+  function includeExternalDebitExceptions(data,sources,notices,commands){
+    const months=new Set(data.existingRows.map(t=>t.month));
+    const known=new Set(data.rows.map(row=>row.key));
+    for(const entry of data.bridge?.exceptions||[]){
+      if(entry.source!=='API'||entry.reason!=='TECHNICZNA_OPERACJA_DO_SPRAWDZENIA'||entry.account!=='R2'||
+         entry.direction!=='DBIT'||entry.currency!=='PLN'||!entry.key||!entry.merchant||
+         !months.has(entry.date?.slice(0,7))||!Number.isSafeInteger(entry.amountCents)||entry.amountCents<=0)continue;
+      const key='bank-n26|'+entry.key;
+      let id;
+      try{id=r2SplitIdentity(key,sources.movements,entry.date,entry.amountCents);}catch{continue;}
+      if(!id.mail||id.aliases.some(alias=>known.has(alias)||(commands.has(alias)&&!/^Błąd/.test(commands.get(alias).result||''))))continue;
+      const evidence=notices.filter(n=>n[0]===id.mail);
+      if(evidence.length!==1)continue;
+      const n=evidence[0];
+      if(r2Day(n[2])!==entry.date||n[3]!=='RACHUNEK'||n[4]!=='DBIT'||n[5]!=='R2'||
+         n[6]!==entry.amountCents||n[7]!=='PLN'||n[13]!=='POTWIERDZONE W API'||n[14]!==entry.key)continue;
+      data.rows.push({key,description:entry.merchant,date:entry.date,accountLabel:'R2',currency:'PLN',
+        sourceLabel:'Bank',amountCents:entry.amountCents,externalDebit:true});
+      id.aliases.forEach(alias=>known.add(alias));
+    }
+  }
   function mergeR2SplitReceipts(data,sources){
     const months=new Set(data.existingRows.map(t=>t.month));
     for(const [key,day,label,status,amount,target,source] of sources.bookings){
       const date=r2Day(day), cents=Math.round(amount*100);
-      if(source!=='R2_SPLIT_V1'||status!=='POSTED_TEST_R2'||!target||!Number.isSafeInteger(cents)||!months.has(date.slice(0,7)))continue;
+      if(!['R2_SPLIT_V1','R2_RECURRING_MAIL_V1'].includes(source)||status!=='POSTED_TEST_R2'||!target||!Number.isSafeInteger(cents)||!months.has(date.slice(0,7)))continue;
       let ids=[key];
       try{ids=r2SplitIdentity(key,sources.movements,date,cents).aliases;}catch{/* The original receipt still identifies the booked transaction. */}
       const linked=data.rows.filter(r=>ids.includes(r.key)&&r.date===date&&r.amountCents===cents);
       const entry=linked.find(r=>r.key===key)||linked[0]||{key,date,description:label,accountLabel:'R2',currency:'PLN',amountCents:cents,sourceLabel:'Bank'};
       entry.bridgeArchived=false;
-      entry.postedEvidence={status,target,amountCents:cents,split:true};
+      entry.postedEvidence={status,target,amountCents:cents,split:source==='R2_SPLIT_V1'};
+      if(source==='R2_RECURRING_MAIL_V1'){
+        const t=data.existingRows.find(t=>t.month===date.slice(0,7) && ikzeAddress(t)===target);
+        entry.postedEvidence.caption=t?[t.sheet,t.sectionName,t.label].filter(Boolean).join(' → '):target;
+      }
       if(!linked.length)data.rows.push(entry);
       else data.rows=data.rows.filter(r=>r===entry||!linked.includes(r));
       for(const id of ids){
@@ -1275,7 +1300,7 @@
       const row=data.rows.find(r=>r.key===req.key)||data.rows.find(r=>identity.aliases.includes(r.key));
       if(!row||row.date!==guarded[2]||row.amountCents!==guarded[1]||row.bridgeBlocked||row.targetNeedsReview)
         throw Error('Przelew uległ zmianie. Sprawdź jego historię.');
-      const targets=r2SplitTargets(req,row,data.data);
+      const targets=r2SplitTargets(req,row,data.data,job.externalDebit===true);
       let receipt=splitReceipt(data.sources.bookings,identity,row);
       if(!receipt){
         if(!splitCanPost(data,identity,req,job.guard))
@@ -1498,6 +1523,7 @@
     }
     const sources={movements:movements.values||[],bookings:bookings.values||[]};
     mergeIkzeMail(data,notices.values||[],sources.movements,sources.bookings,byKey);
+    includeExternalDebitExceptions(data,sources,notices.values||[],byKey);
     mergeR2SplitReceipts(data,sources);
     const rows = data.rows.filter(r => !r.bridgeArchived);
     await reconcileExpenseRows(rows,transfers,sources);
@@ -1743,6 +1769,12 @@
       r2SplitTargets(req,row,data);
       job.r2Split=true;job.previewEligible=!row.decision&&!row.postedEvidence&&!row.bridgeBlocked&&!row.bridgeArchived&&!row.targetNeedsReview;
     }
+    if(method==='ASSIGN_V1' && row.externalDebit && !row.decision && !row.postedEvidence){
+      const parts=[{mode:'EXISTING_ROW',sheetName:req.sheetName,targetManualKey:req.targetManualKey,amountCents:row.amountCents}];
+      job.request={...req,parts};
+      r2SplitTargets(job.request,row,data,true);
+      job.r2Split=true;job.externalDebit=true;
+    }
     if(method==='ASSIGN_V1' && row.ikzeMail && BudgetPicker.ikzeOptions(data.existingRows,row).some(o=>o.target.key===req.targetManualKey)) {
       job.ikzeSaving=true; job.previewEligible=false;
     }
@@ -1911,6 +1943,21 @@
         if(pending?.requestId===id && this.pending()?.requestId===id)localStorage.removeItem(planReceiptKey);
       }
       return {revision:rows.length,entries:[...entries.values()].filter(entry=>!entry.cancelled)};
+    },
+    async transferBreakdown(month){
+      const ranges=["'Oszczednosci transfery DEV'!A2:F","'Trade Republic transfery TEST'!A2:I"];
+      const res=await portfolioRequest('/values:batchGet?valueRenderOption=UNFORMATTED_VALUE&'+ranges.map(r=>'ranges='+encodeURIComponent(r)).join('&'));
+      const [erste,tr]=res.valueRanges.map(range=>range.values||[]);
+      const lines=[];
+      function add(row,account){
+        const date=r2Day(row[1]);
+        if(date.slice(0,7)===month && typeof row[4]==='number' && row[4]!==0)
+          lines.push({date,account,cents:Math.round(row[4]*100)});
+      }
+      for(const row of erste)if(row[0])add(row,'Erste oszczędnościowe');
+      for(const row of tr)if(row[0] && (row[2]==='Erste R2'||row[3]==='Erste R2') &&
+        !['W SALDZIE OTWARCIA R2','POZA R2'].includes(row[5])&&!/ANULOW/i.test(row[8]||''))add(row,'Trade Republic');
+      return lines.sort((a,b)=>a.date.localeCompare(b.date));
     },
     async transfers() {
       const rows=(await queueSheets(encodeURIComponent("'Oszczednosci transfery DEV'!A2:F")+'?valueRenderOption=UNFORMATTED_VALUE')).values||[];
@@ -2367,7 +2414,7 @@
             if(row.bridgeBlocked==='TRADE_REPUBLIC_TRANSFER'){card.append(make('p','Zasilenie Trade Republic'));list.append(card);continue;}
             card.append(make('p',row.postedEvidence?'Zaksięgowano':row.bridgeBlocked==='XTB_PENDING_MATCH'?'Oczekuje na uzgodnienie z wpłatą XTB z maila':row.bridgeBlocked?'Do sprawdzenia':row.decision?.action==='DEFER'?'Odłożone':'Oczekuje na zaksięgowanie'));
             const saving=BudgetPicker.ikzeOptions(state.data.existingRows,row).find(o=>row.postedEvidence?.target===ikzeAddress(o.target));
-            const category=(row.postedEvidence?.split && row.postedEvidence.target) || saving?.caption || row.decision?.sheetName || command?.request.sheetName;
+            const category=(row.postedEvidence?.split && row.postedEvidence.target) || row.postedEvidence?.caption || saving?.caption || row.decision?.sheetName || command?.request.sheetName;
             if(category)card.append(make('small',category));
           } else {
             card.querySelector('strong').tabIndex=-1;
@@ -2446,7 +2493,7 @@
               target.disabled=false;save.disabled=false;pick.textContent=item.label.replace(/^[-\s]+/,'');
               if(quick)quick.hidden=true;
             }
-            pick.onclick=()=>BudgetPicker.open(items,hints,selectItem,freshItem);
+            pick.onclick=()=>BudgetPicker.open(items,hints,selectItem,row.externalDebit?null:freshItem);
             category.addEventListener('change',()=>{if(!target.value)pick.textContent='Wybierz kategorię';if(quick)quick.hidden=true;});
             if(previous?.phase==='error' && previous.method==='ASSIGN_V1'){
               const item=items.find(t=>t.key===previous.request.targetManualKey && t.sheet===previous.request.sheetName);
@@ -2476,7 +2523,7 @@
               }
               if(group.childElementCount)card.append(group);
             }
-            save.className='expense-save';card.append(save,split,tools);
+            save.className='expense-save';card.append(save);if(!row.externalDebit)card.append(split);card.append(tools);
           }
           list.append(card);
         }

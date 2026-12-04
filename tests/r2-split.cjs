@@ -140,6 +140,39 @@ function fixture() {
   assert.equal(first.phase,'confirmed');assert.equal(second.phase,'confirmed',second.message);
   assert.equal(h.legs.length,2);assert.equal(h.sources.bookings.length,1);
 
+  const tech=fixture();
+  const raw={key:bankId,source:'API',reason:'TECHNICZNA_OPERACJA_DO_SPRAWDZENIA',
+    account:'R2',direction:'DBIT',currency:'PLN',amountCents:8750,date:day,merchant:'Sklep testowy'};
+  const n=[mailId,'',day,'RACHUNEK','DBIT','R2',8750,'PLN','','','','','','POTWIERDZONE W API',bankId];
+  const data=tech.sourceData;
+  data.rows=[];data.bridge={exceptions:[raw]};
+  for(const bad of [{5:'R4'},{6:8751},{13:''},{14:'other'}]){
+    tech.ctx.includeExternalDebitExceptions(data,tech.sources,[Object.assign([...n],bad)],tech.cmds);
+    assert.equal(data.rows.length,0);
+  }
+  for(const alias of [bank,mail]){
+    tech.cmds.set(alias,{result:'OK'});
+    tech.ctx.includeExternalDebitExceptions(data,tech.sources,[n],tech.cmds);
+    assert.equal(data.rows.length,0);
+    tech.cmds.clear();
+  }
+  tech.ctx.includeExternalDebitExceptions(data,tech.sources,[n],tech.cmds);
+  tech.ctx.includeExternalDebitExceptions(data,tech.sources,[n],tech.cmds);
+  assert.equal(data.rows.length,1);assert(data.rows[0].externalDebit);
+  const target=positions[0];
+  const quick={key:bank,date:day,amountCents:8750,sheetName:target.sheet,targetManualKey:target.key};
+  tech.ctx.submitAssignment('ASSIGN_V1',quick,data.rows[0],data,null);
+  const recovered=tech.jobs.get(bank);
+  await tech.ctx.deliverR2Split(recovered);
+  assert.equal(recovered.phase,'confirmed',recovered.message);
+  assert.equal(tech.legs.length,1);assert.equal(tech.sources.bookings.length,1);
+  assert.equal((await tech.ctx.readPhoneQueue()).pending.length,0);
+  const posted=fixture();
+  posted.sourceData.rows=[];
+  posted.sources.bookings=[[mail,day,'Ubezpieczenie testowe','POSTED_TEST_R2',87.5,'Transport!D7','R2_RECURRING_MAIL_V1']];
+  const history=await posted.ctx.readPhoneQueue();
+  assert.equal(history.pending.length,0);assert(history.rows[0].postedEvidence.caption.includes(positions[0].label));
+
   const form=fs.readFileSync('expense-editor.html','utf8');
   assert(form.includes("backgroundSave('pkDecideDevV1',request,parts)"));
   assert(source.includes('if(job.r2Split){await deliverR2Split(job);return;}'));
