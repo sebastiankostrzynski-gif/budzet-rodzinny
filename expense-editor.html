@@ -230,7 +230,11 @@ api('list');
     let n=0;for(const p of parts.slice(0,-1)){const c=parseCents(p.amount);if(c===null){last.amount='';return;}n+=c;}
     last.amount=n<row.amountCents?formatInput(row.amountCents-n):'';
   }
+  function needsExistingTargets(row){
+    return !row.decision && row.accountLabel==='R2' && row.currency==='PLN' && row.key.startsWith('bank-n26|');
+  }
   function check(row){
+    if(needsExistingTargets(row) && parts.some(p=>p.mode!=='EXISTING_ROW'))return 'Wybierz istniejącą pozycję budżetu dla każdej części tego przelewu.';
     if(parts.length<2||parts.length>20)return 'Dodaj od 2 do 20 części.';
     let sum=0;
     for(let i=0;i<parts.length;i++){
@@ -281,7 +285,7 @@ api('list');
           const choices=BudgetPicker.index(state.existingRows,row.date.slice(0,7));
           BudgetPicker.open(choices,BudgetPicker.recommendations(choices,state.rows,row.description),choice=>{
             p.mode='EXISTING_ROW';p.sheetName=choice.sheet;p.targetManualKey=choice.key;refresh();
-          },label=>{p.mode='NEW_ROW';p.targetManualKey='';p.description=label;refresh();});
+          },needsExistingTargets(row)?null:label=>{p.mode='NEW_ROW';p.targetManualKey='';p.description=label;refresh();});
         });card.append(quick);
         const xtbTargets=row.currency==='PLN' && /\bXTB\b/i.test(row.description||'')
           ? state.existingRows.filter(target=>target.month===row.date.slice(0,7) && target.sheet==='T4 Finansowe' &&
@@ -296,7 +300,7 @@ api('list');
           p.sheetName=saving?saving.sheet:v;p.targetManualKey=saving?saving.key:'';
           if(saving)p.mode='EXISTING_ROW';
           p.t10Section='';p.t12Section='';p.person='';refresh();});card.append(category);
-        const mode=control('Gdzie zapisać?', [['EXISTING_ROW','Dodaj do istniejącej pozycji'],['NEW_ROW','Nowa pozycja']],p.mode,v=>{p.mode=v;refresh();});if(!chosenSaving)card.append(mode);
+        const mode=control('Gdzie zapisać?', [['EXISTING_ROW','Dodaj do istniejącej pozycji'],['NEW_ROW','Nowa pozycja']],p.mode,v=>{p.mode=v;refresh();});if(!chosenSaving && (!needsExistingTargets(row)||p.mode!=='EXISTING_ROW'))card.append(mode);
         if(p.mode==='EXISTING_ROW'){
           const rows=state.existingRows.filter(x=>x.sheet===p.sheetName&&x.month===row.date.slice(0,7));
           if(!chosenSaving)card.append(control('Pozycja', [['','Wybierz pozycję'],...rows.map(x=>[x.key,x.label])],p.targetManualKey,v=>{p.targetManualKey=v;status();}));

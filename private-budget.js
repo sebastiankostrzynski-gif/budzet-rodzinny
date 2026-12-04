@@ -1161,6 +1161,170 @@
       throw Error('Pozycja IKZE wymaga sprawdzenia. Odśwież dane przed przypisaniem.');
     return state;
   }
+  const splitLedger='Podziały wydatków R2';
+  const splitBook='Automat konta R2 DEV';
+  function r2SplitTargets(req,row,data){
+    if(row.accountLabel!=='R2'||row.currency!=='PLN'||!Number.isSafeInteger(row.amountCents)||
+       !Array.isArray(data.existingRows)||!Array.isArray(data.expenseSheets)||!Array.isArray(req.parts)||req.parts.length<2||req.parts.length>20)
+      throw Error('Sprawdź rachunek, walutę i liczbę części.');
+    const month=row.date.slice(0,7);
+    let sum=0;
+    const targets=req.parts.map(p=>{
+      const target=data.existingRows.find(t=>t.key===p.targetManualKey);
+      if(p.mode!=='EXISTING_ROW'||!target||p.sheetName!==target.sheet||!data.expenseSheets.includes(target.sheet)||
+         target.month!==month||!ikzeAddress(target)||!Number.isSafeInteger(p.amountCents)||p.amountCents<=0)
+        throw Error('Wybierz istniejącą pozycję z miesiąca przelewu dla każdej części.');
+      sum+=p.amountCents;
+      return {...target,cents:p.amountCents};
+    });
+    if(sum!==row.amountCents)throw Error('Suma części musi odpowiadać kwocie przelewu.');
+    return targets;
+  }
+  function r2SplitIdentity(key,movements,date,cents){
+    const mailKey=id=>'external-mail|'+id;
+    const bankKey=id=>id && 'bank-n26|'+String(id).replace(/^bank-n26\|/,'');
+    const matches=movements.filter(m=>key===mailKey(m[0])||key===bankKey(m[4]));
+    if(matches.length>1)throw Error('Kilka alertów wskazuje ten przelew. Sprawdź uzgodnienie.');
+    const m=matches[0];
+    if(m && (m[2]!=='DBIT'||r2Day(m[1])!==date||m[3]!==cents||!/^[a-f0-9]{16}$/.test(m[0])))
+      throw Error('Dane alertu różnią się od danych przelewu.');
+    if(!m && !key.startsWith('bank-n26|'))throw Error('Brak potwierdzenia przelewu w rejestrze R2.');
+    if(m && movements.some(other=>other!==m && (other[0]===m[0] || (m[4] && bankKey(other[4])===bankKey(m[4])))))
+      throw Error('Kilka alertów wskazuje ten przelew. Sprawdź uzgodnienie.');
+    return {bank:bankKey(m?.[4])||(key.startsWith('bank-n26|')?key:null),mail:m?.[0],
+      aliases:[...new Set([key,bankKey(m?.[4]),m&&mailKey(m[0])].filter(Boolean))]};
+  }
+  async function splitPosition(target){
+    const [,id,index]=target.key.split('|'), row=Number(index), month=Number(target.month.slice(5));
+    const col=String.fromCharCode(65+month), tab=creditQuote(target.sheet)+'!';
+    const [s]=await creditCells([tab+col+'3',tab+'A'+row,tab+col+row]);
+    const cell=(r,c)=>s.data.find(g=>(g.startRow||0)===r-1&&(g.startColumn||0)===c)?.rowData?.[0]?.values?.[0];
+    if(s?.properties.sheetId!==Number(id)||r2Day(cell(3,month)?.effectiveValue?.numberValue).slice(0,7)!==target.month||
+       cell(row,0)?.effectiveValue?.stringValue?.trim()!==target.label.trim())throw Error('Pozycja wydatku zmieniła się. Wybierz ją ponownie.');
+    const value=cell(row,month), term='SUMIF('+creditQuote(splitLedger)+'!D$2:D;"'+target.key+'";'+creditQuote(splitLedger)+'!E$2:E)';
+    return {value,formula:value?.userEnteredValue?.formulaValue||'',range:cellRange(Number(id),row,month),term,
+      seed:'R2_SPLIT_CELL_'+id+'_'+row+'_'+target.month.replace('-','_')};
+  }
+  // Prepare an inert link before committing any money. Subsequent posts share the link.
+  async function prepareSplitPosition(target){
+    for(let i=0;i<4;i++){
+      const {value,formula,range,term,seed}=await splitPosition(target);
+      if(formula.includes(term) && Number.isFinite(value?.effectiveValue?.numberValue))return;
+      if(formula.includes(term))break;
+      if(!value?.userEnteredValue){
+        try{await ikzeBatch([rangeLock(seed,range),{updateCells:{range,fields:'userEnteredValue',
+          rows:[{values:[{userEnteredValue:{formulaValue:'='+term}}]}]}}]);}
+        catch(error){if(error.status!==400)throw error;}
+      }else{
+        const n=value.userEnteredValue.numberValue;
+        if(!Number.isFinite(value.effectiveValue?.numberValue)||(!formula&&!Number.isFinite(n)))break;
+        const base=formula?formula.slice(1):String(n).replace('.',',');
+        const olds=formula?[formula]:[...new Set([value.formattedValue,String(n),base])];
+        for(const old of olds)if(old && await creditReplace(range,old,'=('+base+')+'+term))break;
+      }
+    }
+    throw Error('Pozycja wydatku zmieniła się podczas zapisu. Sprawdź podział.');
+  }
+  function splitReceipt(rows,identity,row){
+    const matches=rows.filter(b=>identity.aliases.includes(b[0]));
+    if(!matches.length)return false;
+    const b=matches[0];
+    if(matches.length!==1||b[3]!=='POSTED_TEST_R2'||b[6]!=='R2_SPLIT_V1'||
+       r2Day(b[1])!==row.date||Math.round(b[4]*100)!==row.amountCents||!b[5])
+      throw Error('Przelew ma już inne przypisanie. Sprawdź historię.');
+    return b[0];
+  }
+  function mergeR2SplitReceipts(data,sources){
+    const months=new Set(data.existingRows.map(t=>t.month));
+    for(const [key,day,label,status,amount,target,source] of sources.bookings){
+      const date=r2Day(day), cents=Math.round(amount*100);
+      if(source!=='R2_SPLIT_V1'||status!=='POSTED_TEST_R2'||!target||!Number.isSafeInteger(cents)||!months.has(date.slice(0,7)))continue;
+      let ids=[key];
+      try{ids=r2SplitIdentity(key,sources.movements,date,cents).aliases;}catch{/* The original receipt still identifies the booked transaction. */}
+      const linked=data.rows.filter(r=>ids.includes(r.key)&&r.date===date&&r.amountCents===cents);
+      const entry=linked.find(r=>r.key===key)||linked[0]||{key,date,description:label,accountLabel:'R2',currency:'PLN',amountCents:cents,sourceLabel:'Bank'};
+      entry.bridgeArchived=false;
+      entry.postedEvidence={status,target,amountCents:cents,split:true};
+      if(!linked.length)data.rows.push(entry);
+      else data.rows=data.rows.filter(r=>r===entry||!linked.includes(r));
+      for(const id of ids){
+        const job=storedAssignment(id);
+        if(job?.phase==='error' && job.method==='pkDecideDevV1' && !job.r2Split)localStorage.removeItem(assignmentPrefix+id);
+      }
+    }
+  }
+  function splitAppend(sheetId,rows){
+    return {appendCells:{sheetId,fields:'userEnteredValue',rows:rows.map(r=>({values:r.map(v=>({
+      userEnteredValue:typeof v==='number'?{numberValue:v}:{stringValue:v}
+    }))}))}};
+  }
+  function splitCanPost(state,identity,req,guard){
+    return state.pending.some(row=>row.key===req.key) && assignmentGuard(state.data,req)===guard &&
+      identity.aliases.every(key=>{
+        const cmd=state.byKey.get(key);
+        return (!cmd||/^Błąd/.test(cmd.result||'')) && !state.data.rows.some(row=>
+          row.key===key && (row.decision||row.postedEvidence||row.bridgeBlocked||row.targetNeedsReview));
+      });
+  }
+  async function deliverR2Split(job){
+    const req=job.request;
+    try{
+      const data=await readPhoneQueue();
+      const guarded=JSON.parse(job.guard)[0];
+      const identity=r2SplitIdentity(req.key,data.sources.movements,guarded[2],guarded[1]);
+      const row=data.rows.find(r=>r.key===req.key)||data.rows.find(r=>identity.aliases.includes(r.key));
+      if(!row||row.date!==guarded[2]||row.amountCents!==guarded[1]||row.bridgeBlocked||row.targetNeedsReview)
+        throw Error('Przelew uległ zmianie. Sprawdź jego historię.');
+      const targets=r2SplitTargets(req,row,data.data);
+      let receipt=splitReceipt(data.sources.bookings,identity,row);
+      if(!receipt){
+        if(!splitCanPost(data,identity,req,job.guard))
+          throw Error('Przelew lub pozycje zmieniły się. Sprawdź podział.');
+        const tabs=await creditCells([creditQuote(splitLedger)+'!A1:E1',creditQuote(splitBook)+'!A1:G1']);
+        const tab=(name,headers)=>{
+          const s=tabs.find(t=>t.properties.title===name);
+          if(s?.data[0]?.rowData?.[0]?.values?.map(c=>c.formattedValue).join('|')!==headers)
+            throw Error('Zmieniono układ rejestru podziałów R2.');
+          return s.properties.sheetId;
+        };
+        const book=tab(splitBook,'Id transakcji|Data|Opis|Status|Kwota PLN|Komórki|Źródło');
+        const legs=tab(splitLedger,'ID operacji|Data|Pozycja budżetu|Klucz pozycji|Kwota PLN');
+        for(const t of new Map(targets.map(t=>[t.key,t])).values())await prepareSplitPosition(t);
+        const fresh=await readPhoneQueue();
+        const latest=r2SplitIdentity(req.key,fresh.sources.movements,row.date,row.amountCents);
+        receipt=splitReceipt(fresh.sources.bookings,latest,row);
+        if(!receipt){
+          if(!splitCanPost(fresh,latest,req,job.guard))
+            throw Error('Stan przelewu zmienił się przed zapisem. Sprawdź historię.');
+          const anchor=cellRange(book,1,0), requests=[];
+          if(latest.bank){
+            const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(latest.bank));
+            const hash=Array.from(new Uint8Array(digest),n=>n.toString(16).padStart(2,'0')).join('');
+            requests.push(rangeLock('R2_SPLIT_'+hash,anchor));
+          }
+          if(latest.mail)requests.push(rangeLock('R2_ASSIGN_'+latest.mail,anchor));
+          const label=targets.map(t=>ikzeAddress(t)+' · '+t.label.replace(/^-\s*/,'')+' ('+(t.cents/100).toFixed(2).replace('.',',')+' zł)').join(' / ');
+          requests.push(splitAppend(legs,targets.map(t=>[req.key,row.date,t.label,t.key,t.cents/100])),
+            splitAppend(book,[[req.key,row.date,row.description,'POSTED_TEST_R2',row.amountCents/100,label,'R2_SPLIT_V1']]));
+          job.phase='sending';recordAssignment(job);
+          try{await ikzeBatch(requests);}catch(error){if(error.status!==400)throw error;}
+          const after=await readPhoneQueue();
+          receipt=splitReceipt(after.sources.bookings,latest,row);
+        }
+      }
+      if(!receipt)throw Error('Brak potwierdzenia podziału. Sprawdź historię.');
+      const detail=await portfolioRequest('/values/'+encodeURIComponent(creditQuote(splitLedger)+'!A2:E')+'?valueRenderOption=UNFORMATTED_VALUE');
+      const saved=(detail.values||[]).filter(r=>r[0]===receipt);
+      const signature=xs=>JSON.stringify(xs.sort((a,b)=>a[0].localeCompare(b[0])||a[1]-b[1]));
+      if(signature(saved.map(r=>[r[3],Math.round(r[4]*100)]))!==signature(targets.map(t=>[t.key,t.cents])))
+        throw Error('W historii jest inny podział tego przelewu.');
+      job.phase='confirmed';job.message='';recordAssignment(job);lastEditorData=null;
+      window.dispatchEvent(new Event('budget-assignment-saved'));
+    }catch(error){
+      if(!navigator.onLine||error instanceof TypeError||error.status===429||error.status>=500)return;
+      job.phase='error';job.message=error.message;recordAssignment(job);
+    }
+  }
   async function deliverIkze(job) {
     const req=job.request;
     try {
@@ -1334,6 +1498,7 @@
     }
     const sources={movements:movements.values||[],bookings:bookings.values||[]};
     mergeIkzeMail(data,notices.values||[],sources.movements,sources.bookings,byKey);
+    mergeR2SplitReceipts(data,sources);
     const rows = data.rows.filter(r => !r.bridgeArchived);
     await reconcileExpenseRows(rows,transfers,sources);
     rows.push(...fxRows.filter(r=>r.type==='Wydatek'));
@@ -1345,13 +1510,13 @@
         if(local?.phase==='error' && sameIkzePosting(row,local.request,data.existingRows)) localStorage.removeItem(assignmentPrefix+alias);
       }
       const job=storedAssignment(row.key);
-      const obsoleteError = job?.phase==='error' && row.postedEvidence && job.request?.key===row.key &&
+      const obsoleteError = job?.phase==='error' && !job.r2Split && row.postedEvidence && job.request?.key===row.key &&
         (!row.ikzeMail || sameIkzePosting(row,job.request,data.existingRows));
       if(obsoleteError || (job?.phase==='confirmed' && (row.decision || row.postedEvidence || (job.method==='ASSIGN_V1' && byKey.has(row.key)))))
         localStorage.removeItem(assignmentPrefix+row.key);
     }
     observeCardDecisions(rows);
-    return {data,rows,pending,byKey,incomeCommands,stamp,transfers,fxRows,fxReadFailed:!revolut};
+    return {data,rows,pending,byKey,incomeCommands,stamp,transfers,fxRows,sources,fxReadFailed:!revolut};
   }
   function applyPublishedTargets(manual, published) {
     if (!Array.isArray(published.existingRows) || !Array.isArray(published.expenseSheets))
@@ -1573,6 +1738,11 @@
       previewEligible:!row.decision&&!row.postedEvidence&&!row.bridgeBlocked&&!row.bridgeArchived&&!row.targetNeedsReview && row.currency==='PLN' &&
         (method==='ASSIGN_V1'||['EXISTING_ROW','NEW_ROW','MULTI_SPLIT'].includes(req.action)),
       cardExpense:isCardExpense(row,req),previewCents:row.amountCents,previewDate:row.date,guard:assignmentGuard(data,req),editorDraft,startedAt:Date.now()};
+    if(method==='pkDecideDevV1' && row.accountLabel==='R2' && !row.ikzeMail && /^(bank-n26|external-mail)\|/.test(req.key) &&
+       Array.isArray(req.parts) && req.parts.every(p=>p.mode==='EXISTING_ROW')){
+      r2SplitTargets(req,row,data);
+      job.r2Split=true;job.previewEligible=!row.decision&&!row.postedEvidence&&!row.bridgeBlocked&&!row.bridgeArchived&&!row.targetNeedsReview;
+    }
     if(method==='ASSIGN_V1' && row.ikzeMail && BudgetPicker.ikzeOptions(data.existingRows,row).some(o=>o.target.key===req.targetManualKey)) {
       job.ikzeSaving=true; job.previewEligible=false;
     }
@@ -1583,6 +1753,7 @@
     const job=storedAssignment(key);
     if(!job || ['error','confirmed'].includes(job.phase) || window.budgetViewerRole!=='owner' || !navigator.onLine)return;
     const quick=job.method==='ASSIGN_V1';
+    if(job.r2Split){await deliverR2Split(job);return;}
     if(job.ikzeSaving){await deliverIkze(job);return;}
     const range=quick?queueRange:formSheet;
     try{
@@ -2196,7 +2367,7 @@
             if(row.bridgeBlocked==='TRADE_REPUBLIC_TRANSFER'){card.append(make('p','Zasilenie Trade Republic'));list.append(card);continue;}
             card.append(make('p',row.postedEvidence?'Zaksięgowano':row.bridgeBlocked==='XTB_PENDING_MATCH'?'Oczekuje na uzgodnienie z wpłatą XTB z maila':row.bridgeBlocked?'Do sprawdzenia':row.decision?.action==='DEFER'?'Odłożone':'Oczekuje na zaksięgowanie'));
             const saving=BudgetPicker.ikzeOptions(state.data.existingRows,row).find(o=>row.postedEvidence?.target===ikzeAddress(o.target));
-            const category=saving?.caption || row.decision?.sheetName || command?.request.sheetName;
+            const category=(row.postedEvidence?.split && row.postedEvidence.target) || saving?.caption || row.decision?.sheetName || command?.request.sheetName;
             if(category)card.append(make('small',category));
           } else {
             card.querySelector('strong').tabIndex=-1;

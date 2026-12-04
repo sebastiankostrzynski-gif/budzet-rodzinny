@@ -1,0 +1,147 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const {webcrypto} = require('node:crypto');
+
+const source = fs.readFileSync('private-budget.js', 'utf8');
+function section(start, end) {
+  const pos = source.indexOf(start);
+  assert(pos >= 0 && source.indexOf(end, pos) > pos);
+  return source.slice(pos, source.indexOf(end, pos));
+}
+
+const day = '2025-03-08', month = day.slice(0,7);
+const mailId = 'c0dec0dec0dec0de', bankId = day+'/7/8';
+const bank = 'bank-n26|'+bankId, mail = 'external-mail|'+mailId;
+const row = {key:bank,date:day,description:'Zakup testowy',accountLabel:'R2',currency:'PLN',amountCents:8750};
+const positions = ['Transport','Dom'].map((sheet,i)=>({
+  key:'test-target|'+(41+i)+'|7|'+month, sheet, month, label:'- Pozycja '+i
+}));
+const parts = positions.map((t,i)=>({mode:'EXISTING_ROW',sheetName:t.sheet,targetManualKey:t.key,amountCents:i?6325:2425}));
+const request = {key:bank,parts};
+const ledger = 'Automat konta R2 DEV', details = 'Podziały wydatków R2';
+const headers = [['Id transakcji','Data','Opis','Status','Kwota PLN','Komórki','Źródło'],
+  ['ID operacji','Data','Pozycja budżetu','Klucz pozycji','Kwota PLN']];
+
+function fixture() {
+  const sourceData = {rows:[row],existingRows:positions,expenseSheets:positions.map(t=>t.sheet)};
+  const sources = {movements:[[mailId,day,'DBIT',8750,bankId]],bookings:[]};
+  const cells = new Map([[42,{userEnteredValue:{numberValue:12},effectiveValue:{numberValue:12},formattedValue:'12'}]]);
+  const jobs = new Map(), cmds = new Map(), legs = [], locks = new Set();
+  const env = {
+    crypto:webcrypto,TextEncoder,Event,window:{dispatchEvent(){}},navigator:{onLine:true},lastEditorData:null,
+    storedAssignment:k=>jobs.get(k),localStorage:{removeItem:k=>jobs.delete(k)},assignmentPrefix:'',
+    recordAssignment:j=>jobs.set(j.request.key,structuredClone(j)),runAssignment(){},isCardExpense(){return false;},
+    portfolioRequest:async path=>{assert(path.startsWith('/values/'));return {values:legs};},
+    async readPhoneQueue(){
+      const data=structuredClone(sourceData);
+      ctx.mergeR2SplitReceipts(data,sources);
+      return {data,rows:data.rows,pending:data.rows.filter(r=>!r.bridgeArchived&&!r.postedEvidence&&!r.decision),sources:structuredClone(sources),byKey:cmds};
+    },
+    async creditCells(ranges){
+      if(ranges.includes("'"+ledger+"'!A1:G1"))return [ledger,details].map((title,i)=>({
+        properties:{title,sheetId:i+10},data:[{rowData:[{values:headers[i].map(formattedValue=>({formattedValue}))}]}]
+      }));
+      const i=positions.findIndex(t=>ranges[0].startsWith("'"+t.sheet+"'!"));
+      assert(i>=0);
+      const grid=(r,c,v)=>({startRow:r-1,startColumn:c,rowData:[{values:[v]}]});
+      return [{properties:{sheetId:41+i,title:positions[i].sheet},data:[
+        grid(3,3,{effectiveValue:{numberValue:Date.UTC(2025,2,1)/86400000+25569}}),
+        grid(7,0,{effectiveValue:{stringValue:positions[i].label}}),
+        grid(7,3,structuredClone(cells.get(41+i)))]}];
+    },
+    async creditReplace(range,expected,formula){
+      const c=cells.get(range.sheetId);
+      if((c.userEnteredValue.formulaValue || c.formattedValue)!==expected)return false;
+      c.userEnteredValue={formulaValue:formula};return true;
+    },
+    async ikzeBatch(requests){
+      const names=requests.flatMap(r=>r.addNamedRange?[r.addNamedRange.namedRange.name]:[]);
+      if(names.some(n=>locks.has(n)))throw Object.assign(Error('name exists'),{status:400});
+      names.forEach(n=>locks.add(n));
+      for(const r of requests){
+        if(r.updateCells)cells.set(r.updateCells.range.sheetId,{...r.updateCells.rows[0].values[0],effectiveValue:{numberValue:0}});
+        if(r.appendCells){
+          const dest=r.appendCells.sheetId===10?sources.bookings:legs;
+          for(const data of r.appendCells.rows)dest.push(data.values.map(c=>Object.values(c.userEnteredValue)[0]));
+        }
+      }
+      if(requests.some(r=>r.appendCells)&&ctx.loseReply){
+        ctx.loseReply=false;throw Object.assign(Error('lost reply'),{status:503});
+      }
+    }
+  };
+  const ctx=vm.createContext(env);
+  for(const [a,b] of [
+    ['  function r2Day(', '  function mergeIkzeMail('],
+    ['  const creditQuote', '  async function creditCells('],
+    ['  function rangeLock(', '  async function ikzeBatch('],
+    ['  const splitLedger=', '  async function deliverIkze('],
+    ['  function assignmentGuard(', '  async function deliverAssignment(']
+  ])vm.runInContext(section(a,b),ctx);
+  const submit=(req=request)=>{
+    const original=sourceData.rows.find(r=>r.key===req.key);
+    ctx.submitAssignment('pkDecideDevV1',req,original,sourceData,{});
+    return jobs.get(req.key);
+  };
+  return {ctx,sourceData,sources,cells,cmds,jobs,submit,legs,locks};
+}
+
+(async()=>{
+  const f=fixture(), job=f.submit();
+  assert.equal(job.r2Split,true);
+  f.ctx.loseReply=true;
+  await f.ctx.deliverR2Split(job);
+  assert.equal(job.phase,'sending');
+  assert.equal(f.sources.bookings.length,1);
+  assert.deepEqual(f.legs.map(r=>r[4]),[24.25,63.25]);
+  assert.match(f.cells.get(41).userEnteredValue.formulaValue,/^=SUMIF/);
+  assert.match(f.cells.get(42).userEnteredValue.formulaValue,/^=\(12\)\+SUMIF/);
+  assert.equal(f.sources.bookings[0][4],87.5);
+  assert(f.locks.has('R2_ASSIGN_'+mailId));
+  f.sourceData.rows.push({...row,key:mail});
+  f.sourceData.rows[0]={...row,bridgeArchived:true};
+  f.jobs.set(mail,{phase:'error',method:'pkDecideDevV1'});
+  await f.ctx.deliverR2Split(job);
+  assert.equal(job.phase,'confirmed');
+  const after=await f.ctx.readPhoneQueue();
+  assert.equal(after.rows.length,1);
+  assert.equal(after.pending.length,0);
+  assert.equal(f.jobs.has(mail),false);
+  assert(after.rows[0].postedEvidence.target.includes('24,25 zł'));
+  assert(after.rows[0].postedEvidence.target.includes('63,25 zł'));
+  await f.ctx.deliverR2Split({...job,request:{key:mail,parts}});
+  assert.equal(f.jobs.get(mail).phase,'confirmed');
+  const changed=parts.map((p,i)=>({...p,amountCents:i?6324:2426}));
+  const conflict={...job,request:{key:bank,parts:changed}};
+  await f.ctx.deliverR2Split(conflict);
+  assert.equal(conflict.phase,'error');
+  assert.match(conflict.message,/inny podział/);
+  await f.ctx.readPhoneQueue();
+  assert.equal(f.jobs.get(bank).phase,'error');
+  assert.equal(f.sources.bookings.length,1);
+  assert.equal(f.legs.length,2);
+
+  const g=fixture();
+  assert.throws(()=>g.submit({key:bank,parts:[{...parts[0],amountCents:0},parts[1]]}));
+  assert.throws(()=>g.submit({key:bank,parts:[{...parts[0],amountCents:10},parts[1]]}));
+  assert.throws(()=>g.submit({key:bank,parts:[{...parts[0],sheetName:'Wrong'},parts[1]]}));
+  g.cmds.set(mail,{result:'OK'});
+  const blocked=g.submit();await g.ctx.deliverR2Split(blocked);
+  assert.equal(blocked.phase,'error');
+  assert.equal(g.locks.size,0);
+  assert.equal(g.sources.bookings.length,0);
+  g.sources.movements.push(['aa11aa11aa11aa11',day,'DBIT',8750,bankId]);
+  assert.throws(()=>g.ctx.r2SplitIdentity(mail,g.sources.movements,day,8750),/Kilka alertów/);
+
+  const h=fixture();
+  const first=h.submit(), second=structuredClone(first);
+  await Promise.all([h.ctx.deliverR2Split(first),h.ctx.deliverR2Split(second)]);
+  assert.equal(first.phase,'confirmed');assert.equal(second.phase,'confirmed',second.message);
+  assert.equal(h.legs.length,2);assert.equal(h.sources.bookings.length,1);
+
+  const form=fs.readFileSync('expense-editor.html','utf8');
+  assert(form.includes("backgroundSave('pkDecideDevV1',request,parts)"));
+  assert(source.includes('if(job.r2Split){await deliverR2Split(job);return;}'));
+  console.log('R2 split: validated, posted once, recovered after lost reply, reconciled aliases and concurrent saves.');
+})().catch(err=>{console.error(err);process.exitCode=1;});
