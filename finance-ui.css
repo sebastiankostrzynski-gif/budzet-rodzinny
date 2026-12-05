@@ -132,3 +132,5 @@ button,input,select,textarea{font-family:inherit}
 .fx-dialog button[type=submit] {background:#174d35;color:white}
 .assignment-links button[hidden] {display:none}
 .fx-book-amount {grid-column:1/-1}
+
+.expense-history-search{box-sizing:border-box;width:100%;margin:8px 0;padding:10px 12px;border:1px solid var(--finance-line);border-radius:10px;font:inherit}

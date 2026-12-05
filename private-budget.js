@@ -1616,23 +1616,34 @@
     }
     return {byKey,incomeCommands};
   }
+  let expenseCatalog, catalogReadAt=0;
+  function groupExpenseTargets(data) {
+    if(expenseCatalog && Array.isArray(data?.existingRows))
+      data.existingRows=data.existingRows.map(row=>({...row,picker:expenseCatalog(row)}));
+    return data;
+  }
   async function readPhoneQueue() {
     const ranges=[queueRange('1:1'),queueRange('A2:D'),trLedgerRange,
       ...["'Rejestr wiadomości Erste TEST'!A2:P","'Ruchy zewnętrzne R2 TEST'!A2:G","'Automat konta R2 DEV'!A2:G"].map(encodeURIComponent)];
     const failedManual=assignments().filter(job=>job.method==='krSaveDEV' && job.phase==='error');
     if(failedManual.length)ranges.push(encodeURIComponent("'Konta ręczne DEV'!A3:A"));
+    const catalogIndex=ranges.length;
+    if(!expenseCatalog || Date.now()-catalogReadAt>600000) ranges.push(encodeURIComponent("'Katalog kategorii wydatków'!A2:F"));
     const [core, credits] = await Promise.all([
       portfolioRequest('/values:batchGet?valueRenderOption=UNFORMATTED_VALUE&'+ranges.map(r=>'ranges='+r).join('&')),
       readCardCredits().catch(() => null)
     ]);
     const [snapshot, commands, trLedger, notices, movements, bookings, manualLedger]=core.valueRanges;
-    if(manualLedger)confirmPostedManual(failedManual,manualLedger.values||[]);
+    const catalogRows=core.valueRanges[catalogIndex]?.values;
+    if(catalogRows){expenseCatalog=BudgetPicker.catalogLookup(catalogRows);catalogReadAt=Date.now();}
+    if(failedManual.length && manualLedger)confirmPostedManual(failedManual,manualLedger.values||[]);
     const transfers=tradeLedgerEntries(trLedger.values);
     const [tag, stamp, parts, ...chunks] = snapshot.values[0];
     if (tag !== 'QUEUE_V1' || !Number.isInteger(+parts) || +parts < 1 || chunks.length < +parts)
       throw Error('Niepełny odczyt kolejki.');
     const bytes = Uint8Array.from(atob(chunks.slice(0,+parts).join('')), c => c.charCodeAt(0));
     const data = await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).json();
+    groupExpenseTargets(data);
     const {byKey,incomeCommands}=assignmentCommands(commands.values || []);
     const revolut=await RevolutEUR.records(revolutApi,data.income?.categories).catch(()=>null);
     const fxRows = revolut?.items || [];
@@ -2009,7 +2020,7 @@
   let manualPublished,manualChoices;
   function choicesFrom(data){
     return {accounts:data.accounts.map(a=>({name:a.name})),expenseSheets:data.expenseSheets,
-      existingRows:data.existingRows.map(({key,label,sheet,month})=>({key,label,sheet,month}))};
+      existingRows:data.existingRows.map(({key,label,sheet,month,sectionName,picker})=>({key,label,sheet,month,sectionName,picker}))};
   }
   function rememberChoices(data){
     manualChoices={time:Date.now(),choices:choicesFrom(data)};
@@ -2154,7 +2165,7 @@
         data = applyPublishedTargets(manual, snapshot.data);
         rememberChoices(data);
       } else {
-        data = await waitForForm(receipt);
+        data = groupExpenseTargets(await waitForForm(receipt));
       }
       if(data?.revision && Array.isArray(data.rows) && Array.isArray(data.expenseSheets)){
         await reconcileExpenseRows(data.rows);
@@ -2304,7 +2315,7 @@
         if(!panel.isConnected)return;
         const frame=make('iframe');frame.title=title;frame.dataset.form=file;
         const formURL=new URL('./'+file,location.href);
-        if(selection){formURL.hash=new URLSearchParams(selection.mode?{entryKey:selection.key,entryMode:selection.mode,entryLabel:selection.label||''}:{newClothingKey:selection.key}).toString();}
+        if(selection){formURL.hash=new URLSearchParams(selection.mode?{entryKey:selection.key,entryMode:selection.mode,entryLabel:selection.label||'',entrySheet:selection.sheet||'',entrySection:selection.sectionName||'',entryType:selection.clothingType||'',entryPerson:selection.person||''}:{newClothingKey:selection.key}).toString();}
         frame.src=formURL.href;
         frame.style.cssText='display:block;width:100%;height:calc(100dvh - 175px);min-height:320px;border:0';
         if(file==='manual-entry.html')manualPublished=state?.data;
@@ -2326,7 +2337,11 @@
       modes.className='assignment-modes';modes.setAttribute('role','group');modes.setAttribute('aria-label','Rodzaj operacji');
       modes.append(expenses,incomes); advanced.append(links);root.append(head);
       mountSettlementControl(root);
-      root.append(modes,tabs,list,status,advanced);
+      const historySearch=make('input');
+      historySearch.type='search';historySearch.hidden=true;historySearch.className='expense-history-search';
+      historySearch.placeholder='Szukaj sklepu, pozycji lub kwoty';historySearch.setAttribute('aria-label',historySearch.placeholder);
+      historySearch.oninput=()=>render();
+      root.append(modes,tabs,historySearch,list,status,advanced);
       function fxSaved(message){
         status.textContent=message;
         window.dispatchEvent(new Event('budget-assignment-saved'));
@@ -2510,6 +2525,7 @@
           list.append(swaps);
         }
         renderBankAlertArchive();
+        historySearch.hidden=income || !history;
         if(income){progress();renderIncome(incomeEditors);return;}
         if(history)list.append(tradeFundingPanel());
         const pending = new Set(state.pending);
@@ -2517,9 +2533,20 @@
         pendingTab.textContent='Do przypisania · '+pending.size;
         historyTab.textContent='Historia · '+saved.length;
         pendingTab.setAttribute('aria-pressed',String(!history));historyTab.setAttribute('aria-pressed',String(history));
-        const visible = history?saved:state.pending.filter(r=>!hiddenExpense(r.key));
+        const query=BudgetPicker.fold(historySearch.value);
+        const targets=new Map((state.data.existingRows||[]).map(t=>[t.key,t]));
+        const visible = history?saved.filter(row=>{
+          if(!query)return true;
+          const d=row.decision || state.byKey.get(row.key)?.request || {};
+          const terms=[row.description,row.date,(row.amountCents/100).toFixed(2),row.postedEvidence?.target,d.sheetName,d.description,d.category,d.person];
+          for(const part of d.parts || d.splits || [d]){
+            const target=targets.get(part.targetManualKey);
+            terms.push(target?.picker?.group,target?.sectionName,target?.label,part.description,part.person,part.sheetName);
+          }
+          return BudgetPicker.fold(terms.filter(Boolean).join(' ')).includes(query.replace(/(\d),(\d)/g,'$1.$2'));
+        }):state.pending.filter(r=>!hiddenExpense(r.key));
         progress();
-        if (!visible.length) list.append(make('p',history?'Historia jest pusta.':'Brak kolejnych wydatków do przypisania.'));
+        if (!visible.length) list.append(make('p',history?(query?'Brak pasujących wydatków.':'Historia jest pusta.'):'Brak kolejnych wydatków do przypisania.'));
         const pickerMonths=new Map();
         const ordered=visible.slice().sort((a,b)=>b.date.localeCompare(a.date));
         for (const row of history?ordered:focusExpense(ordered)) {
@@ -2543,54 +2570,17 @@
           } else {
             card.querySelector('strong').tabIndex=-1;
             if(command?.result)card.append(make('p',command.result));
-            const category=make('select'),target=make('select'),save=make('button','Zapisz przypisanie');
-            category.setAttribute('aria-label','Kategoria');target.setAttribute('aria-label','Pozycja budżetu');
-            category.add(new Option('Wybierz kategorię',''));
+            const save=make('button','Zapisz przypisanie');
             const ikze=BudgetPicker.ikzeOptions(state.data.existingRows,row);
             if(row.ikzeMail && !ikze.length)card.append(make('p','Brak opublikowanej pozycji IKZE za '+row.date.slice(0,7)+'. Sprawdź miesiąc w budżecie.'));
-            for(const option of ikze)category.add(new Option(option.caption,option.target.key));
-            for(const sheet of state.data.expenseSheets)category.add(new Option(sheet.replace(/^T\d+\s+/,''),sheet));
-            const trip=make('select'),addTrip=tripCreator();
-            trip.setAttribute('aria-label','Wyjazd');trip.hidden=true;addTrip.hidden=true;
-            category.onchange=()=>{
-              trip.hidden=true;addTrip.hidden=true;
-              const saving=ikze.find(o=>o.target.key===category.value);
-              if(saving){selectItem(saving.target);return;}
-              if(/^T12\b/.test(category.value)){
-                target.disabled=true;save.disabled=true;
-                openForm('expense-editor.html','Nowe ubranie lub prezent',{key:row.key});
-                return;
-              }
-              target.replaceChildren(new Option('Wybierz pozycję',''));
-              for(const t of state.data.existingRows.filter(t=>t.sheet===category.value&&t.month===row.date.slice(0,7)&&!BudgetPicker.ikzeLabel(t)))
-                target.add(new Option([t.sectionName,t.label].filter(Boolean).join(' · '),t.key));
-              if(category.value===travelSheet){
-                const options=state.data.existingRows.filter(t=>t.sheet===travelSheet&&t.month===row.date.slice(0,7));
-                const groups=[...new Set(options.filter(t=>{
-                  const num=Number(t.key.split('|')[2]);
-                  return num>20 && num<86 && /^\d+\)/.test(t.sectionName) && !/\)\s*XXX$/i.test(t.sectionName);
-                }).map(t=>t.sectionName))];
-                trip.replaceChildren(new Option('Wszystkie pozycje',''));
-                groups.forEach(g=>trip.add(new Option(g.replace(/^\d+\)\s*/,''),g)));
-                trip.value='';trip.hidden=false;addTrip.hidden=false;
-                trip.onchange=()=>{
-                  const filtered=options.filter(t=>!trip.value||t.sectionName===trip.value);
-                  target.replaceChildren(new Option('Wybierz pozycję',''));
-                  filtered.forEach(t=>target.add(new Option(t.label,t.key)));
-                  if(trip.value && filtered.length===1)target.value=filtered[0].key;
-                  target.disabled=!filtered.length;save.disabled=!target.value;
-                };
-              }
-              target.disabled=target.length<=1; save.disabled=true;
-            };
-            category.onchange();target.onchange=()=>save.disabled=!target.value;
+            let selectedTarget;
+            save.disabled=true;
             const renderedData=state.data;
             save.onclick=()=>{
-              if(save.disabled||!target.value)return;
-              const saving=ikze.find(o=>o.target.key===category.value);
-              const sheetName=saving?saving.target.sheet:category.value;
-              const valid=state.data.existingRows.some(t=>t.key===target.value && t.sheet===sheetName && t.month===row.date.slice(0,7));
-              const req={key:row.key,date:row.date,amountCents:row.amountCents,sheetName,targetManualKey:target.value};
+              if(save.disabled||!selectedTarget)return;
+              const {sheet:sheetName,key:targetManualKey}=selectedTarget;
+              const valid=state.data.existingRows.some(t=>t.key===targetManualKey && t.sheet===sheetName && t.month===row.date.slice(0,7));
+              const req={key:row.key,date:row.date,amountCents:row.amountCents,sheetName,targetManualKey};
               if(!valid || assignmentGuard(renderedData,req)!==assignmentGuard(state.data,req)){
                 render();status.textContent='Dane zakupu lub kategorii zmieniły się. Sprawdź wybór.';return;
               }
@@ -2600,25 +2590,21 @@
               }catch(error){status.textContent=error.message;}
             };
             const previous=storedAssignment(row.key);
-            const tools=make('details');tools.className='pick-tools';tools.append(make('summary','Wybór według kategorii'),category,trip,addTrip,target);
             const split=make('button','Podziel kwotę');split.className='expense-split-link';
             split.onclick=()=>openForm('expense-editor.html','Podział wydatku',{key:row.key,mode:'split'});
             const pick=make('button','Wybierz kategorię');pick.className='pick-open';
-            const freshItem=label=>openForm('expense-editor.html','Nowa pozycja',{key:row.key,mode:'new',label});
+            const freshItem=(label,context)=>openForm('expense-editor.html','Nowa pozycja',{...context,key:row.key,mode:'new',label});
             const month=row.date.slice(0,7);
             if(!pickerMonths.has(month))pickerMonths.set(month,BudgetPicker.index(state.data.existingRows,month));
             const items=pickerMonths.get(month),hints=BudgetPicker.recommendations(items,state.rows,row.description);
-            const shortcut=hints.suggested.find(t=>!row.ikzeMail || !BudgetPicker.ikzeLabel(t));
+            hints.onTrip=()=>tripCreator().click();
+            const shortcut=hints.suggested.find(t=>t.area==='Wydatki' && (!row.ikzeMail || !BudgetPicker.ikzeLabel(t)));
             let quick;
             function selectItem(item){
-              const saving=ikze.find(o=>o.target.key===item.key);
-              category.value=saving?item.key:item.sheet;trip.hidden=true;addTrip.hidden=true;
-              target.replaceChildren(new Option(item.label,item.key));target.value=item.key;
-              target.disabled=false;save.disabled=false;pick.textContent=item.label.replace(/^[-\s]+/,'');
+              selectedTarget=item;save.disabled=false;pick.textContent=item.label.replace(/^[-*\s]+/,'');
               if(quick)quick.hidden=true;
             }
             pick.onclick=()=>BudgetPicker.open(items,hints,selectItem,row.externalDebit?null:freshItem);
-            category.addEventListener('change',()=>{if(!target.value)pick.textContent='Wybierz kategorię';if(quick)quick.hidden=true;});
             if(previous?.phase==='error' && previous.method==='ASSIGN_V1'){
               const item=items.find(t=>t.key===previous.request.targetManualKey && t.sheet===previous.request.sheetName);
               if(item)selectItem(item);
@@ -2647,7 +2633,7 @@
               }
               if(group.childElementCount)card.append(group);
             }
-            save.className='expense-save';card.append(save);if(!row.externalDebit)card.append(split);card.append(tools);
+            save.className='expense-save';card.append(save);if(!row.externalDebit)card.append(split);
           }
           list.append(card);
         }

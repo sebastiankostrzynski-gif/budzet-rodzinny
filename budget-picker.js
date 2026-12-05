@@ -23,13 +23,35 @@ const BudgetPicker=(()=>{
     return rows.filter(target=>target.month===month && target.key && ikzeLabel(target))
       .map(target=>({target,caption:ikzeLabel(target)}));
   }
+  const tidy = value => String(value || '').trim().replace(/\s+/g,' ');
+  const keyOf = (...parts) => JSON.stringify(parts.map(tidy));
+  function catalogLookup(rows) {
+    const exact = new Map(), labels=new Map(), sections = new Map();
+    for (const [sheet, section, label, group, area, months] of rows) {
+      if (!sheet || !label || !group) continue;
+      const entry={group,area,months:Number(months)||0};
+      exact.set(keyOf(sheet,section,label),entry);
+      const labelKey=keyOf(sheet,label);
+      if(!labels.has(labelKey))labels.set(labelKey,entry);
+      else if(labels.get(labelKey)?.group!==group || labels.get(labelKey)?.area!==area)labels.set(labelKey,null);
+      if (area !== 'Wydatki' || !section) continue;
+      const key = keyOf(sheet,section);
+      if (!sections.has(key)) sections.set(key,group);
+      else if (sections.get(key)!==group) sections.set(key,null);
+    }
+    return row => exact.get(keyOf(row.sheet,row.sectionName,row.label)) || (!row.sectionName && labels.get(keyOf(row.sheet,row.label))) || {
+      group:sections.get(keyOf(row.sheet,row.sectionName)) || clean(row.sectionName) || 'Pozostałe pozycje',
+      area:'Wydatki',months:0
+    };
+  }
   function index(rows,month){
     return rows.filter(r=>r.month===month&&clean(r.label)).map(r=>{
-      const path=ikzeLabel(r) || [clean(r.sheet),clean(r.sectionName),clean(r.label)].filter(Boolean).join(' → ');
+      const group = r.picker?.group || clean(r.sectionName) || 'Pozycje';
+      const path=ikzeLabel(r) || [...new Set([clean(r.sheet),group,clean(r.sectionName),clean(r.label)].filter(Boolean))].join(' → ');
       const words=fold(path).split(/[^a-z0-9]+/);
       if(ikzeLabel(r))words.push('oszczednosci');
       if(words.some(w=>w==='obuwie'||w==='buty'))words.push('obuwie','buty');
-      return {...r,path,words,plain:fold(path)};
+      return {...r,group,area:r.picker?.area || 'Wydatki',path,words,plain:fold(path)};
     });
   }
   function search(items,q,frequency=new Map()){
@@ -42,7 +64,7 @@ const BudgetPicker=(()=>{
     const stable=k=>String(k||'').replace(/\|\d{4}-\d{2}$/,'');
     const byRow=new Map(items.map(i=>[stable(i.key),i]));
     const name=s=>fold(s).replace(/[*]/g,' ').replace(/\s+/g,' ').trim();
-    const seller=name(merchant), seen=new Set();let mixed=false;
+    const seller=name(merchant), seen=new Set(), active=new Set();let mixed=false;
     for(const row of rows){const d=row.decision;
       if(row.key && seen.has(row.key))continue;
       if(row.key)seen.add(row.key);
@@ -51,12 +73,13 @@ const BudgetPicker=(()=>{
       if(row.bridgeArchived||!d||d.action!=='EXISTING_ROW')continue;
       const i=byKey.get(d.targetManualKey)||byRow.get(stable(d.targetManualKey));
       if(!i||(d.category&&fold(clean(d.category))!==fold(clean(i.label)))){if(same)mixed=true;continue;}
+      if(row.date?.slice(0,7)===i.month)active.add(i.key);
       freq.set(i,(freq.get(i)||0)+1);last.set(i,Math.max(last.get(i)||0,Date.parse(d.at||row.date)||0));
       if(same)match.set(i,(match.get(i)||0)+1);
     }
     const top=m=>[...m].sort((a,b)=>b[1]-a[1]).slice(0,5).map(p=>p[0]);
     const broad=/\b(allegro|amazon|marketplace|paypal|payu|przelewy24|xtb)\b/.test(seller);
-    return {recent:top(last).slice(0,3),frequency:freq,suggested:!mixed&&!broad&&match.size===1?top(match).filter(i=>match.get(i)>=2):[]};
+    return {recent:top(last).slice(0,3),frequency:freq,active,suggested:!mixed&&!broad&&match.size===1?top(match).filter(i=>match.get(i)>=2):[]};
   }
   function refundOptions(targets, payments, credit) {
     const items = index(targets, credit.date.slice(0,7));
@@ -75,72 +98,138 @@ const BudgetPicker=(()=>{
     return {items, hints:{categoriesFirst:true, suggested:sameSeller.size===1 ? [...sameSeller] : []}};
   }
   function open(items,hints,onSelect,onNew){
-    const browse = hints.categoriesFirst;
-    let category = null;
-    const title = browse ? 'Który wydatek pomniejszyć?' : 'Wybierz pozycję';
+    const refund = !!hints.categoriesFirst, initialSheet=hints.sheet || '';
+    const title = refund ? 'Który wydatek pomniejszyć?' : 'Wybierz pozycję';
+    let sheet=initialSheet, group='', detail='', special=false, limit=6;
     const dialog=document.createElement('dialog');dialog.className='pick-sheet';dialog.setAttribute('aria-label',title);
     const el=(tag,txt)=>Object.assign(document.createElement(tag),{textContent:txt||''});
     const btn=(title,fn)=>{const b=el('button',title);b.type='button';b.onclick=fn;return b;};
     const header=el('header'), heading=el('h2',title);
     const close=btn('Zamknij',()=>dialog.close());header.append(heading,close);
-    const input=el('input');input.type='search';input.placeholder='Szukaj kategorii lub pozycji…';input.setAttribute('aria-label',input.placeholder);
-    const results=el('div');results.className='pick-results';dialog.append(header,input,results);
+    const input=el('input');input.type='search';
+    const results=el('div');results.className='pick-results';
+    const back=btn('',()=>{
+      if(detail)detail='';
+      else if(group)group='';
+      else if(special)special=false;
+      else sheet='';
+      navigate();
+    });
+    dialog.append(header,back,input,results);
     const choose=i=>{dialog.close();onSelect(i);};
     function option(i){
       const b=btn('',()=>choose(i));b.className='pick-option';
-      const group=clean(i.sheet),section=clean(i.sectionName).replace(/^[IVXLCDM]+\.\s*/i,'');
-      const context=[group];
-      if(section && fold(section)!==fold(group))context.push(section);
-      b.append(el('strong',clean(i.label)),el('small',context.join(' · ')));b.title=i.path;return b;
+      b.append(el('strong',clean(i.label)),el('small',[clean(i.sheet),clean(i.sectionName)].filter(Boolean).join(' · ')));
+      b.title=i.path;return b;
     }
-    function section(title,list){if(!list.length)return;const group=el('section');group.append(el('h3',title));for(const i of list)group.append(option(i));results.append(group);}
-    const back = btn('‹ Wszystkie kategorie',()=>navigate(null));
-    if(browse)input.before(back);
-    function navigate(sheet){
-      category=sheet;input.value='';paint();results.scrollTop=0;
-      (sheet?back:results.querySelector('button')||close).focus({preventScroll:true});
+    function section(name,parent=results){
+      const box=el('section');if(name)box.append(el('h3',name));parent.append(box);return box;
     }
-    function paint(){results.replaceChildren();
-      const scope=category ? items.filter(item=>item.sheet===category) : items;
-      if(browse){
-        back.hidden=!category;heading.textContent=category?clean(category):title;
-        input.placeholder=category?'Szukaj w tej kategorii':'Szukaj pozycji lub sklepu';
-        input.setAttribute('aria-label',input.placeholder);
-      }
-      if(input.value.trim()){
-      const matches=search(scope,input.value,hints.frequency);section('Wyniki',matches.slice(0,12));
-      if(matches.length>12)results.append(el('p','Doprecyzuj nazwę, aby zawęzić wyniki.'));
-      if(!matches.length)results.append(el('p','Brak pasujących pozycji.'));
-    }else if(browse){
-      if(category){
-        for(const name of new Set(scope.map(i=>i.sectionName)))
-          section(clean(name)||'Pozycje',scope.filter(i=>i.sectionName===name));
-      }else{
-        section('Wcześniejszy zakup u tego sprzedawcy',hints.suggested);
-        const group=el('section');group.append(el('h3','Kategorie'));
-        for(const sheet of new Set(items.map(i=>i.sheet))){
-          const button=btn(clean(sheet),()=>navigate(sheet));button.className='pick-category';group.append(button);
+    function options(name,list,max,parent){
+      if(!list.length)return;
+      const box=section(name,parent);
+      function more(offset,count){
+        list.slice(offset,offset+count).forEach(i=>box.append(option(i)));
+        const shown=offset+count;
+        if(shown<list.length){
+          const next=btn('Pokaż więcej ('+(list.length-shown)+')',()=>{next.remove();more(shown,8);});
+          box.append(next);
         }
-        if(!items.length)group.append(el('p','Brak pozycji wydatków w tym miesiącu.'));
-        results.append(group);
       }
-    }else{
-      section('Ostatnio używane',hints.recent.slice(0,3));
-      const all=el('details');all.append(el('summary','Przeglądaj kategorie'));
-      for(const sheet of new Set(items.map(x=>x.sheet))){const group=el('details');group.append(el('summary',clean(sheet)));
-        for(const name of new Set(items.filter(x=>x.sheet===sheet).map(x=>x.sectionName))){const sub=el('details');sub.append(el('summary',name||'Pozycje'));const body=el('section');sub.append(body);
-          sub.ontoggle=()=>{if(sub.open&&!body.childElementCount)items.filter(x=>x.sheet===sheet&&x.sectionName===name).forEach(i=>body.append(option(i)));};group.append(sub);}
-        all.append(group);}results.append(all);}
-      if(onNew)results.append(btn('+ Nowa pozycja',()=>{dialog.close();onNew(input.value.trim());}));
+      more(0,max);
     }
-    input.oninput=paint;paint();const viewport=window.visualViewport;
+    function links(name,values,select,caption=v=>v,parent){
+      if(!values.length)return;
+      const box=parent || section(name);
+      for(const value of values){
+        const b=btn(caption(value),()=>{select(value);navigate();});b.className='pick-category';box.append(b);
+      }
+    }
+    const unique=list=>[...new Set(list.filter(Boolean))];
+    const sectionLabel=s=>clean(s).replace(/^(?:[a-z]\)|[0-9]+\)|[IVX]+\.)\s*/i,'');
+    function navigate(){input.value='';limit=6;results.scrollTop=0;paint();(back.hidden?close:back).focus({preventScroll:true});}
+    function newEntry(label,context){dialog.close();onNew(label,context);}
+    function addNew(scoped){
+      if(!onNew || special)return;
+      const clothing=group==='Ubrania i obuwie', gift=group==='Prezenty';
+      const sections=unique(scoped.map(i=>i.sectionName));
+      const sectionName=detail || (sections.length===1?sections[0]:'');
+      const giftSections=[[/urodziny|imieniny/i,'BIRTHDAYS'],[/Boże Narodzenie/i,'CHRISTMAS'],[/XTB/i,'XTB_GIFTS'],[/MONDELEZ/i,'MONDELEZ_GIFTS']];
+      const giftType=giftSections.find(([pattern])=>pattern.test(sectionName))?.[1] || 'OTHER_GIFTS';
+      const context={sheet,group,sectionName,clothingType:clothing?'CLOTHES':gift?giftType:'',person:clothing?sectionLabel(detail):''};
+      const b=btn(gift?'Dodaj prezent':clothing?'Dodaj zakup odzieży':'+ Nowa pozycja',()=>{
+        if(!gift){newEntry(input.value.trim(),context);return;}
+        const box=section('Nowy prezent'), who=el('input'),occasion=el('input');
+        who.placeholder='Dla kogo?';occasion.placeholder='Okazja (opcjonalnie)';
+        who.setAttribute('aria-label',who.placeholder);occasion.setAttribute('aria-label',occasion.placeholder);
+        who.maxLength=80;occasion.maxLength=80;
+        const next=btn('Dalej',()=>newEntry([who.value.trim(),occasion.value.trim()].filter(Boolean).join(' – '),context));
+        next.disabled=true;who.oninput=()=>next.disabled=!who.value.trim();box.append(who,occasion,next);b.remove();who.focus();
+      });results.append(b);
+    }
+    function paint(){
+      results.replaceChildren();
+      back.hidden=!detail&&!group&&!special&&(!sheet||sheet===initialSheet);
+      back.textContent=detail?'‹ '+group:group?'‹ '+(special?'Rozliczenia i korekty':clean(sheet)):'‹ Wszystkie kategorie';
+      heading.textContent=sectionLabel(detail)||group||(special?'Rozliczenia i korekty':clean(sheet))||title;
+      input.placeholder=sheet||group?'Szukaj w tej kategorii':'Szukaj pozycji lub sklepu';input.setAttribute('aria-label',input.placeholder);
+      const scope=items.filter(i=>(!sheet||i.sheet===sheet)&&(!group||i.group===group)&&(!detail||i.sectionName===detail));
+      const q=input.value.trim();
+      if(q){
+        const matches=search(scope,q,hints.frequency);options('Wyniki',matches,limit);
+        if(!matches.length)results.append(el('p','Brak pasujących pozycji.'));
+        addNew(scope);return;
+      }
+      const ordinary=scope.filter(i=>i.area==='Wydatki');
+      const other=scope.filter(i=>i.area!=='Wydatki'&&i.area!=='Wyszukiwanie');
+      if(!sheet&&!special){
+        const suggestions=unique([...(hints.suggested||[]),...(refund?[]:hints.recent||[])]).filter(i=>refund||i.area==='Wydatki').slice(0,3);
+        options(refund?'Wcześniejszy zakup u tego sprzedawcy':'Podpowiedzi',suggestions,3);
+        links('Kategorie',unique(ordinary.map(i=>i.sheet)),v=>sheet=v,clean);
+        if(!scope.length)results.append(el('p','Brak pozycji wydatków w tym miesiącu.'));
+      }else if(!group){
+        const choices=special?other:ordinary;
+        links('Rodzaj wydatku',unique(choices.map(i=>i.group)),v=>group=v);
+      }else{
+        const list=(special?other:ordinary).slice().sort((a,b)=>(hints.frequency?.get(b)||0)-(hints.frequency?.get(a)||0) || (b.picker?.months||0)-(a.picker?.months||0));
+        const facets=unique(list.map(i=>i.sectionName));
+        const splitSections=!detail&&facets.length>1&&(list.length>8||group==='Ubrania i obuwie'||group==='Wyjazdy');
+        const apparel=group==='Ubrania i obuwie',gift=group==='Prezenty';
+        if(onNew && (gift || (apparel&&!splitSections)))addNew(scope);
+        if(splitSections){
+          const pickSection=v=>detail=v;
+          if(group==='Wyjazdy' && !refund){
+            const active=unique(list.filter(i=>hints.active?.has(i.key)).map(i=>i.sectionName));
+            links('Wyjazdy z przypisaniami w tym miesiącu',active,pickSection,sectionLabel);
+            const rest=facets.filter(v=>!active.includes(v));
+            if(rest.length){
+              const archive=el('details');archive.append(el('summary','Wszystkie pozostałe wyjazdy'));
+              const box=el('section');archive.append(box);results.append(archive);links('',rest,pickSection,sectionLabel,box);
+            }
+          }else links(apparel?'Dla kogo?':gift?'Okazja lub grupa odbiorców':'Sekcja',facets,pickSection,sectionLabel);
+        }else if(onNew && (apparel||gift) && !refund){
+          const archive=el('details');archive.append(el('summary','Wybierz wcześniejszą pozycję'));results.append(archive);
+          archive.ontoggle=()=>{
+            if(archive.open && !archive.querySelector('section')){
+              options('Pozycje budżetu',list,limit,archive);
+            }
+          };
+        }else options(refund?'Zakupy':'Pozycje budżetu',list,limit);
+        if(group==='Wyjazdy'&&hints.onTrip)results.append(btn('+ Dodaj wyjazd',()=>{dialog.close();hints.onTrip();}));
+        if(!apparel && !gift)addNew(scope);
+        return;
+      }
+      if(!special&&other.length)links('', ['Rozliczenia i korekty'],()=>special=true);
+      addNew(scope);
+    }
+    input.oninput=()=>{limit=8;results.scrollTop=0;paint();};paint();const viewport=window.visualViewport;
     function fit(){if(viewport){
       dialog.style.maxHeight=Math.max(120,Math.min(viewport.height-12,window.innerHeight*.82))+'px';
       dialog.style.bottom=Math.max(0,window.innerHeight-viewport.offsetTop-viewport.height)+'px';
     }}
     dialog.onclose=()=>{viewport?.removeEventListener('resize',fit);viewport?.removeEventListener('scroll',fit);dialog.remove();};
     document.body.append(dialog);dialog.showModal();fit();viewport?.addEventListener('resize',fit);viewport?.addEventListener('scroll',fit);
-    (browse?close:input).focus({preventScroll:true});
+    close.focus({preventScroll:true});
   }
-  return {index,search,recommendations,open,ikzeLabel,ikzeOptions,refundOptions};
+  return {fold,catalogLookup,index,search,recommendations,open,ikzeLabel,ikzeOptions,refundOptions};
 })();

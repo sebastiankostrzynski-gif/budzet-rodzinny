@@ -1,7 +1,7 @@
 <!doctype html><html lang="pl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
 *{box-sizing:border-box}body{font:16px system-ui;background:#f4f7f5;color:#1c302b;margin:0}main{max-width:760px;margin:auto;padding:20px 16px 80px}h1{font-size:26px}section,form{background:white;padding:20px;border:1px solid #dce5df;border-radius:14px;margin:16px 0}label{display:block;margin:14px 0 6px;font-size:14px;font-weight:600}input,select,button{font:inherit;border-radius:9px;padding:10px 12px;min-height:44px}input,select{width:100%;border:1px solid #b9cbbf;background:white}button{cursor:pointer;border:1px solid #b9cbbf;background:white}button:disabled{opacity:.5}.primary{background:#217650;color:white;border-color:#217650;width:100%;margin-top:16px}.note{background:#fff2ce;padding:14px;border-radius:9px;line-height:1.5}.choice{display:flex;gap:9px;margin:10px 0}.choice button{flex:1}.choice button[aria-pressed=true]{background:#e0efe6;border-color:#217650}.split{background:#f5f8f6;padding:12px;border:1px solid #dce5df;border-radius:10px;margin:10px 0}.split-header{display:flex;justify-content:space-between;align-items:center}.split-header button{min-height:34px}.split-grid{display:grid;grid-template-columns:1fr 140px;gap:10px}.split-grid .wide{grid-column:1/-1}.muted{font-size:13px;color:#586d62;line-height:1.45}.error{color:#a23e2c}[hidden]{display:none!important}li{margin:8px 0}@media(max-width:470px){.split-grid{grid-template-columns:1fr 110px}}
-</style><link rel="stylesheet" href="./assignment-form.css"><script src="./assignment-form.js"></script><style>
+</style><link rel="stylesheet" href="./assignment-form.css"><script src="./assignment-form.js"></script><script src="./budget-picker.js"></script><style>
 .manual-entry .entry-header{display:flex;align-items:center;justify-content:space-between;gap:1rem}
 .manual-entry h1{font-size:1.55rem;line-height:1.2;letter-spacing:-.025em;margin:.5rem 0}
 .manual-entry #reload{color:#285c47;background:transparent;border:0;font-size:.9rem;font-weight:600}
@@ -22,7 +22,7 @@
 <label for="amount">Kwota w PLN</label><input id="amount" inputmode="decimal" required placeholder="0,00">
 <div id="categoryBlock"><label for="category">Kategoria</label><select id="category"></select>
 <label>Jak zapisać ten zakup?</label><div class="choice"><button id="newMode" type="button" aria-pressed="true">Osobny wpis</button><button id="existingMode" type="button" aria-pressed="false">Dodaj do pozycji</button></div>
-<div id="targetBlock" hidden><label for="target">Do której pozycji?</label><select id="target"></select></div>
+<div id="targetBlock" hidden><label for="pickTarget">Pozycja budżetu</label><button type="button" id="pickTarget">Wybierz pozycję</button><input type="hidden" id="target"></div>
 <div id="newBlock"><div id="t10Block" hidden><label for="t10Section">Gdzie w Taniec Julki?</label><select id="t10Section"><option value="">Wybierz część</option><option value="A. Prestige:">Prestiż — zajęcia regularne</option><option value="B. Egurrola Dance Studio (EDS):">Egurrola — zajęcia regularne</option><option value="Zajęcia dodatkowe:">Zajęcia dodatkowe</option><option value="Zawody / warsztaty /  występy:">Zawody i warsztaty</option><option value="Stroje i wyposażenie:">Stroje i wyposażenie</option><option value="Obozy:">Obozy</option><option value="Regeneracja:">Regeneracja</option></select></div><div id="t12Block" hidden><label for="section">Rodzaj zakupu</label><select id="section"><option value="">Wybierz rodzaj</option><option value="CLOTHES">Ubrania</option><option value="BIRTHDAYS">Urodziny i imieniny</option><option value="CHRISTMAS">Prezenty świąteczne</option><option value="OTHER_GIFTS">Inne prezenty</option><option value="XTB_GIFTS">Prezenty — XTB</option><option value="MONDELEZ_GIFTS">Prezenty — Mondelez</option></select>
 <div id="clothesBlock" hidden><label>Podział zakupu</label><div class="choice"><button id="singleMode" type="button" aria-pressed="true">Jedna osoba</button><button id="splitMode" type="button" aria-pressed="false">Podziel zakup</button></div><div id="personBlock"><label for="person">Dla kogo?</label><select id="person"><option value="">Wybierz osobę</option><option>Seba</option><option>Ewa</option><option>Julka</option><option>Olek</option></select></div></div></div>
 <div id="descriptionBlock"><label for="description">Co kupiono?</label><input id="description" maxlength="200" placeholder="Np. buty, posiłek"></div>
@@ -75,7 +75,13 @@ function renderControls(){
  $('categoryBlock').hidden=!expense;$('newMode').setAttribute('aria-pressed',mode==='NEW_ROW');$('existingMode').setAttribute('aria-pressed',mode==='EXISTING_ROW');
  $('targetBlock').hidden=!expense||mode!=='EXISTING_ROW';$('newBlock').hidden=!expense||mode!=='NEW_ROW';
  let targets=state?state.existingRows.filter(x=>x.sheet===$('category').value&&x.month===$('date').value.slice(0,7)):[];
- let old=$('target').value;setOptions($('target'),[['',targets.length?'Wybierz pozycję':'Brak pozycji w tym miesiącu'],...targets.map(x=>[x.key,x.label])]);if(targets.some(x=>x.key===old))$('target').value=old;
+ const selected=targets.find(x=>x.key===$('target').value);
+ if(!selected)$('target').value='';
+ $('pickTarget').textContent=selected?selected.label:'Wybierz pozycję';
+ $('pickTarget').disabled=!targets.length;
+ $('pickTarget').onclick=()=>BudgetPicker.open(BudgetPicker.index(targets,$('date').value.slice(0,7)),{sheet:$('category').value},choice=>{
+   $('target').value=choice.key;renderControls();
+ });
  $('t10Block').hidden=!expense||mode!=='NEW_ROW'||!/^T10\b/.test($('category').value);
  $('t12Block').hidden=!expense||mode!=='NEW_ROW'||!/^T12\b/.test($('category').value);$('clothesBlock').hidden=!clothes;
  $('singleMode').setAttribute('aria-pressed',!split);$('splitMode').setAttribute('aria-pressed',split);$('personBlock').hidden=!clothes||split;
@@ -190,7 +196,7 @@ $('form').onsubmit=e=>{
  try{
    const request=buildRequest();
    if(request.kind!=='WYDATEK'||!window.parent.manualExpenses){run(request);return;}
-   const label=mode==='EXISTING_ROW'?$('target').selectedOptions[0].textContent:request.description;
+   const label=mode==='EXISTING_ROW'?$('pickTarget').textContent:request.description;
    window.parent.manualExpenses.submit(window,request,label);
    lastExpense={id:request.id,label,cents:request.cents,account:request.account,phase:'ready'};
    rememberReceipt();showReceipt();$('msg').textContent='';

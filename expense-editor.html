@@ -32,6 +32,19 @@ function openInitialClothing(data, key) {
   return {key:row.key, draft:{...rowDraft(row),sheet,mode:'NEW_ROW',section:'CLOTHES',person:'',description:'',target:'',split:false}};
 }
 const sections=[['CLOTHES','Ubrania'],['BIRTHDAYS','Urodziny i imieniny'],['CHRISTMAS','Prezenty świąteczne'],['OTHER_GIFTS','Inne prezenty'],['XTB_GIFTS','Prezenty — XTB'],['MONDELEZ_GIFTS','Prezenty — Mondelez']];
+function applyNewPosition(draft,params,data){
+  const sheet=params.get('entrySheet');
+  if(!data.expenseSheets.includes(sheet))return;
+  draft.sheet=sheet;draft.mode='NEW_ROW';draft.target='';
+  const name=params.get('entrySection');
+  if(data.sections?.some(x=>x.sheet===sheet && x.name===name))draft.danceSection=name;
+  if(/^T12\b/.test(sheet)){
+    const kind=params.get('entryType'),person=params.get('entryPerson');
+    draft.section=sections.some(([key])=>key===kind)?kind:'';
+    draft.person=['Julka','Olek','Ewa','Seba'].includes(person)?person:'';
+  }
+}
+function cleanLabel(value){return String(value||'').replace(/^[-*\s]+/,'');}
 function field(title,input){const wrap=element('div');wrap.className='field';const label=element('label',title);label.htmlFor=input.id;wrap.append(label,input);return wrap;}
 let serial=0;function input(value,label){const x=element('input');x.id='input-'+(++serial);x.value=value||'';x.setAttribute('aria-label',label);return x;}
 function select(options,value,label){const x=element('select');x.id='select-'+(++serial);x.setAttribute('aria-label',label);options.forEach(([v,t])=>x.add(new Option(t,v)));x.value=value||'';return x;}
@@ -133,7 +146,9 @@ async function api(method,request){
     if(initial){opened=initial.key;draft=initial.draft;tab='pending';}
     if(method==='list' && entryRequest){
       const row=state.rows.find(x=>x.key===entryRequest.get('entryKey')&&!x.decision&&!x.bridgeBlocked&&!x.bridgeArchived&&!x.postedEvidence);
-      if(row){opened=row.key;draft=rowDraft(row);draft.description=entryRequest.get('entryLabel')||'';draft.creating=entryRequest.get('entryMode')==='new';if(entryRequest.get('entryMode')==='split')startFocusedSplit(row);if(entryRequest.get('entryMode')==='restore')restoreJob(row);}
+      if(row){opened=row.key;draft=rowDraft(row);draft.description=entryRequest.get('entryLabel')||'';draft.creating=entryRequest.get('entryMode')==='new';
+        if(draft.creating)applyNewPosition(draft,entryRequest,state);
+        if(entryRequest.get('entryMode')==='split')startFocusedSplit(row);if(entryRequest.get('entryMode')==='restore')restoreJob(row);}
       entryRequest=null;
     }
     render();
@@ -176,7 +191,12 @@ function buildEditor(row){const box=element('div');box.className='editor';const 
   let splitContainer, balance,save;
   function error(){if(!d.sheet)return 'Wybierz kategorię.';if(dance&&d.mode==='NEW_ROW'&&!d.danceSection)return 'Wybierz sekcję.';if(d.mode==='EXISTING_ROW')return targets.some(x=>x.key===d.target)?'':'Wybierz istniejącą pozycję.';if(/^T12\b/.test(d.sheet)){if(!d.section)return 'Wybierz rodzaj zakupu.';if(d.section==='CLOTHES'){if(d.split)return validateSplit(d.parts,row.amountCents);if(!d.person)return 'Wybierz osobę.';}}return d.description.trim()?'':'Napisz krótko, co kupiono.';}
   function update(){const msg=error();save.disabled=busy||!!msg;save.title=msg||'';if(balance){const sum=d.parts.reduce((s,x)=>s+(parseCents(x.amount)||0),0),left=row.amountCents-sum;balance.replaceChildren(element('span',left===0?'Cała kwota rozpisana':left>0?'Pozostało do podziału':'Przekroczono kwotę'),element('strong',money(Math.abs(left))));balance.className='balance '+(left===0?'good':'error');}}
-  if(d.mode==='EXISTING_ROW'){const t=select([['',targets.length?'Wybierz pozycję':'Brak pozycji dla tego miesiąca'],...targets.map(x=>{const group=x.sectionName;return [x.key,group?group+' → '+x.label:x.label];})],d.target,'Pozycja budżetu');t.onchange=()=>{d.target=t.value;update();};if(!chosenIkze)box.append(field('Do której pozycji?',t));if(dance&&!targets.length)box.append(element('p','Brak pozycji dla tego miesiąca w tym budżecie. Pozostaw zakup bez przypisania.'));}
+  if(d.mode==='EXISTING_ROW'){
+    const selected=targets.find(t=>t.key===d.target);
+    const t=button(selected?cleanLabel(selected.label):'Wybierz pozycję',()=>{
+      const items=BudgetPicker.index(targets,row.date.slice(0,7));
+      BudgetPicker.open(items,{sheet:d.sheet},choice=>{d.target=choice.key;render();});
+    });if(!chosenIkze)box.append(field('Pozycja budżetu',t));if(dance&&!targets.length)box.append(element('p','Brak pozycji dla tego miesiąca w tym budżecie. Pozostaw zakup bez przypisania.'));}
   else{
     if(/^T12\b/.test(d.sheet)){const s=select([['','Wybierz rodzaj'],...sections],d.section,'Rodzaj zakupu');s.onchange=()=>{d.section=s.value;render();};box.append(field('Rodzaj zakupu',s));
       if(d.section==='CLOTHES'){const choice=element('div');choice.className='choice';[[false,'Jedna pozycja'],[true,'Podziel zakup']].forEach(([value,label])=>{const b=button(label,()=>{d.split=value;render();});b.setAttribute('aria-pressed',d.split===value);choice.append(b);});box.append(choice);
@@ -281,11 +301,14 @@ api('list');
     function refresh(){
       items.replaceChildren();parts.forEach((p,i)=>{
         const card=element('section');card.className='split';card.append(element('h3','Część '+(i+1)));
-        const quick=button(p.targetManualKey?'Zmień pozycję':'Szukaj kategorii lub pozycji…',()=>{
+        const selected=state.existingRows.find(t=>t.key===p.targetManualKey);
+        const quick=button(selected?cleanLabel(selected.label):'Szukaj kategorii lub pozycji…',()=>{
           const choices=BudgetPicker.index(state.existingRows,row.date.slice(0,7));
-          BudgetPicker.open(choices,BudgetPicker.recommendations(choices,state.rows,row.description),choice=>{
+          BudgetPicker.open(choices,{...BudgetPicker.recommendations(choices,state.rows,row.description),sheet:p.sheetName},choice=>{
             p.mode='EXISTING_ROW';p.sheetName=choice.sheet;p.targetManualKey=choice.key;refresh();
-          },needsExistingTargets(row)?null:label=>{p.mode='NEW_ROW';p.targetManualKey='';p.description=label;refresh();});
+          },needsExistingTargets(row)?null:(label,context)=>{p.mode='NEW_ROW';p.targetManualKey='';p.description=label;p.sheetName=context.sheet || p.sheetName;
+            p.t12Section=context.clothingType || '';
+            p.person=context.person || '';p.t10Section=t10.find(([val])=>val.replace(/:$/,'')===context.sectionName)?.[0] || '';refresh();});
         });card.append(quick);
         const xtbTargets=row.currency==='PLN' && /\bXTB\b/i.test(row.description||'')
           ? state.existingRows.filter(target=>target.month===row.date.slice(0,7) && target.sheet==='T4 Finansowe' &&
@@ -301,10 +324,7 @@ api('list');
           if(saving)p.mode='EXISTING_ROW';
           p.t10Section='';p.t12Section='';p.person='';refresh();});card.append(category);
         const mode=control('Gdzie zapisać?', [['EXISTING_ROW','Dodaj do istniejącej pozycji'],['NEW_ROW','Nowa pozycja']],p.mode,v=>{p.mode=v;refresh();});if(!chosenSaving && (!needsExistingTargets(row)||p.mode!=='EXISTING_ROW'))card.append(mode);
-        if(p.mode==='EXISTING_ROW'){
-          const rows=state.existingRows.filter(x=>x.sheet===p.sheetName&&x.month===row.date.slice(0,7));
-          if(!chosenSaving)card.append(control('Pozycja', [['','Wybierz pozycję'],...rows.map(x=>[x.key,x.label])],p.targetManualKey,v=>{p.targetManualKey=v;status();}));
-        }else{
+        if(p.mode==='NEW_ROW'){
           if(/^T10\b/.test(p.sheetName))card.append(control('Część Tańca Julki',[['','Wybierz część'],...t10],p.t10Section,v=>{p.t10Section=v;status();}));
           if(/^T12\b/.test(p.sheetName)){
             card.append(control('Rodzaj zakupu',[['','Wybierz rodzaj'],...t12],p.t12Section,v=>{p.t12Section=v;refresh();}));
@@ -428,8 +448,12 @@ api('list');
         group.append(field('Nazwa ubrania',name));
       }else if(!saving){
         const choices=state.existingRows.filter(x=>x.sheet===part.sheetName&&x.month===purchase?.date.slice(0,7));
-        const target=select([['','Wybierz pozycję'],...choices.map(x=>[x.key,x.label])],part.targetManualKey,'Pozycja '+(i+1));
-        target.onchange=()=>{part.targetManualKey=target.value;update();};group.append(field('Pozycja budżetu',target));
+        const selected=choices.find(t=>t.key===part.targetManualKey);
+        const target=button(selected?cleanLabel(selected.label):'Wybierz pozycję',()=>{
+          const items=BudgetPicker.index(choices,purchase.date.slice(0,7));
+          BudgetPicker.open(items,{sheet:part.sheetName},choice=>{part.targetManualKey=choice.key;rerender();});
+        });
+        group.append(field('Pozycja budżetu',target));
       }
       const amount=input(part.amount,'Kwota '+(i+1));amount.inputMode='decimal';
       amount.oninput=()=>{part.amount=amount.value;part.auto=false;remaining();
