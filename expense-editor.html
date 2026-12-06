@@ -102,13 +102,13 @@ function backgroundNotice(){
 }
 window.parent.addEventListener('budget-assignment-progress',backgroundNotice);
 window.addEventListener('pagehide',()=>window.parent.removeEventListener('budget-assignment-progress',backgroundNotice));
-async function api(method,request){
+async function api(method,request,splitParts=null){
   if(busy)return;
   busy=true;
   if(method==='save'){
     try { await prepareAssignment(request);
       if(!state.rows.find(r=>r.key===request.key)?.decision && window.parent.expenseBackground){
-        backgroundSave('ebQueueReviseDev',request,null);busy=false;return;
+        backgroundSave('ebQueueReviseDev',request,splitParts);busy=false;return;
       }
     }
     catch(error){ busy=false; announce(error.message,true); return; }
@@ -152,6 +152,9 @@ async function api(method,request){
       return;
     }
     state=result;
+    if(method==='save' && splitParts && splitEntryKey!==null){
+      window.frameElement?.dispatchEvent(new Event('assignment-enqueued'));
+    }
     if(splitEntryKey!==null && method==='list'){announce('');render();return;}
     opened=null;draft=null;
     const requestedClothing = method==='list' && initialClothingKey;
@@ -324,6 +327,14 @@ $('reload').onclick=()=>api('list');$('pendingTab').onclick=()=>{tab='pending';o
         targetManualKey:p.targetManualKey||undefined,description:(p.description||'').trim(),
         t10Section:p.t10Section||undefined,t12Section:p.t12Section||undefined,person:p.person||undefined,
         amountCents:parseCents(p.amount)}))};
+      if(!row.decision && row.accountLabel==='R1' && row.currency==='PLN' && /^alerty24-queue\|[a-f0-9]{16}$/.test(row.key) &&
+         request.parts.every(p=>p.mode==='NEW_ROW' && p.sheetName==='T12 Ubrania i prezenty' && p.t12Section==='CLOTHES')){
+        const first=request.parts[0];
+        api('save',{revision:request.revision,key:row.key,action:'NEW_ROW',sheetName:first.sheetName,
+          description:'Zakup podzielony',person:first.person,t12Section:first.t12Section,
+          splits:request.parts.map(({person,description,amountCents})=>({person,description,amountCents}))},parts);
+        return;
+      }
       if(!row.decision && window.parent.expenseBackground){
         try{backgroundSave('pkDecideDevV1',request,parts);active=null;}
         catch(error){announce(error.message,true);}return;

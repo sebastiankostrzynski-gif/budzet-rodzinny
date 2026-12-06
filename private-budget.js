@@ -1681,6 +1681,10 @@
       ...["'Rejestr wiadomości Erste TEST'!A2:P","'Ruchy zewnętrzne R2 TEST'!A2:G","'Automat konta R2 DEV'!A2:G","'Środki powierzone'!A2:J"].map(encodeURIComponent)];
     const failedManual=assignments().filter(job=>job.method==='krSaveDEV' && job.phase==='error');
     if(failedManual.length)ranges.push(encodeURIComponent("'Konta ręczne DEV'!A3:A"));
+    const failedCards=assignments().filter(job=>job.phase==='error' && /^alerty24-queue\|[a-f0-9]{16}$/.test(job.request.key) &&
+      ['ebQueueReviseDev','pkDecideDevV1'].includes(job.method));
+    const cardReceiptIndex=ranges.length;
+    if(failedCards.length)ranges.push(formSheet('A2:D'));
     const catalogIndex=ranges.length;
     if(!expenseCatalog || Date.now()-catalogReadAt>600000) ranges.push(encodeURIComponent("'Katalog kategorii wydatków'!A2:F"));
     const [core, credits] = await Promise.all([
@@ -1698,6 +1702,7 @@
     const bytes = Uint8Array.from(atob(chunks.slice(0,+parts).join('')), c => c.charCodeAt(0));
     const data = await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).json();
     groupExpenseTargets(data);
+    if(failedCards.length)confirmCardAssignments(failedCards,core.valueRanges[cardReceiptIndex]?.values||[]);
     const {byKey,incomeCommands}=assignmentCommands(commands.values || []);
     const revolut=await RevolutEUR.records(revolutApi,data.income?.categories).catch(()=>null);
     const fxRows = revolut?.items || [];
@@ -1810,6 +1815,35 @@
       if(!entry || entry.date!==request.date || entry.account!==request.account || entry.cents!==request.cents)continue;
       const latest=storedAssignment(jobKey(job));
       if(latest?.id===job.id && latest.phase==='error')recordAssignment({...latest,phase:'confirmed',message:''});
+    }
+  }
+  function confirmCardAssignments(failed,receipts){
+    for(const job of failed){
+      const req=job.request;
+      const rejectedAt=receipts.findIndex(([id,,,status])=>id===job.id && status==='ERROR');
+      if(rejectedAt<0)continue;
+      let matches=false;
+      for(let i=receipts.length-1;i>rejectedAt;i--){
+        const [,method,json,status]=receipts[i];
+        if(!['ebQueueReviseDev','pkDecideDevV1'].includes(method) || status!=='OK')continue;
+        let saved;
+        try{[saved]=JSON.parse(json);}catch{continue;}
+        if(!saved || saved.key!==req.key)continue;
+        if(method==='ebQueueReviseDev' && job.method==='ebQueueReviseDev'){
+          matches=!!req.operationId && saved.operationId===req.operationId;
+        }else if(method==='ebQueueReviseDev' && saved.expected?.row?.[4]==='R1' && saved.action==='NEW_ROW' &&
+                 saved.sheetName==='T12 Ubrania i prezenty' && saved.t12Section==='CLOTHES' &&
+                 Array.isArray(req.parts) && req.parts.length>=2 && req.parts.length===saved.splits?.length){
+          matches=req.parts.every((part,index)=>{
+            const line=saved.splits[index];
+            return line && part.mode==='NEW_ROW' && part.sheetName===saved.sheetName && part.t12Section===saved.t12Section &&
+              part.person===line.person && part.description===line.description && part.amountCents===line.amountCents;
+          });
+        }
+        break;
+      }
+      const latest=storedAssignment(req.key);
+      if(matches && latest?.id===job.id && latest.phase==='error')recordAssignment({...latest,phase:'confirmed',message:''});
     }
   }
   // Freeze the pre-click balance while these receipts are in flight. A later
@@ -1978,6 +2012,7 @@
   async function deliverAssignment(key){
     const job=storedAssignment(key);
     if(!job || ['error','confirmed'].includes(job.phase) || window.budgetViewerRole!=='owner' || !navigator.onLine)return;
+    if(job.retryAt>Date.now())return;
     const quick=job.method==='ASSIGN_V1';
     if(job.r2Split){await deliverR2Split(job);return;}
     if(job.ikzeSaving){await deliverIkze(job);return;}
@@ -2023,6 +2058,14 @@
             job.id=crypto.randomUUID();job.request.revision=fresh.revision;job.row=0;
             job.phase='ready';job.rebased=true;job.startedAt=Date.now();recordAssignment(job);return;
           }
+        }
+        if(job.method==='ebQueueReviseDev' && job.request.operationId &&
+           /^Kolejka jest zajęta\.(?: Spróbuj ponownie\.)?$/i.test(job.message.trim())){
+          // The worker explicitly rejected this delivery. Keep its guarded operation ID on the next attempt.
+          job.lockRetries=(job.lockRetries||0)+1;
+          job.retryAt=Date.now()+Math.min(60000,5000*2**Math.min(job.lockRetries-1,4));
+          job.id=crypto.randomUUID();job.row=0;job.phase='ready';job.startedAt=job.retryAt;
+          recordAssignment(job);return;
         }
         if(job.method==='krSaveDEV' && /^Trwa inna operacja\.?$/i.test(job.message) && (job.lockRetries||0)<3){
           job.lockRetries=(job.lockRetries||0)+1;

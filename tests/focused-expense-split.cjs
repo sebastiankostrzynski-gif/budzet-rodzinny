@@ -71,6 +71,30 @@ const fixture = `<!doctype html><meta charset="utf-8"><meta name="viewport" cont
     await page.evaluate(() => openForm('expense-editor.html','Podział, nowa pozycja lub korekta'));
     await frame.getByRole('button', {name:'Do przypisania · 3'}).waitFor();
     assert.equal(await frame.locator('.transaction').count(), 3);
+    await page.getByRole('button', {name:'← Przypisz'}).click();
+    const cardKey='alerty24-queue|a1b2c3d4e5f67890',clothing='T12 Ubrania i prezenty';
+    await page.evaluate(({cardKey,clothing})=>{
+      state.data.rows[2].key=cardKey;state.data.expenseSheets.push(clothing);start(cardKey);
+    },{cardKey,clothing});
+    for(let i=0;i<2;i++){
+      const part=parts.nth(i);
+      await part.getByLabel('Kategoria',{exact:true}).selectOption(clothing);
+      await part.getByLabel('Gdzie zapisać?').selectOption('NEW_ROW');
+      await part.getByLabel('Rodzaj zakupu').selectOption('CLOTHES');
+      await part.getByLabel('Dla kogo?').selectOption(i?'Julka':'Olek');
+      await part.getByRole('textbox',{name:'Co kupiono w części '+(i+1)}).fill('Ubranie '+(i+1));
+    }
+    await parts.first().getByRole('textbox',{name:'Kwota części 1'}).fill('133');
+    await frame.getByRole('button',{name:'Zapisz podział'}).click();
+    await page.locator('iframe').waitFor({state:'detached'});
+    const clothingSave=await page.evaluate(()=>window.sent);
+    assert.equal(clothingSave.method,'ebQueueReviseDev');
+    assert.equal(clothingSave.request.expected.row[0],cardKey);
+    assert.equal(clothingSave.request.person,'Olek');
+    assert(clothingSave.request.operationId);
+    assert.deepEqual(clothingSave.request.splits,[
+      {person:'Olek',description:'Ubranie 1',amountCents:13300},
+      {person:'Julka',description:'Ubranie 2',amountCents:18395}]);
     console.log('OK: selected purchase only, first part in viewport, back, exact split, successful return, missing purchase and full queue.');
   } finally { await browser.close(); }
 })().catch(err=>{console.error(err);process.exitCode=1;});
