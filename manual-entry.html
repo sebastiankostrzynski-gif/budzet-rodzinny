@@ -68,7 +68,14 @@ function renderState(data, keepForm=false){
  $('transfers').replaceChildren();(data.transfers||[]).forEach(t=>{let li=document.createElement('li');li.textContent=t.date+' · '+t.account+' · '+(t.deltaCents>=0?'+':'−')+money(Math.abs(t.deltaCents))+' · '+t.description;$('transfers').append(li);});
  $('withdrawals').replaceChildren();(data.withdrawals||[]).forEach(w=>{let li=document.createElement('li');li.textContent=w.date+' · '+w.description+' · +'+money(w.amountCents);$('withdrawals').append(li);});
  if(!(data.withdrawals||[]).length){let li=document.createElement('li');li.textContent='Brak potwierdzonych wypłat w tym okresie.';$('withdrawals').append(li);}
- $('history').replaceChildren();data.rows.slice().reverse().forEach(r=>{let li=document.createElement('li'),d=r.budgetDecision,status=r.budgetStatus==='POSTED_TEST_BUDGET'?'zaksięgowano':r.kind==='WYDATEK'?'oczekuje na księgowanie':'';li.textContent=[r.date,r.account,r.kind,money(r.cents),r.description,d?d.sheetName:'',d?d.action==='EXISTING_ROW'?'dodaj do pozycji':'osobny wpis':'',status].filter(Boolean).join(' · ');$('history').append(li);});
+ $('history').replaceChildren();data.rows.slice().reverse().forEach(r=>{
+   const li=document.createElement('li'), d=r.budgetDecision;
+   const handoff=r.operationType==='PRZEKAZANIE_POWIERZONYCH';
+   const kind=handoff?'Rozliczenie środków powierzonych':r.kind;
+   const status=handoff?'poza budżetem':r.budgetStatus==='POSTED_TEST_BUDGET'?'zaksięgowano':r.kind==='WYDATEK'?'oczekuje na księgowanie':'';
+   li.textContent=[r.date,r.account,kind,money(r.cents),r.description,d?d.sheetName:'',d?d.action==='EXISTING_ROW'?'dodaj do pozycji':'osobny wpis':'',status].filter(Boolean).join(' · ');
+   $('history').append(li);
+ });
 }
 function renderControls(){
  const expense=$('kind').value==='WYDATEK',clothes=expense&&mode==='NEW_ROW'&&/^T12\b/.test($('category').value)&&$('section').value==='CLOTHES';

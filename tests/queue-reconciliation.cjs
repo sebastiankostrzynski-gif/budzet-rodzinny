@@ -99,5 +99,31 @@ async function replayPayment() {
   assert.equal(evidence.size, 0);
   assert(evidence.possibleRepeats.has(entry.key));
   assert(!evidence.possibleRepeats.has(other.key));
+
+  const handoff=[id,'2026-11-25','Konto (R2)','Lekcja',800,'2026-11-26',800,0,entry.key,'fedcba0987654321'];
+  const handoffs='Środki powierzone';
+  ledger.set(handoffs,[handoff]);
+  const settled=await context.postedR2Payments([entry,other]);
+  assert.equal(settled.get(entry.key).status,'SETTLED_ENTRUSTED_CASH');
+  assert.equal(settled.has(other.key),false);
+  for(const [column,value] of [[4,900],[6,700],[7,100],[8,''],[9,'']]){
+    const partial=handoff.slice();partial[column]=value;ledger.set(handoffs,[partial]);
+    assert.equal((await context.postedR2Payments([entry])).has(entry.key),false);
+  }
+  const target={sheet:'Zakupy',key:'test-target|1234|6|2026-11',month:'2026-11'};
+  const job={method:'ASSIGN_V1',phase:'error',request:{key:entry.key,date:entry.date,
+    amountCents:entry.amountCents,sheetName:target.sheet,targetManualKey:target.key}};
+  const booking=[entry.key,entry.date,'Sklep','POSTED_TEST_R2',800,'Zakupy!L6','BANK_API'];
+  assert(context.matchesBookedR2Assignment(job,[target],[booking]));
+  assert(!context.matchesBookedR2Assignment(job,[target],[booking,booking]));
+  for(const [column,value] of [[0,other.key],[1,'2026-11-25'],[3,'PENDING'],[4,801],[5,'Zakupy!L7']]){
+    const mismatch=booking.slice();mismatch[column]=value;
+    assert(!context.matchesBookedR2Assignment(job,[target],[mismatch]));
+  }
+  ledger.set('Automat konta R2 DEV',[booking]);
+  ledger.set('Ruchy zewnętrzne R2 TEST',[[id,'2026-11-25','DBIT',80000,'2026-11-26/3/8']]);
+  const matchingMail={...entry,key:'external-mail|'+id};
+  const paired=await context.postedR2Payments([entry,matchingMail]);
+  assert.equal(paired.get(matchingMail.key).target,booking[5]);
 }
 replayPayment().then(() => console.log('PASS: pending, confirmed, rejected and repeated assignments; matching email and bank entries; ambiguous pairs; separate XTB references; replay.'));

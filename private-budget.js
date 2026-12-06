@@ -1065,17 +1065,37 @@
       if (!data.rows.includes(row)) data.rows.push(row);
     }
   }
+  function matchesBookedR2Assignment(job,targets,bookings){
+    if(job.phase!=='error' || job.method!=='ASSIGN_V1' || job.r2Split || job.ikzeSaving)return false;
+    const req=job.request;
+    if(!req?.key?.startsWith('bank-n26|') || !Number.isSafeInteger(req.amountCents) || req.amountCents<=0)return false;
+    const target=targets.find(t=>t.key===req.targetManualKey && t.sheet===req.sheetName && t.month===req.date?.slice(0,7));
+    const matches=bookings.filter(b=>b[0]===req.key);
+    if(!target || matches.length!==1)return false;
+    const [,day,,status,amount,address]=matches[0];
+    return status==='POSTED_TEST_R2' && r2Day(day)===req.date && Math.round(amount*100)===req.amountCents &&
+      !!address && address===ikzeAddress(target);
+  }
   async function postedR2Payments(rows, sources){
-    const read=name=>queueSheets(encodeURIComponent("'"+name+"'!A2:G")+'?valueRenderOption=UNFORMATTED_VALUE').then(response=>response.values||[]);
+    const read=(name,range='A2:G')=>queueSheets(encodeURIComponent("'"+name+"'!"+range)+'?valueRenderOption=UNFORMATTED_VALUE').then(response=>response.values||[]);
     const bankRows=rows.filter(r=>r.key?.startsWith('bank-n26|'));
-    const [ledger,links,external]=await Promise.all([sources?.bookings || read('Automat konta R2 DEV'),read('Przelewy hipoteczne TEST'),
-      sources?.movements || (bankRows.length?read('Ruchy zewnętrzne R2 TEST'):[])]);
+    const [ledger,links,external,handoffs]=await Promise.all([sources?.bookings || read('Automat konta R2 DEV'),read('Przelewy hipoteczne TEST'),
+      sources?.movements || (bankRows.length?read('Ruchy zewnętrzne R2 TEST'):[]),
+      sources?.handoffs || (bankRows.length?read('Środki powierzone','A2:J'):[])]);
     const posted=new Map();
     for(const [key,,,status,amount,target,source] of ledger){
       if(status==='SETTLED_ENTRUSTED_CASH' && source==='ENTRUSTED_CASH_V1' && key?.startsWith('bank-n26|') && typeof amount==='number' && amount>0 && target)
         posted.set(key,{status,target,caption:'Przekazanie środków powierzonych · poza budżetem',amountCents:Math.round(amount*100)});
       if(status==='POSTED_TEST_R2' && target && typeof amount==='number')
         posted.set(key,{status,target,amountCents:Math.round(amount*100)});
+    }
+    for(const [index,entry] of handoffs.entries()){
+      const [receipt,,account,,received,day,delivered,balance,bankKey,withdrawal]=entry;
+      if(!bankKey?.startsWith('bank-n26|') || !/^[a-f0-9]{16}$/.test(receipt) ||
+        !/^[a-f0-9]{16}$/.test(withdrawal) || !/\bR2\b/.test(account) || !r2Day(day) ||
+        typeof delivered!=='number' || delivered<=0 || received!==delivered || balance!==0 || posted.has(bankKey))continue;
+      posted.set(bankKey,{status:'SETTLED_ENTRUSTED_CASH',target:'Środki powierzone!G'+(index+2),
+        caption:'Przekazanie środków powierzonych · poza budżetem',amountCents:Math.round(delivered*100)});
     }
     for(const [alert,,,cents,,status,bankKey] of links){
       const entry=posted.get('mortgage-mail|'+alert);
@@ -1084,8 +1104,11 @@
     for(const [alert,,direction,cents,bankId] of external){
       if(direction!=='DBIT' || !bankId)continue;
       const bankKey=bankId.startsWith('bank-n26|')?bankId:'bank-n26|'+bankId;
-      const entry=posted.get('external-mail|'+alert);
+      const mailKey='external-mail|'+alert;
+      const entry=posted.get(mailKey);
       if(entry?.amountCents===cents && !posted.has(bankKey))posted.set(bankKey,entry);
+      const bankEntry=posted.get(bankKey);
+      if(bankEntry?.status==='POSTED_TEST_R2' && bankEntry.amountCents===cents && !posted.has(mailKey))posted.set(mailKey,bankEntry);
     }
     // A weekend transfer can appear at the bank on Monday before the importer
     // publishes its ID mapping. Flag a possible repeat instead of sending a second write.
@@ -1655,7 +1678,7 @@
   }
   async function readPhoneQueue() {
     const ranges=[queueRange('1:1'),queueRange('A2:D'),trLedgerRange,
-      ...["'Rejestr wiadomości Erste TEST'!A2:P","'Ruchy zewnętrzne R2 TEST'!A2:G","'Automat konta R2 DEV'!A2:G"].map(encodeURIComponent)];
+      ...["'Rejestr wiadomości Erste TEST'!A2:P","'Ruchy zewnętrzne R2 TEST'!A2:G","'Automat konta R2 DEV'!A2:G","'Środki powierzone'!A2:J"].map(encodeURIComponent)];
     const failedManual=assignments().filter(job=>job.method==='krSaveDEV' && job.phase==='error');
     if(failedManual.length)ranges.push(encodeURIComponent("'Konta ręczne DEV'!A3:A"));
     const catalogIndex=ranges.length;
@@ -1664,7 +1687,7 @@
       portfolioRequest('/values:batchGet?valueRenderOption=UNFORMATTED_VALUE&'+ranges.map(r=>'ranges='+r).join('&')),
       readCardCredits().catch(() => null)
     ]);
-    const [snapshot, commands, trLedger, notices, movements, bookings, manualLedger]=core.valueRanges;
+    const [snapshot, commands, trLedger, notices, movements, bookings, handoffs, manualLedger]=core.valueRanges;
     const catalogRows=core.valueRanges[catalogIndex]?.values;
     if(catalogRows){expenseCatalog=BudgetPicker.catalogLookup(catalogRows);catalogReadAt=Date.now();}
     if(failedManual.length && manualLedger)confirmPostedManual(failedManual,manualLedger.values||[]);
@@ -1687,7 +1710,9 @@
       data.income.rows = [...fxRows.filter(r=>r.type==='Wpływ'),
         ...mergeCardCredits(reconcileIncomeRows(data.income.rows, incomeCommands),credits || [])];
     }
-    const sources={movements:movements.values||[],bookings:bookings.values||[]};
+    const sources={movements:movements.values||[],bookings:bookings.values||[],handoffs:handoffs.values||[]};
+    for(const job of assignments())
+      if(matchesBookedR2Assignment(job,data.existingRows,sources.bookings))localStorage.removeItem(assignmentPrefix+job.request.key);
     mergeIkzeMail(data,notices.values||[],sources.movements,sources.bookings,byKey);
     includeExternalDebitExceptions(data,sources,notices.values||[],byKey);
     mergeR2SplitReceipts(data,sources);
