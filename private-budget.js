@@ -1071,7 +1071,9 @@
     const [ledger,links,external]=await Promise.all([sources?.bookings || read('Automat konta R2 DEV'),read('Przelewy hipoteczne TEST'),
       sources?.movements || (bankRows.length?read('Ruchy zewnętrzne R2 TEST'):[])]);
     const posted=new Map();
-    for(const [key,,,status,amount,target] of ledger){
+    for(const [key,,,status,amount,target,source] of ledger){
+      if(status==='SETTLED_ENTRUSTED_CASH' && source==='ENTRUSTED_CASH_V1' && key?.startsWith('bank-n26|') && typeof amount==='number' && amount>0 && target)
+        posted.set(key,{status,target,caption:'Przekazanie środków powierzonych · poza budżetem',amountCents:Math.round(amount*100)});
       if(status==='POSTED_TEST_R2' && target && typeof amount==='number')
         posted.set(key,{status,target,amountCents:Math.round(amount*100)});
     }
