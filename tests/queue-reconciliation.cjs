@@ -16,6 +16,24 @@ vm.runInContext(between('  function childTransferName(', '  async function markS
 vm.runInContext(between('  function assignmentCommands(', '  async function readPhoneQueue('), context);
 vm.runInContext(between('  function pendingIncome(', '  const formMethods'), context);
 
+vm.runInContext(between('  function applyCardPostings(', '  async function reconcileExpenseRows('), context);
+const cardId='abcdef0123456789';
+const purchase={key:'alerty24-queue|'+cardId,amountCents:4560,date:'2026-12-05',currency:'PLN',accountLabel:'R1',
+  decision:{sheetName:'T7 Wyżywienie i chemia'},postedEvidence:{status:'POSTED_TEST',target:'T7 Wyżywienie i chemia!M12'}};
+const cardPosting=[cardId,46361,'Sklep','POSTED_TEST',-45.60,'T12 Ubrania i prezenty!M245','ALERTY24_EMAIL'];
+for(const mismatch of [{0:'other'},{1:46362},{3:'PENDING'},{4:45.60},{4:-12.45},{5:'T12'},{6:'other'}]){
+  const row=structuredClone(purchase);context.applyCardPostings([row],[Object.assign([...cardPosting],mismatch)]);
+  assert.deepEqual(row,purchase);
+}
+const ambiguous=structuredClone(purchase);context.applyCardPostings([ambiguous],[cardPosting,cardPosting]);
+assert.deepEqual(ambiguous,purchase);
+const booked=structuredClone(purchase);context.applyCardPostings([booked],[cardPosting]);
+assert.equal(booked.postedEvidence.caption,'T12 Ubrania i prezenty');
+assert.equal(booked.postedEvidence.amountCents,4560);
+const split=structuredClone(purchase);delete split.postedEvidence;
+context.applyCardPostings([split],[[...cardPosting.slice(0,5),'T12 Ubrania i prezenty!M245 | T7 Wyżywienie i chemia!M12',cardPosting[6]]]);
+assert.equal(split.postedEvidence.caption,'T12 Ubrania i prezenty / T7 Wyżywienie i chemia');
+
 const id = '1234567890abcdef';
 const mail = {key: 'external-mail|' + id, merchant: 'Wpływ z maila: Sklep', account: 'R2',
   date: '2026-11-26', amountCents: 12500, currency: 'PLN'};

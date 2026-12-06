@@ -1202,7 +1202,33 @@
       return {id:row.key,aliases:new Set([row.key]),account,date:row.date,cents:row.amountCents,card:true};
     }
   }
+  function applyCardPostings(rows,ledger){
+    const postings=new Map();
+    for(const entry of ledger){
+      const [id,,,,,,source]=entry;
+      if(source!=='ALERTY24_EMAIL' || !/^[a-f0-9]{16}$/.test(id))continue;
+      postings.set(id,postings.has(id)?null:entry);
+    }
+    for(const row of rows){
+      if(row.accountLabel!=='R1' || row.currency!=='PLN' || !row.key.startsWith('alerty24-queue|'))continue;
+      const entry=postings.get(row.key.slice('alerty24-queue|'.length));
+      if(!entry)continue;
+      const [,day,,status,amount,target]=entry;
+      if(!['POSTED_TEST','POSTED_TEST_NEW_ROW'].includes(status) || r2Day(day)!==row.date || typeof amount!=='number' ||
+         amount>=0 || Math.round(-amount*100)!==row.amountCents || typeof target!=='string')continue;
+      const sheets=target.split(' | ').map(address=>/^(T(?:[4-9]|1[0-5]) [^!]+)![A-Z]{1,3}[1-9]\d*$/.exec(address)?.[1]);
+      if(sheets.some(sheet=>!sheet))continue;
+      const prior=row.postedEvidence?.target===target?row.postedEvidence:{};
+      row.postedEvidence={...prior,status,target,amountCents:row.amountCents,
+        caption:prior.caption||[...new Set(sheets)].join(' / ')};
+    }
+  }
   async function reconcileExpenseRows(rows, transfers, sources){
+    if(rows.some(row=>row.accountLabel==='R1')){
+      const ledger=sources?.cardBookings ?? await queueSheets(encodeURIComponent("'Automat karty DEV'!A9:G")+'?valueRenderOption=UNFORMATTED_VALUE')
+        .then(result=>result.values||[]).catch(()=>[]);
+      applyCardPostings(rows,ledger);
+    }
     if (!transfers) transfers=tradeLedgerEntries((await readTradeLedger()).values);
     for (const row of rows) {
       const tr = identifyTradeTransfer(row,transfers);
@@ -1679,6 +1705,7 @@
   async function readPhoneQueue() {
     const ranges=[queueRange('1:1'),queueRange('A2:D'),trLedgerRange,
       ...["'Rejestr wiadomości Erste TEST'!A2:P","'Ruchy zewnętrzne R2 TEST'!A2:G","'Automat konta R2 DEV'!A2:G","'Środki powierzone'!A2:J"].map(encodeURIComponent)];
+    ranges.push(encodeURIComponent("'Automat karty DEV'!A9:G"));
     const failedManual=assignments().filter(job=>job.method==='krSaveDEV' && job.phase==='error');
     if(failedManual.length)ranges.push(encodeURIComponent("'Konta ręczne DEV'!A3:A"));
     const failedCards=assignments().filter(job=>job.phase==='error' && /^alerty24-queue\|[a-f0-9]{16}$/.test(job.request.key) &&
@@ -1691,7 +1718,7 @@
       portfolioRequest('/values:batchGet?valueRenderOption=UNFORMATTED_VALUE&'+ranges.map(r=>'ranges='+r).join('&')),
       readCardCredits().catch(() => null)
     ]);
-    const [snapshot, commands, trLedger, notices, movements, bookings, handoffs, manualLedger]=core.valueRanges;
+    const [snapshot, commands, trLedger, notices, movements, bookings, handoffs, cardBookings, manualLedger]=core.valueRanges;
     const catalogRows=core.valueRanges[catalogIndex]?.values;
     if(catalogRows){expenseCatalog=BudgetPicker.catalogLookup(catalogRows);catalogReadAt=Date.now();}
     if(failedManual.length && manualLedger)confirmPostedManual(failedManual,manualLedger.values||[]);
@@ -1715,7 +1742,7 @@
       data.income.rows = [...fxRows.filter(r=>r.type==='Wpływ'),
         ...mergeCardCredits(reconcileIncomeRows(data.income.rows, incomeCommands),credits || [])];
     }
-    const sources={movements:movements.values||[],bookings:bookings.values||[],handoffs:handoffs.values||[]};
+    const sources={movements:movements.values||[],bookings:bookings.values||[],handoffs:handoffs.values||[],cardBookings:cardBookings.values||[]};
     for(const job of assignments())
       if(matchesBookedR2Assignment(job,data.existingRows,sources.bookings))localStorage.removeItem(assignmentPrefix+job.request.key);
     mergeIkzeMail(data,notices.values||[],sources.movements,sources.bookings,byKey);
