@@ -37,3 +37,19 @@ async function verifyPurchaseMonths(){
   assert.equal((await options()).length,1);
 }
 verifyPurchaseMonths().catch(e=>{console.error(e);process.exitCode=1;});
+
+const picker=vm.runInContext(fs.readFileSync('budget-picker.js','utf8')+'\nBudgetPicker',ctx);
+const sheet='T12 Test', month='2026-12';
+const makeTarget=n=>({key:'test-target|123|'+n+'|'+month,sheet,label:'Zakup '+n,month});
+const targets=[5,6,7,8,9,10].map(makeTarget);
+const headers=Array.from({length:13},(_,i)=>i?Date.UTC(2026,i-1,1)/86400000+25569:'');
+const grid=[headers,[]];
+for(const t of targets)grid.push([t.label]);
+grid[4][11]=100; // Only the month of purchase is available.
+grid[6][12]=100; // The dated purchase is later than the refund.
+const history={sheets:new Map([[sheet,grid]]),postings:[{target:sheet+'!M6',date:'2026-12-03'},{target:sheet+'!M9',date:'2026-12-16'}]};
+const payment={date:'2026-12-10',postedEvidence:{target:sheet+'!M5 | '+sheet+'!M8'},decision:{at:'2026-12-30'}};
+const opts=picker.refundOptions(targets,[payment],{date:'2026-12-12',account:'R1'},history);
+assert.equal(opts.items.find(i=>i.label==='Zakup 9').purchaseDate,undefined);
+assert.equal(picker.search(opts.items,'zakup').map(i=>i.purchaseDate||'?').join(','),'2026-12-10,2026-12-10,2026-12-03,2026-11,?,?');
+console.log('PASS: refund purchase order, split, month precision, future purchase, missing dates.');

@@ -57,7 +57,7 @@ const BudgetPicker=(()=>{
   function search(items,q,frequency=new Map()){
     const terms=fold(q).split(/\s+/).filter(Boolean);
     return items.map(item=>{let score=0;for(const term of terms){if(fold(clean(item.label))===term)score+=8;else if(fold(item.label).includes(term))score+=4;else if(item.plain.includes(term))score+=2;else if(item.words.some(w=>w.includes(term)||near(term,w)))score++;else return null;}return {item,score};})
-      .filter(Boolean).sort((a,b)=>b.score-a.score||(frequency.get(b.item)||0)-(frequency.get(a.item)||0)).map(o=>o.item);
+      .filter(Boolean).sort((a,b)=>b.score-a.score||newestPurchase(a.item,b.item)||(frequency.get(b.item)||0)-(frequency.get(a.item)||0)).map(o=>o.item);
   }
   function recommendations(items,rows,merchant){
     const freq=new Map(),last=new Map(),match=new Map(),byKey=new Map(items.map(i=>[i.key,i]));
@@ -81,21 +81,65 @@ const BudgetPicker=(()=>{
     const broad=/\b(allegro|amazon|marketplace|paypal|payu|przelewy24|xtb)\b/.test(seller);
     return {recent:top(last).slice(0,3),frequency:freq,active,suggested:!mixed&&!broad&&match.size===1?top(match).filter(i=>match.get(i)>=2):[]};
   }
-  function refundOptions(targets, payments, credit) {
-    const items = index(targets, credit.date.slice(0,7));
-    const byKey = new Map(items.map(item => [item.key, item]));
-    const sameSeller = new Set();
-    const sellerName = text => fold(text).replace(/[^a-z0-9]+/g,' ').trim();
-    for (const payment of payments) {
-      const item = byKey.get(payment.decision?.targetManualKey);
-      if (!item || payment.accountLabel !== credit.account || payment.currency !== 'PLN' ||
-          !payment.postedEvidence || payment.date > credit.date || !payment.description) continue;
-      const seller = sellerName(payment.description);
-      item.plain += ' ' + seller;
-      item.words.push(...seller.split(' '));
-      if (seller && seller === sellerName(credit.merchant)) sameSeller.add(item);
+  function newestPurchase(a,b) {
+    return (b.purchaseDate || '').localeCompare(a.purchaseDate || '');
+  }
+  function refundOptions(targets, payments, credit, history) {
+    const month=credit.date.slice(0,7);
+    const items=index(targets,month);
+    const byKey=new Map(items.map(item=>[item.key,item]));
+    const addresses=new Map(), sameSeller=new Set(), monthly=new Map(), datedMonths=new Map();
+    const sellerName=text=>fold(text).replace(/[^a-z0-9]+/g,' ').trim();
+    function record(item,date) {
+      if(typeof date!=='string' || date.slice(0,4)!==month.slice(0,4))return;
+      if(date.length===10){
+        if(!datedMonths.has(item))datedMonths.set(item,new Set());
+        datedMonths.get(item).add(date.slice(0,7));
+      }
+      if(date<=credit.date && date>(item.purchaseDate||''))item.purchaseDate=date;
     }
-    return {items, hints:{categoriesFirst:true, suggested:sameSeller.size===1 ? [...sameSeller] : []}};
+    for(const item of items){
+      const parts=/^test-target\|\d+\|(\d+)\|\d{4}-\d{2}$/.exec(item.key);
+      if(!parts)continue;
+      const number=Number(parts[1]);
+      const grid=history?.sheets?.get(item.sheet);
+      const values=grid?.[number-3];
+      const periods=[];
+      const sameLabel=values && tidy(values[0])===tidy(item.label);
+      for(let m=1;m<=Number(month.slice(5));m++){
+        const address=item.sheet+'!'+String.fromCharCode(65+m)+number;
+        addresses.set(address,item);
+        if(!sameLabel || !(typeof values[m]==='number' && values[m]>0))continue;
+        const period=month.slice(0,4)+'-'+String(m).padStart(2,'0');
+        const header=grid[0]?.[m];
+        if(typeof header==='number' && new Date((header-25569)*86400000).toISOString().slice(0,7)===period)periods.push(period);
+      }
+      monthly.set(item,periods);
+    }
+    function referenced(target){
+      return String(target||'').split(/\s*\|\s*/).map(address=>addresses.get(address)).filter(Boolean);
+    }
+    for(const entry of history?.postings||[]){
+      for(const item of referenced(entry.target))record(item,entry.date);
+    }
+    for(const payment of payments) {
+      if(!payment.postedEvidence || !payment.date)continue;
+      const matched=referenced(payment.postedEvidence.target);
+      const chosen=byKey.get(payment.decision?.targetManualKey);
+      if(!matched.length && chosen)matched.push(chosen);
+      for(const item of matched) {
+        record(item,payment.date);
+        if(payment.date>credit.date || payment.accountLabel!==credit.account || payment.currency!=='PLN' || !payment.description)continue;
+        const seller=sellerName(payment.description);
+        item.plain+=' '+seller;
+        item.words.push(...seller.split(' '));
+        if(seller && seller===sellerName(credit.merchant))sameSeller.add(item);
+      }
+    }
+    for(const [item,periods] of monthly){
+      for(const period of periods)if(!datedMonths.get(item)?.has(period))record(item,period);
+    }
+    return {items,hints:{categoriesFirst:true,suggested:sameSeller.size===1?[...sameSeller]:[]}};
   }
   function open(items,hints,onSelect,onNew){
     const refund = !!hints.categoriesFirst, initialSheet=hints.sheet || '';
@@ -120,6 +164,7 @@ const BudgetPicker=(()=>{
     function option(i){
       const b=btn('',()=>choose(i));b.className='pick-option';
       b.append(el('strong',clean(i.label)),el('small',[clean(i.sheet),clean(i.sectionName)].filter(Boolean).join(' · ')));
+      if(i.purchaseDate)b.lastElementChild.append(' · '+i.purchaseDate.split('-').reverse().join('.'));
       b.title=i.path;return b;
     }
     function section(name,parent=results){
@@ -191,7 +236,7 @@ const BudgetPicker=(()=>{
         const choices=special?other:ordinary;
         links('Rodzaj wydatku',unique(choices.map(i=>i.group)),v=>group=v);
       }else{
-        const list=(special?other:ordinary).slice().sort((a,b)=>(hints.frequency?.get(b)||0)-(hints.frequency?.get(a)||0) || (b.picker?.months||0)-(a.picker?.months||0));
+        const list=(special?other:ordinary).slice().sort((a,b)=>newestPurchase(a,b) || (hints.frequency?.get(b)||0)-(hints.frequency?.get(a)||0) || (b.picker?.months||0)-(a.picker?.months||0));
         const facets=unique(list.map(i=>i.sectionName));
         const splitSections=!detail&&facets.length>1&&(list.length>8||group==='Ubrania i obuwie'||group==='Wyjazdy');
         const apparel=group==='Ubrania i obuwie',gift=group==='Prezenty';

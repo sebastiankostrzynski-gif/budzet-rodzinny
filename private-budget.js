@@ -1618,6 +1618,35 @@
     }
     return {byKey,incomeCommands};
   }
+  let refundHistoryCache;
+  function readRefundHistory(data,bookings) {
+    const groups=new Map();
+    for(const row of data.existingRows){
+      const key=/^test-target\|\d+\|(\d+)\|\d{4}-\d{2}$/.exec(row.key);
+      if(key)groups.set(row.sheet,Math.max(groups.get(row.sheet)||3,Number(key[1])));
+    }
+    const names=[...groups.keys()];
+    const ranges=names.map(name=>creditQuote(name)+'!A3:M'+groups.get(name));
+    ranges.push("'Automat karty DEV'!B9:F","'Automat kont ręcznych DEV'!B2:F");
+    const cacheKey=JSON.stringify(ranges);
+    if(refundHistoryCache?.key!==cacheKey || Date.now()-refundHistoryCache.at>60000){
+      const path='/values:batchGet?valueRenderOption=UNFORMATTED_VALUE&'+ranges.map(r=>'ranges='+encodeURIComponent(r)).join('&');
+      const promise=portfolioRequest(path).then(({valueRanges})=>{
+        const sheets=new Map(names.map((name,i)=>[name,valueRanges[i].values||[]]));
+        const postings=[];
+        for(const [date,,status,amount,target] of valueRanges[names.length].values||[])
+          if(/^POSTED_TEST/.test(status) && amount<0)postings.push({date:r2Day(date),target});
+        for(const [date,,amount,target,status] of valueRanges[names.length+1].values||[])
+          if(/^POSTED_TEST/.test(status) && amount>0)postings.push({date:r2Day(date),target});
+        return {sheets,postings};
+      });
+      refundHistoryCache={key:cacheKey,at:Date.now(),promise};
+      promise.catch(()=>{if(refundHistoryCache?.promise===promise)refundHistoryCache=null;});
+    }
+    return refundHistoryCache.promise.then(({sheets,postings})=>({sheets,postings:postings.concat(
+      bookings.filter(r=>r[3]==='POSTED_TEST_R2' && r[4]>0).map(r=>({date:r2Day(r[1]),target:r[5]}))
+    )})).catch(()=>null);
+  }
   let expenseCatalog, catalogReadAt=0;
   function groupExpenseTargets(data) {
     if(expenseCatalog && Array.isArray(data?.existingRows))
@@ -1663,7 +1692,10 @@
     includeExternalDebitExceptions(data,sources,notices.values||[],byKey);
     mergeR2SplitReceipts(data,sources);
     const rows = data.rows.filter(r => !r.bridgeArchived);
-    await reconcileExpenseRows(rows,transfers,sources);
+    const [refundHistory]=await Promise.all([
+      credits?.some(c=>!c.decision) ? readRefundHistory(data,sources.bookings) : null,
+      reconcileExpenseRows(rows,transfers,sources)
+    ]);
     rows.push(...fxRows.filter(r=>r.type==='Wydatek'));
     const pending = rows.filter(r => !r.decision && !r.postedEvidence && !r.bridgeBlocked &&
       (!byKey.has(r.key) || byKey.get(r.key).result?.startsWith('Błąd')));
@@ -1679,7 +1711,7 @@
         localStorage.removeItem(assignmentPrefix+row.key);
     }
     observeCardDecisions(rows);
-    return {data,rows,pending,byKey,incomeCommands,stamp,transfers,fxRows,sources,fxReadFailed:!revolut};
+    return {data,rows,pending,byKey,incomeCommands,refundHistory,stamp,transfers,fxRows,sources,fxReadFailed:!revolut};
   }
   function applyPublishedTargets(manual, published) {
     if (!Array.isArray(published.existingRows) || !Array.isArray(published.expenseSheets))
@@ -2679,7 +2711,7 @@
           save.textContent = asIncome ? 'Dodaj '+amount+' do wpływów' : 'Pomniejsz o '+amount;
         }
         expense.onclick = () => {
-          const {items,hints} = BudgetPicker.refundOptions(targets,state.rows,row);
+          const {items,hints} = BudgetPicker.refundOptions(targets,state.rows,row,state.refundHistory);
           BudgetPicker.open(items,hints,async item=>{
             try{
               const months=await creditPurchaseMonths(item,row);
