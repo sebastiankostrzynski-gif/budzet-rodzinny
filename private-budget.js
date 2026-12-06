@@ -2197,6 +2197,11 @@
     if (!frame?.isConnected || caller!==frame.contentWindow || window.budgetViewerRole!=='owner' ||
         !formMethods[frame.dataset.form]?.includes(method)) throw Error('Brak dostępu do formularza.');
     if (method === 'krRefreshDEV') method = 'krGetDEV';
+    if(method==='ebListSectionsDev' && frame.initialSplitData){
+      const data=frame.initialSplitData;
+      delete frame.initialSplitData;
+      if(!refreshEditor)return data;
+    }
     if ((method==='ebListSectionsDev' || method==='ebQueueListDev') && !refreshEditor) {
       const snapshot=await phoneQueue();
       if (lastEditorData && Date.parse(snapshot.stamp)<lastEditorData.time) {
@@ -2357,14 +2362,17 @@
       const links = make('div'); links.className='assignment-links';
       async function openForm(file,title,selection) {
         const panel=make('section'), back=make('button','← Przypisz'), notice=make('p');
+        const split=selection?.mode==='split',queueScroll=window.scrollY;
         const returnToQueue=()=>{
           if(!panel.isConnected)return;
           activeForm=null;formNotice=null;panel.remove();root.hidden=false;
           render(true);
+          if(split)window.scrollTo(0,queueScroll);
           (list.querySelector('.pick-quick,.pick-open')||pendingTab).focus({preventScroll:true});
         };
         back.onclick=returnToQueue;notice.setAttribute('role','status');notice.className='form-return-status';
         root.hidden=true;root.after(panel);panel.className='assignment-wrap';panel.append(back,notice);formNotice=notice;
+        if(split){window.scrollTo(0,0);back.focus({preventScroll:true});}
         const prior=localStorage.getItem(receiptKey);
         if(prior){
           notice.textContent='Sprawdzam poprzedni zapis…';
@@ -2373,6 +2381,8 @@
         }
         if(!panel.isConnected)return;
         const frame=make('iframe');frame.title=title;frame.dataset.form=file;
+        if(split && state?.pending.some(row=>row.key===selection.key) && Date.now()-Date.parse(state.stamp)<120000)
+          frame.initialSplitData=state.data;
         const formURL=new URL('./'+file,location.href);
         if(selection){formURL.hash=new URLSearchParams(selection.mode?{entryKey:selection.key,entryMode:selection.mode,entryLabel:selection.label||'',entrySheet:selection.sheet||'',entrySection:selection.sectionName||'',entryType:selection.clothingType||'',entryPerson:selection.person||''}:{newClothingKey:selection.key}).toString();}
         frame.src=formURL.href;

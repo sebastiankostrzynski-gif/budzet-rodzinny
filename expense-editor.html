@@ -22,9 +22,17 @@ function addSplit(lines,total){if(lines.length>=20)return;const last=lines.at(-1
 function validateSplit(lines,total){if(lines.length<2||lines.length>20)return 'Dodaj co najmniej dwie pozycje.';let sum=0;for(let i=0;i<lines.length;i++){const x=lines[i],n=parseCents(x.amount);if(!['Ewa','Julka','Olek','Seba'].includes(x.person))return 'Wybierz osobę w pozycji '+(i+1)+'.';if(!x.description.trim())return 'Uzupełnij opis pozycji '+(i+1)+'.';if(n===null||n<=0)return 'Wpisz poprawną kwotę w pozycji '+(i+1)+'.';sum+=n;}return sum===total?'':'Suma pozycji musi wynosić '+money(total)+'.';}
 const $=id=>document.getElementById(id), element=(tag,text)=>{const e=document.createElement(tag);if(text!==undefined)e.textContent=String(text);return e;};
 let state,tab='pending',opened=null,busy=false,sequence=0,draft=null;
-let entryRequest=location.hash.includes('entryKey=')?new URLSearchParams(location.hash.slice(1)):null;
-let startFocusedSplit;
-let initialClothingKey = new URLSearchParams(location.hash.slice(1)).get('newClothingKey');
+const entryParams=new URLSearchParams(location.hash.slice(1));
+let entryRequest=entryParams.has('entryKey')?entryParams:null;
+const splitEntryKey=entryParams.get('entryMode')==='split'?(entryParams.get('entryKey')||''):null;
+let startFocusedSplit,renderFocusedSplit;
+if(splitEntryKey!==null){
+  document.title=$('telQueue').querySelector('h1').textContent='Podział wydatku';
+  for(const node of [$('queueScreen').querySelector('.tabs'),$('search'),$('technical'),$('backgroundStatus'),$('reload')])node.hidden=true;
+  $('reload').textContent='Odśwież';
+  $('rows').setAttribute('aria-label','Wybrany wydatek');
+}
+let initialClothingKey = entryParams.get('newClothingKey');
 function openInitialClothing(data, key) {
   const row = data.rows.find(item => item.key === key && !item.bridgeArchived && !item.bridgeBlocked && !item.postedEvidence && !item.decision);
   const sheet = data.expenseSheets.find(name => /^T12\b/.test(name));
@@ -49,7 +57,7 @@ function field(title,input){const wrap=element('div');wrap.className='field';con
 let serial=0;function input(value,label){const x=element('input');x.id='input-'+(++serial);x.value=value||'';x.setAttribute('aria-label',label);return x;}
 function select(options,value,label){const x=element('select');x.id='select-'+(++serial);x.setAttribute('aria-label',label);options.forEach(([v,t])=>x.add(new Option(t,v)));x.value=value||'';return x;}
 function button(text,fn,cls){const b=element('button',text);b.type='button';b.onclick=fn;if(cls)b.className=cls;return b;}
-function announce(text,error=false){$('status').textContent=text;$('status').className='status'+(error?' notice error-box':'');}
+function announce(text,error=false){$('status').textContent=text;$('status').className='status'+(error?' notice error-box':'');$('status').hidden=splitEntryKey!==null && !text;}
 async function prepareAssignment(request) {
   const row = state.rows.find(item => item.key === request.key);
   if (!row) throw Error('Odśwież listę i ponownie wybierz zakup.');
@@ -78,6 +86,7 @@ function restoreJob(row){
   else if(job.method==='ASSIGN_V1'){draft.mode='EXISTING_ROW';draft.sheet=job.request.sheetName;draft.target=job.request.targetManualKey;}
 }
 function backgroundNotice(){
+  if(splitEntryKey!==null)return;
   const host=$('backgroundStatus'),jobs=backgroundJobs();
   const waiting=jobs.filter(j=>!['error','confirmed'].includes(j.phase));
   host.replaceChildren();
@@ -107,7 +116,7 @@ async function api(method,request){
   document.querySelectorAll('button,input,select').forEach(x=>x.disabled=true);
   const token=++sequence;
   let attempts=0;
-  announce(method==='list'?'Odczyt listy…':'Zapisywanie decyzji…');
+  announce(method==='list'?(splitEntryKey!==null?'Wczytywanie wydatku…':'Odczyt listy…'):'Zapisywanie decyzji…');
   const timer=setTimeout(()=>{
     if(token!==sequence)return;
     
@@ -127,7 +136,10 @@ async function api(method,request){
     if(error){
       const detail=error.message||String(error);
       announce(/STALE_REVISION/.test(detail)?'Dane zmieniły się. Odśwież listę i sprawdź wybór.':'Zapis nie powiódł się. '+detail,true);
-      if(method==='list')announce('Nie udało się pobrać listy. '+detail,true);
+      if(method==='list'){
+        $('reload').hidden=false;
+        announce((splitEntryKey!==null?'Nie udało się wczytać wydatku. ':'Nie udało się pobrać listy. ')+detail,true);
+      }
       if(method==='save' && /Odśwież listę|STALE_REVISION/.test(detail)){
         busy=true;
         google.script.run.withSuccessHandler(latest=>{
@@ -139,7 +151,9 @@ async function api(method,request){
       }
       return;
     }
-    state=result;opened=null;draft=null;
+    state=result;
+    if(splitEntryKey!==null && method==='list'){announce('');render();return;}
+    opened=null;draft=null;
     const requestedClothing = method==='list' && initialClothingKey;
     const initial = requestedClothing ? openInitialClothing(state,initialClothingKey) : null;
     if(requestedClothing) initialClothingKey=null;
@@ -148,7 +162,7 @@ async function api(method,request){
       const row=state.rows.find(x=>x.key===entryRequest.get('entryKey')&&!x.decision&&!x.bridgeBlocked&&!x.bridgeArchived&&!x.postedEvidence);
       if(row){opened=row.key;draft=rowDraft(row);draft.description=entryRequest.get('entryLabel')||'';draft.creating=entryRequest.get('entryMode')==='new';
         if(draft.creating)applyNewPosition(draft,entryRequest,state);
-        if(entryRequest.get('entryMode')==='split')startFocusedSplit(row);if(entryRequest.get('entryMode')==='restore')restoreJob(row);}
+        if(entryRequest.get('entryMode')==='restore')restoreJob(row);}
       entryRequest=null;
     }
     render();
@@ -224,7 +238,6 @@ function render(){if(!state)return;$('rows').replaceChildren();backgroundNotice(
   $('technical').hidden=!new URLSearchParams(location.search).has('diagnostyka');$('technical').replaceChildren();if(state.bridge){const source=element('p','Dane źródłowe: '+new Date(state.bridge.sourceAt).toLocaleString('pl-PL',{timeZone:'Europe/Warsaw'})+'.');source.className='muted';$('technical').append(source);}else{$('technical').append(element('p','Czekamy na wczytanie uzgodnionej listy listopadowej.'));}
 }
 $('reload').onclick=()=>api('list');$('pendingTab').onclick=()=>{tab='pending';opened=null;draft=null;render();};$('savedTab').onclick=()=>{tab='saved';opened=null;draft=null;render();};$('search').oninput=()=>{opened=null;draft=null;render();};
-api('list');
 </script><!-- In the existing KolejkaProsta.html insert this script immediately before </body>.
      Do not add another HTML file. Works with the current editor's state/render helpers. -->
 <script>
@@ -245,6 +258,29 @@ api('list');
        {mode:'EXISTING_ROW',sheetName:'',targetManualKey:'',description:'',amount:formatInput(row.amountCents),auto:true}];
   }
   startFocusedSplit=(row,restored)=>{active=row.key;parts=restored||fresh(row);};
+  renderFocusedSplit=()=>{
+    const host=$('rows');
+    const row=state.rows.find(item=>item.key===splitEntryKey);
+    const job=backgroundJobs().find(item=>item.request.key===splitEntryKey);
+    if(!row || row.decision || row.bridgeBlocked || row.bridgeArchived || row.postedEvidence || (job && job.phase!=='error')){
+      active=null;opened=null;draft=null;parts=[];
+      host.replaceChildren(element('p','Ten wydatek nie jest już dostępny do podziału.'));
+      $('reload').hidden=false;
+      return;
+    }
+    if(active!==row.key){
+      opened=row.key;draft=rowDraft(row);
+      startFocusedSplit(row,job?.editorDraft?.parts && structuredClone(job.editorDraft.parts));
+    }
+    $('reload').hidden=true;
+    const card=element('article');card.className='transaction';
+    const summary=element('div');summary.className='summary';
+    const info=element('div');info.className='info';
+    const merchant=element('h2',row.description);merchant.className='merchant';
+    const meta=element('span',row.date+' · '+(row.sourceLabel==='Bank'?'Konto':'Karta'));meta.className='meta';
+    const amount=element('strong',money(row.amountCents));amount.className='money';
+    info.append(merchant,meta);summary.append(info,amount);card.append(summary,view(row));host.replaceChildren(card);
+  };
   function remain(row){
     const last=parts.at(-1);if(!last||!last.auto)return;
     let n=0;for(const p of parts.slice(0,-1)){const c=parseCents(p.amount);if(c===null){last.amount='';return;}n+=c;}
@@ -294,7 +330,8 @@ api('list');
       }
       if(busy)return;busy=true;document.querySelectorAll('button,input,select').forEach(x=>x.disabled=true);
       announce('Zapisywanie podziału…');
-      google.script.run.withSuccessHandler(next=>{busy=false;state=next;active=null;opened=null;draft=null;render();announce('Zapisano podział.');})
+      google.script.run.withSuccessHandler(next=>{busy=false;state=next;active=null;opened=null;draft=null;render();announce('Zapisano podział.');
+        if(splitEntryKey!==null)window.frameElement?.dispatchEvent(new Event('assignment-enqueued'));})
         .withFailureHandler(err=>{busy=false;document.querySelectorAll('button,input,select').forEach(x=>x.disabled=false);
           announce(err.message||String(err),true);}).pkDecideDevV1(request);
     },'primary');
@@ -348,7 +385,9 @@ api('list');
       result.className='balance '+(left===0?'good':'error');save.disabled=!!check(row)||busy;}
     box.append(items,button('+ Dodaj część',()=>{if(parts.length>=20)return;parts.at(-1).auto=false;
       parts.push({mode:'EXISTING_ROW',sheetName:'',targetManualKey:'',description:'',amount:'',auto:true});remain(row);refresh();}),result);
-    const actions=element('div');actions.className='actions';actions.append(save,button('Wróć',()=>{active=null;render();},'quiet'));box.append(actions);refresh();return box;
+    const actions=element('div');actions.className='actions';actions.append(save);
+    if(splitEntryKey===null)actions.append(button('Wróć',()=>{active=null;render();},'quiet'));
+    box.append(actions);refresh();return box;
   }
   buildEditor=function(row){
     const container=element('div');
@@ -492,7 +531,9 @@ api('list');
     const actions=element('div');actions.className='actions';actions.append(save,button('Anuluj',close,'quiet'));box.append(actions);
     rerender();return box;
   }
-  render=function(){originalRender();if(tab!=='saved'||!state)return;
+  render=function(){
+    if(splitEntryKey!==null){if(state)renderFocusedSplit();return;}
+    originalRender();if(tab!=='saved'||!state)return;
     const rows=matchingRows(),cards=[...$('rows').querySelectorAll('.transaction')];
     rows.forEach((r,i)=>{if(r.bridgeBlocked||!cards[i])return;
       if(!r.postedEvidence&&r.decision){
@@ -508,5 +549,6 @@ api('list');
     });
   };
 })();
+api('list');
 </script>
 </body></html>
