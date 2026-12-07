@@ -2614,9 +2614,8 @@
           review.onclick=()=>j.method==='krSaveDEV'?openForm('manual-entry.html','Sprawdź wydatek ręczny'):openForm('expense-editor.html','Sprawdź przypisanie',{key:j.request.key,mode:'restore'});
           line.append(review);progressNote.append(line);
         }
-        if(state && !income)pendingTab.textContent='Do przypisania · '+state.pending.filter(r=>!hiddenExpense(r.key)).length;
+        if(state && !income)pendingTab.textContent='Do przypisania · '+pendingExpenses(state).length;
       }
-      function hiddenExpense(key){const j=storedAssignment(key);return j && j.phase!=='error';}
       function onJobChanged(event){
         if(!progressNote.isConnected){window.removeEventListener(assignmentEvent,onJobChanged);clearTimeout(confirmationTimer);return;}
         const phase=event.detail?.phase;
@@ -2627,6 +2626,7 @@
         if(state && !income && !history && (phase==='error'||phase==='ready')){
           render(true);
         }else progress();
+        if(state)showExpenseCount(state);
       }
       window.addEventListener(assignmentEvent,onJobChanged);
       function onConfirmed(event){
@@ -2636,7 +2636,7 @@
         const read=event.detail?.snapshot?Promise.resolve(event.detail.snapshot):phoneQueue();
         read.then(next=>{
           if(seq!==generation || !root.contains(progressNote))return;
-          state=next;render(true);followPosting(next);lastCountRead=0;refreshExpenseCount(next);
+          state=next;render(true);followPosting(next);refreshExpenseCount(next);
         }).catch(()=>{});
       }
       window.addEventListener('budget-assignment-saved',onConfirmed);
@@ -2790,7 +2790,7 @@
             terms.push(target?.picker?.group,target?.sectionName,target?.label,part.description,part.person,part.sheetName);
           }
           return BudgetPicker.fold(terms.filter(Boolean).join(' ')).includes(query.replace(/(\d),(\d)/g,'$1.$2'));
-        }):state.pending.filter(r=>!hiddenExpense(r.key));
+        }):pendingExpenses(state);
         progress();
         if (!visible.length) list.append(make('p',history?(query?'Brak pasujących wydatków.':'Historia jest pusta.'):'Brak kolejnych wydatków do przypisania.'));
         const pickerMonths=new Map();
@@ -3029,7 +3029,7 @@
               status.textContent='Koszt zaksięgowany.';
               return;
             }
-            state=fresh;render(true);followPosting(fresh,nextDelay);
+            state=fresh;render(true);refreshExpenseCount(fresh);followPosting(fresh,nextDelay);
           } catch {if(seq===generation)followPosting(snapshot,nextDelay);}
         },delay);
       }
@@ -3038,7 +3038,7 @@
         try {
           const next=await phoneQueue();if(seq!==generation||!root.isConnected)return;
           state=next;render();followPosting(next);window.budgetDiagnosticMark('queue-current');status.textContent=message||'Stan kolejki z '+new Date(state.stamp).toLocaleString('pl-PL');
-          lastCountRead=0;refreshExpenseCount(next);
+          refreshExpenseCount(next);
         }catch(e){
           if(seq!==generation || !root.isConnected)return;
           console.warn('Assignment queue refresh failed',e);
@@ -3056,31 +3056,51 @@
       reload();
     };
   }
+  function pendingExpenses(snapshot) {
+    return snapshot.pending.filter(row => {
+      const job = storedAssignment(row.key);
+      return !job || job.phase === 'error';
+    });
+  }
+  function showExpenseCount(snapshot) {
+    const badge = document.getElementById('pending-count');
+    if (!badge || window.budgetViewerRole !== 'owner' || !gate.hidden) return;
+    const tab = badge.closest('button');
+    const count = pendingExpenses(snapshot).length + pendingIncome(snapshot).length;
+    const partial = snapshot.data.creditReadFailed || snapshot.fxReadFailed || !snapshot.data.income;
+    const label = (partial ? 'Widoczne operacje do przypisania: ' : 'Operacje do przypisania: ') + count;
+    badge.hidden = count === 0;
+    badge.textContent = count ? String(count) : '';
+    tab.title = label + ' · stan kolejki z ' + new Date(snapshot.stamp).toLocaleString('pl-PL');
+    if (partial) tab.title += ' · część danych jest niedostępna';
+    tab.setAttribute('aria-label', 'Przypisz. ' + tab.title);
+  }
   let countBusy = false;
   let lastCountRead = 0;
+  let countGeneration = 0;
   async function refreshExpenseCount(publishedSnapshot) {
     const badge = document.getElementById('pending-count');
+    const fromView = Array.isArray(publishedSnapshot?.pending);
     if (!badge || window.budgetViewerRole !== 'owner' || !gate.hidden ||
-        document.hidden || countBusy || Date.now() - lastCountRead < 4000) return;
-    countBusy = true;
+        document.hidden || (!fromView && (countBusy || Date.now() - lastCountRead < 4000))) return;
+    const generation = ++countGeneration;
+    if (!fromView) countBusy = true;
     lastCountRead = Date.now();
-    const tab = badge.closest('button');
     try {
-      const snapshot = publishedSnapshot?.pending ? publishedSnapshot : await phoneQueue();
+      const snapshot = fromView ? publishedSnapshot : await phoneQueue();
+      if (generation !== countGeneration) return;
+      showExpenseCount(snapshot);
       window.dispatchEvent(new CustomEvent('budget-queue-read',{detail:snapshot}));
-      const {stamp} = snapshot;
-      if(snapshot.data.creditReadFailed || snapshot.fxReadFailed || Date.now()-Date.parse(stamp)>20*60000)throw Error();
-      const count=snapshot.pending.filter(r=>{const j=storedAssignment(r.key);return !j||j.phase==='error';}).length + pendingIncome(snapshot).length;
-      badge.textContent = String(count);
-      badge.hidden = count === 0;
-      tab.setAttribute('aria-label','Przypisz. Operacje do przypisania: ' + count);
-      tab.title = 'Operacje do przypisania: ' + count + ' · stan z ' + new Date(stamp).toLocaleTimeString('pl-PL');
     } catch (_) {
-      badge.hidden = false;
-      badge.textContent = '…';
-      tab.title = 'Aktualna liczba operacji niedostępna';
-      tab.setAttribute('aria-label','Przypisz. ' + tab.title);
-    } finally { countBusy = false; }
+      if (generation !== countGeneration) return;
+      badge.hidden = true;
+      badge.textContent = '';
+      const tab = badge.closest('button');
+      tab.title = 'Nie udało się odświeżyć liczby operacji do przypisania';
+      tab.setAttribute('aria-label', 'Przypisz. ' + tab.title);
+    } finally {
+      if (!fromView) countBusy = false;
+    }
   }
   function startBudgetApp() {
     mountDiagnostics();
