@@ -1076,12 +1076,45 @@
     return status==='POSTED_TEST_R2' && r2Day(day)===req.date && Math.round(amount*100)===req.amountCents &&
       !!address && address===ikzeAddress(target);
   }
-  async function postedR2Payments(rows, sources){
+  function matchCashWithdrawals(rows, notices, movements, cashAlerts) {
+    // The bank can abbreviate the street name but preserves the ATM terminal number.
+    // A transfer between R2 and cash already processed by the ATM importer is not a purchase.
+    const normalize = s => String(s||'').trim().toUpperCase().replace(/\s+/g,' ');
+    const bankRows = rows.filter(r=>r.accountLabel==='R2' && r.currency==='PLN' &&
+      r.key?.startsWith('bank-n26|') && Number.isSafeInteger(r.amountCents) && r.amountCents>0);
+    const matches=new Map(), claims=new Map();
+    for(const n of notices){
+      const [id,,day,kind,direction,account,cents,currency,,,,label,,status,receipt]=n;
+      if(kind!=='GOTÓWKA' || direction!=='DBIT' || account!=='R2' || currency!=='PLN' ||
+         !cashAlerts.some(a=>a[0]===id && r2Day(a[1])===r2Day(day) && a[2]===cents && a[3]===account) ||
+         !/^[a-f0-9]{16}$/.test(id))continue;
+      const links=movements.filter(m=>m[0]===id);
+      if(links.length!==1 || links[0][2]!=='DBIT' || links[0][3]!==cents)continue;
+      const bankId=links[0][4] || (status==='POTWIERDZONE W API' && /\|\d{4}-\d{2}-\d{2}\/\d+\/\d+$/.test(receipt) ? receipt : '');
+      const terminal=normalize(label).match(/^WYPŁATA BLIK (\d{4,8} [A-Z0-9]{8,16})\b/)?.[1];
+      const candidates=bankRows.filter(row=>{
+        if(row.amountCents!==cents)return false;
+        if(bankId)return row.key==='bank-n26|'+String(bankId).replace(/^bank-n26\|/,'');
+        const name=normalize(row.description);
+        return terminal && row.date===r2Day(day) && (name===terminal || name.startsWith(terminal+' '));
+      });
+      if(candidates.length!==1)continue;
+      const key=candidates[0].key;
+      claims.set(key,(claims.get(key)||0)+1);
+      matches.set(key,{status:'SETTLED_CASH_WITHDRAWAL',target:'Alerty bankomatowe TEST',
+        caption:'Wypłata z bankomatu · konto → gotówka',amountCents:cents});
+    }
+    for(const [key,count] of claims)if(count!==1)matches.delete(key);
+    return matches;
+  }
+  async function postedR2Payments(rows, sources, allRows=rows){
     const read=(name,range='A2:G')=>queueSheets(encodeURIComponent("'"+name+"'!"+range)+'?valueRenderOption=UNFORMATTED_VALUE').then(response=>response.values||[]);
     const bankRows=rows.filter(r=>r.key?.startsWith('bank-n26|'));
-    const [ledger,links,external,handoffs]=await Promise.all([sources?.bookings || read('Automat konta R2 DEV'),read('Przelewy hipoteczne TEST'),
+    const [ledger,links,external,handoffs,notices,cashAlerts]=await Promise.all([sources?.bookings || read('Automat konta R2 DEV'),read('Przelewy hipoteczne TEST'),
       sources?.movements || (bankRows.length?read('Ruchy zewnętrzne R2 TEST'):[]),
-      sources?.handoffs || (bankRows.length?read('Środki powierzone','A2:J'):[])]);
+      sources?.handoffs || (bankRows.length?read('Środki powierzone','A2:J'):[]),
+      sources?.notices || (bankRows.length?read('Rejestr wiadomości Erste TEST','A2:P'):[]),
+      sources?.cashAlerts || (bankRows.length?read('Alerty bankomatowe TEST','A2:D'):[])]);
     const posted=new Map();
     for(const [key,,,status,amount,target,source] of ledger){
       if(status==='SETTLED_ENTRUSTED_CASH' && source==='ENTRUSTED_CASH_V1' && key?.startsWith('bank-n26|') && typeof amount==='number' && amount>0 && target)
@@ -1133,6 +1166,9 @@
         return row.date>=date && row.date<=next.toISOString().slice(0,10);
       });
       if(candidate)possibleRepeats.add(row.key);
+    }
+    for(const [key,withdrawal] of matchCashWithdrawals(allRows,notices,external,cashAlerts)){
+      if(!posted.has(key))posted.set(key,withdrawal);
     }
     const result=new Map();
     result.possibleRepeats=possibleRepeats;
@@ -1236,7 +1272,7 @@
     }
     const unchecked=rows.filter(row=>row.accountLabel==='R2' && row.bridgeBlocked!=='TRADE_REPUBLIC_TRANSFER' && !row.decision && !row.postedEvidence && !row.targetNeedsReview);
     if(unchecked.length){
-      const evidence=await postedR2Payments(unchecked,sources);
+      const evidence=await postedR2Payments(unchecked,sources,rows);
       for(const row of unchecked){
         if(evidence.has(row.key))row.postedEvidence=evidence.get(row.key);
         else if(evidence.possibleRepeats.has(row.key))row.bridgeBlocked='XTB_PENDING_MATCH';
@@ -1705,7 +1741,7 @@
   async function readPhoneQueue() {
     const ranges=[queueRange('1:1'),queueRange('A2:D'),trLedgerRange,
       ...["'Rejestr wiadomości Erste TEST'!A2:P","'Ruchy zewnętrzne R2 TEST'!A2:G","'Automat konta R2 DEV'!A2:G","'Środki powierzone'!A2:J"].map(encodeURIComponent)];
-    ranges.push(encodeURIComponent("'Automat karty DEV'!A9:G"));
+    ranges.push(encodeURIComponent("'Automat karty DEV'!A9:G"),encodeURIComponent("'Alerty bankomatowe TEST'!A2:D"));
     const failedManual=assignments().filter(job=>job.method==='krSaveDEV' && job.phase==='error');
     if(failedManual.length)ranges.push(encodeURIComponent("'Konta ręczne DEV'!A3:A"));
     const failedCards=assignments().filter(job=>job.phase==='error' && /^alerty24-queue\|[a-f0-9]{16}$/.test(job.request.key) &&
@@ -1718,7 +1754,7 @@
       portfolioRequest('/values:batchGet?valueRenderOption=UNFORMATTED_VALUE&'+ranges.map(r=>'ranges='+r).join('&')),
       readCardCredits().catch(() => null)
     ]);
-    const [snapshot, commands, trLedger, notices, movements, bookings, handoffs, cardBookings, manualLedger]=core.valueRanges;
+    const [snapshot, commands, trLedger, notices, movements, bookings, handoffs, cardBookings, cashAlerts, manualLedger]=core.valueRanges;
     const catalogRows=core.valueRanges[catalogIndex]?.values;
     if(catalogRows){expenseCatalog=BudgetPicker.catalogLookup(catalogRows);catalogReadAt=Date.now();}
     if(failedManual.length && manualLedger)confirmPostedManual(failedManual,manualLedger.values||[]);
@@ -1742,7 +1778,7 @@
       data.income.rows = [...fxRows.filter(r=>r.type==='Wpływ'),
         ...mergeCardCredits(reconcileIncomeRows(data.income.rows, incomeCommands),credits || [])];
     }
-    const sources={movements:movements.values||[],bookings:bookings.values||[],handoffs:handoffs.values||[],cardBookings:cardBookings.values||[]};
+    const sources={cashAlerts:cashAlerts.values||[],notices:notices.values||[],movements:movements.values||[],bookings:bookings.values||[],handoffs:handoffs.values||[],cardBookings:cardBookings.values||[]};
     for(const job of assignments())
       if(matchesBookedR2Assignment(job,data.existingRows,sources.bookings))localStorage.removeItem(assignmentPrefix+job.request.key);
     mergeIkzeMail(data,notices.values||[],sources.movements,sources.bookings,byKey);
@@ -2012,6 +2048,7 @@
       row.decision||null,!!row.bridgeArchived,!!row.postedEvidence,!!row.bridgeBlocked,!!row.targetNeedsReview],targets]);
   }
   function submitAssignment(method,req,row,data,editorDraft){
+    if (row.postedEvidence?.status==='SETTLED_CASH_WITHDRAWAL') throw Error('Wypłata jest już ujęta jako gotówka.');
     if (row.bridgeBlocked==='TRADE_REPUBLIC_TRANSFER') throw Error('To zasilenie Trade Republic.');
     const prev=storedAssignment(req.key);
     if(prev && prev.phase!=='error')throw Error('Ten wydatek już czeka na potwierdzenie.');
@@ -2049,7 +2086,7 @@
         if(job.method==='krSaveDEV' && (!token || Date.now()>=expires))return;
         const guardedRow=JSON.parse(job.guard||'null')?.[0];
         if(guardedRow?.[4]==='R2' && (quick || ['pkDecideDevV1','ebQueueReviseDev'].includes(job.method)) && !guardedRow[6] && !guardedRow[8]){
-          const evidence=await postedR2Payments([{...job.request,description:job.label,amountCents:guardedRow[1],date:guardedRow[2],currency:guardedRow[3]}]);
+          const evidence=await postedR2Payments([{...job.request,description:job.label,accountLabel:guardedRow[4],amountCents:guardedRow[1],date:guardedRow[2],currency:guardedRow[3]}]);
           if(evidence.possibleRepeats.has(key)){job.phase='error';job.message='Oczekuje na uzgodnienie z wpłatą XTB z maila.';recordAssignment(job);return;}
           if(evidence.has(key)){
             job.phase='confirmed';recordAssignment(job);window.dispatchEvent(new Event('budget-assignment-saved'));return;
