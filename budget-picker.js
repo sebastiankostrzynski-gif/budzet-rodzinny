@@ -192,7 +192,17 @@ const BudgetPicker=(()=>{
     }
     const unique=list=>[...new Set(list.filter(Boolean))];
     const sectionLabel=s=>clean(s).replace(/^(?:[a-z]\)|[0-9]+\)|[IVX]+\.)\s*/i,'');
-    function navigate(){input.value='';limit=6;results.scrollTop=0;paint();(back.hidden?close:back).focus({preventScroll:true});}
+    const loadedSheets=new Set();
+    function navigate(){
+      input.value='';limit=6;results.scrollTop=0;paint();(back.hidden?close:back).focus({preventScroll:true});
+      const selected=sheet;
+      if(!selected || !hints.loadSheet || loadedSheets.has(selected))return;
+      loadedSheets.add(selected);
+      hints.loadSheet(selected).then(fresh=>{
+        items=items.filter(item=>item.sheet!==selected).concat(fresh);
+        if(dialog.open && sheet===selected)paint();
+      }).catch(()=>loadedSheets.delete(selected));
+    }
     function newEntry(label,context){dialog.close();onNew(label,context);}
     function addNew(scoped){
       if(!onNew || special)return;
@@ -202,7 +212,8 @@ const BudgetPicker=(()=>{
       const giftSections=[[/urodziny|imieniny/i,'BIRTHDAYS'],[/Boże Narodzenie/i,'CHRISTMAS'],[/XTB/i,'XTB_GIFTS'],[/MONDELEZ/i,'MONDELEZ_GIFTS']];
       const giftType=giftSections.find(([pattern])=>pattern.test(sectionName))?.[1] || 'OTHER_GIFTS';
       const context={sheet,group,sectionName,clothingType:clothing?'CLOTHES':gift?giftType:'',person:clothing?sectionLabel(detail):''};
-      const b=btn(gift?'Dodaj prezent':clothing?'Dodaj zakup odzieży':'+ Nowa pozycja',()=>{
+      if(hints.canCreate && !hints.canCreate(context))return;
+      const b=btn(gift?'Dodaj prezent':clothing?'Dodaj zakup odzieży':'+ Dodaj pozycję',()=>{
         if(!gift){newEntry(input.value.trim(),context);return;}
         const box=section('Nowy prezent'), who=el('input'),occasion=el('input');
         who.placeholder='Dla kogo?';occasion.placeholder='Okazja (opcjonalnie)';
@@ -210,7 +221,7 @@ const BudgetPicker=(()=>{
         who.maxLength=80;occasion.maxLength=80;
         const next=btn('Dalej',()=>newEntry([who.value.trim(),occasion.value.trim()].filter(Boolean).join(' – '),context));
         next.disabled=true;who.oninput=()=>next.disabled=!who.value.trim();box.append(who,occasion,next);b.remove();who.focus();
-      });results.append(b);
+      });b.className='pick-add';results.append(b);
     }
     function paint(){
       results.replaceChildren();
@@ -238,9 +249,9 @@ const BudgetPicker=(()=>{
       }else{
         const list=(special?other:ordinary).slice().sort((a,b)=>newestPurchase(a,b) || (hints.frequency?.get(b)||0)-(hints.frequency?.get(a)||0) || (b.picker?.months||0)-(a.picker?.months||0));
         const facets=unique(list.map(i=>i.sectionName));
-        const splitSections=!detail&&facets.length>1&&(list.length>8||group==='Ubrania i obuwie'||group==='Wyjazdy');
+        const splitSections=!detail&&facets.length>1&&(list.length>8||group==='Ubrania i obuwie'||group==='Wyjazdy'||Boolean(onNew));
         const apparel=group==='Ubrania i obuwie',gift=group==='Prezenty';
-        if(onNew && (gift || (apparel&&!splitSections)))addNew(scope);
+        if(gift || !splitSections)addNew(scope);
         if(splitSections){
           const pickSection=v=>detail=v;
           if(group==='Wyjazdy' && !refund){
@@ -261,7 +272,7 @@ const BudgetPicker=(()=>{
           };
         }else options(refund?'Zakupy':'Pozycje budżetu',list,limit);
         if(group==='Wyjazdy'&&hints.onTrip)results.append(btn('+ Dodaj wyjazd',()=>{dialog.close();hints.onTrip();}));
-        if(!apparel && !gift)addNew(scope);
+        if(splitSections && !apparel && !gift)addNew(scope);
         return;
       }
       if(!special&&other.length)links('', ['Rozliczenia i korekty'],()=>special=true);
