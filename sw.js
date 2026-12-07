@@ -1,4 +1,4 @@
-const SHELL_CACHE = 'budzet-rodzinny-shell-r2-email-transfers-v1';
+const SHELL_CACHE = 'budzet-rodzinny-shell-pending-assignment-badge-v1';
 const RUNTIME_CACHE = 'budzet-rodzinny-runtime-v8';
 
 const APP_SHELL = [
