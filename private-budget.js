@@ -1466,6 +1466,75 @@
       id.aliases.forEach(alias=>known.add(alias));
     }
   }
+  function mergeExternalMailDebits(data,sources,commands){
+    const months=new Set(data.existingRows.map(t=>t.month));
+    const cash=new Set(sources.cashAlerts.map(r=>r[0]));
+    const posted=new Map(sources.bookings.map(b=>[b[0],b]));
+    const bankKey=id=>id && 'bank-n26|'+String(id).replace(/^bank-n26\|/,'');
+    const hasDecision=row=>row.decision || row.postedEvidence || posted.get(row.key)?.[3]==='POSTED_TEST_R2' ||
+      (commands.has(row.key) && !/^Błąd/i.test(commands.get(row.key).result||''));
+    const unlinked=[];
+    for(const movement of sources.movements){
+      const [id,day,direction,cents,proof]=movement, date=r2Day(day);
+      if(direction!=='DBIT'||!months.has(date.slice(0,7))||cash.has(id)||
+         !/^[a-f0-9]{16}$/.test(id)||!Number.isSafeInteger(cents)||cents<=0)continue;
+      const notices=sources.notices.filter(n=>n[0]===id);
+      if(notices.length!==1)continue;
+      const n=notices[0];
+      if(n[3]!=='RACHUNEK'||n[4]!==direction||n[5]!=='R2'||n[6]!==cents||n[7]!=='PLN'||
+         r2Day(n[2])!==date||(n[15] && n[15]!==id)||
+         !['OCZEKUJE NA POTWIERDZENIE API','POTWIERDZONE W API','ŚLAD W REJESTRZE'].includes(n[13]))continue;
+      const mail='external-mail|'+id;
+      const confirmed=n[13]==='POTWIERDZONE W API' ? bankKey(n[14]) : null;
+      const bank=bankKey(proof)||confirmed;
+      const aliases=new Set([mail,bank].filter(Boolean));
+      const rows=data.rows.filter(r=>aliases.has(r.key));
+      if(rows.some(r=>r.ikzeMail))continue;
+      if(sources.movements.some(m=>m!==movement && (m[0]===id || (bank && bankKey(m[4])===bank))) ||
+         (confirmed && bank!==confirmed) ||
+         (bank && sources.notices.some(other=>other[0]!==id && other[13]==='POTWIERDZONE W API' && bankKey(other[14])===bank)) ||
+         rows.some(r=>r.accountLabel!=='R2'||r.amountCents!==cents||(r.currency||'PLN')!=='PLN')){
+        rows.forEach(r=>{r.bridgeBlocked='R2_LINK_REVIEW';});
+        continue;
+      }
+      // A verified bank notice may arrive before the movement's bank-ID column is filled.
+      if(confirmed && !proof)movement[4]=confirmed.slice('bank-n26|'.length);
+      const booked=[...aliases].find(key=>posted.get(key)?.[3]==='POSTED_TEST_R2');
+      if(!booked && n[13]==='ŚLAD W REJESTRZE')continue;
+      const row=rows.find(hasDecision)||rows.find(r=>r.bridgeBlocked||r.targetNeedsReview)||
+        rows.find(r=>r.key===mail)||rows[0]||{};
+      const active=[...aliases].find(key=>commands.has(key)&&!/^Błąd/i.test(commands.get(key).result||''));
+      const prior=posted.get(booked);
+      const receipt=prior && Math.round(prior[4]*100)===cents && prior[5];
+      if(!row.description)row.description=n[11]||'Przelew wychodzący';
+      const stableKey=booked||active||(hasDecision(row)?row.key:mail);
+      if(!rows.some(r=>r.key===stableKey))row.externalDebit=true;
+      Object.assign(row,{key:stableKey,date,accountLabel:'R2',currency:'PLN',amountCents:cents,mailDebit:true});
+      if(!row.sourceLabel)row.sourceLabel='Bank';
+      if(prior && !receipt)row.bridgeBlocked='R2_LINK_REVIEW';
+      if(receipt && !row.postedEvidence)row.postedEvidence={status:prior[3],target:receipt,amountCents:cents};
+      if(active)commands.set(stableKey,commands.get(active));
+      data.rows=data.rows.filter(r=>r===row || !aliases.has(r.key));
+      if(!data.rows.includes(row))data.rows.push(row);
+      if(!bank)unlinked.push({row,received:String(n[1]||'').slice(0,10)});
+    }
+    // A bank-only copy can precede its definitive ID link. Hold a possible second
+    // write for review; a matching amount is never proof that two payments are one.
+    const linkedBanks=new Set(sources.movements.map(m=>bankKey(m[4])).filter(Boolean));
+    for(const {row,received} of unlinked){
+      const next=new Date(row.date+'T12:00:00Z');
+      if(!Number.isFinite(next.getTime()))continue;
+      do{next.setUTCDate(next.getUTCDate()+1);}while([0,6].includes(next.getUTCDay()));
+      const until=[next.toISOString().slice(0,10),received].sort().pop();
+      for(const other of data.rows){
+        if(!other.key?.startsWith('bank-n26|')||linkedBanks.has(other.key)||other.accountLabel!=='R2'||
+           other.currency!=='PLN'||other.amountCents!==row.amountCents||other.date<row.date||other.date>until||
+           other.bridgeArchived || (other.bridgeBlocked && other.bridgeBlocked!=='R2_LINK_REVIEW'))continue;
+        if(hasDecision(other)){if(!hasDecision(row))row.bridgeBlocked='R2_LINK_REVIEW';}
+        else other.bridgeBlocked='R2_LINK_REVIEW';
+      }
+    }
+  }
   function mergeR2SplitReceipts(data,sources){
     const months=new Set(data.existingRows.map(t=>t.month));
     for(const [key,day,label,status,amount,target,source] of sources.bookings){
@@ -1473,7 +1542,7 @@
       if(!['R2_SPLIT_V1','R2_RECURRING_MAIL_V1'].includes(source)||status!=='POSTED_TEST_R2'||!target||!Number.isSafeInteger(cents)||!months.has(date.slice(0,7)))continue;
       let ids=[key];
       try{ids=r2SplitIdentity(key,sources.movements,date,cents).aliases;}catch{/* The original receipt still identifies the booked transaction. */}
-      const linked=data.rows.filter(r=>ids.includes(r.key)&&r.date===date&&r.amountCents===cents);
+      const linked=data.rows.filter(r=>ids.includes(r.key)&&(r.date===date||r.mailDebit)&&r.amountCents===cents);
       const entry=linked.find(r=>r.key===key)||linked[0]||{key,date,description:label,accountLabel:'R2',currency:'PLN',amountCents:cents,sourceLabel:'Bank'};
       entry.bridgeArchived=false;
       entry.postedEvidence={status,target,amountCents:cents,split:source==='R2_SPLIT_V1'};
@@ -1783,6 +1852,7 @@
       if(matchesBookedR2Assignment(job,data.existingRows,sources.bookings))localStorage.removeItem(assignmentPrefix+job.request.key);
     mergeIkzeMail(data,notices.values||[],sources.movements,sources.bookings,byKey);
     includeExternalDebitExceptions(data,sources,notices.values||[],byKey);
+    mergeExternalMailDebits(data,sources,byKey);
     mergeR2SplitReceipts(data,sources);
     const rows = data.rows.filter(r => !r.bridgeArchived);
     const [refundHistory]=await Promise.all([
@@ -2061,7 +2131,7 @@
       r2SplitTargets(req,row,data);
       job.r2Split=true;job.previewEligible=!row.decision&&!row.postedEvidence&&!row.bridgeBlocked&&!row.bridgeArchived&&!row.targetNeedsReview;
     }
-    if(method==='ASSIGN_V1' && row.externalDebit && !row.decision && !row.postedEvidence){
+    if(method==='ASSIGN_V1' && (row.externalDebit||row.mailDebit) && !row.decision && !row.postedEvidence){
       const parts=[{mode:'EXISTING_ROW',sheetName:req.sheetName,targetManualKey:req.targetManualKey,amountCents:row.amountCents}];
       job.request={...req,parts};
       r2SplitTargets(job.request,row,data,true);
@@ -2737,6 +2807,7 @@
             continue;
           }
           if(history) {
+            if(row.bridgeBlocked==='R2_LINK_REVIEW'){card.append(make('p','Trwa uzgadnianie przelewu z potwierdzeniem bankowym.'));list.append(card);continue;}
             if(row.bridgeBlocked==='IKZE_REVIEW'){card.append(make('p','Sprawdź zgodność alertu IKZE z rejestrem R2 i wcześniejszym przypisaniem.'));list.append(card);continue;}
             if(row.bridgeBlocked==='TRADE_REPUBLIC_TRANSFER'){card.append(make('p','Zasilenie Trade Republic'));list.append(card);continue;}
             card.append(make('p',row.postedEvidence?'Zaksięgowano':row.bridgeBlocked==='XTB_PENDING_MATCH'?'Oczekuje na uzgodnienie z wpłatą XTB z maila':row.bridgeBlocked?'Do sprawdzenia':row.decision?.action==='DEFER'?'Odłożone':'Oczekuje na zaksięgowanie'));
