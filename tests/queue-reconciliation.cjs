@@ -100,6 +100,24 @@ current=retry;
 recovered.confirmPostedManual([failed],[[JSON.stringify(entry)]]);
 assert.equal(current,retry);
 
+// A cash withdrawal keeps its original posting when the API shortens the ATM address.
+const atmId='fedcba0987654321', atmDay='2026-12-06';
+const atmRow={key:'bank-n26|bank-atm',description:'12345 ABC12DEF34 UL. TESTOWA',accountLabel:'R2',
+  date:atmDay,currency:'PLN',amountCents:40000};
+const notice=[atmId,'',atmDay,'GOTÓWKA','DBIT','R2',40000,'PLN','','','','Wypłata BLIK 12345 ABC12DEF34 UL. TESTOWA 12A'];
+const movement=[atmId,atmDay,'DBIT',40000,''];
+const atmReceipt=[atmId,atmDay,40000,'R2'];
+const cashMatch=(rows=[atmRow],notices=[notice],links=[movement],receipts=[atmReceipt])=>
+  context.matchCashWithdrawals(rows,notices,links,receipts);
+assert.equal(cashMatch().get(atmRow.key).status,'SETTLED_CASH_WITHDRAWAL');
+assert.equal(cashMatch(undefined,undefined,undefined,[]).size,0);
+assert.equal(cashMatch([{...atmRow,description:'Sklep przy ul. Testowej'}]).size,0);
+assert.equal(cashMatch([atmRow,{...atmRow,key:'bank-n26|another'}]).size,0);
+assert.equal(cashMatch(undefined,[notice,notice]).size,0);
+assert.equal(cashMatch(undefined,undefined,[[...movement.slice(0,4),'other']]).size,0);
+assert.equal(cashMatch([{...atmRow,date:'2026-12-07',description:'Bankomat'}],undefined,
+  [[...movement.slice(0,4),'bank-atm']]).size,1);
+
 async function replayPayment() {
   const entry = {key: 'bank-n26|2026-11-26/3/8', amountCents: 80000, date: '2026-11-26',
     description: 'XTB S.A. Prosta 67 ref. 12345678', currency: 'PLN'};
