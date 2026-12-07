@@ -1574,7 +1574,7 @@
   async function deliverR2Split(job){
     const req=job.request;
     try{
-      const data=await readPhoneQueue();
+      const data=await readPhoneQueue(job.positionScope);
       const guarded=JSON.parse(job.guard)[0];
       const identity=r2SplitIdentity(req.key,data.sources.movements,guarded[2],guarded[1]);
       const row=data.rows.find(r=>r.key===req.key)||data.rows.find(r=>identity.aliases.includes(r.key));
@@ -1595,7 +1595,7 @@
         const book=tab(splitBook,'Id transakcji|Data|Opis|Status|Kwota PLN|Komórki|Źródło');
         const legs=tab(splitLedger,'ID operacji|Data|Pozycja budżetu|Klucz pozycji|Kwota PLN');
         for(const t of new Map(targets.map(t=>[t.key,t])).values())await prepareSplitPosition(t);
-        const fresh=await readPhoneQueue();
+        const fresh=await readPhoneQueue(job.positionScope);
         const latest=r2SplitIdentity(req.key,fresh.sources.movements,row.date,row.amountCents);
         receipt=splitReceipt(fresh.sources.bookings,latest,row);
         if(!receipt){
@@ -1801,13 +1801,145 @@
       bookings.filter(r=>r[3]==='POSTED_TEST_R2' && r[4]>0).map(r=>({date:r2Day(r[1]),target:r[5]}))
     )})).catch(()=>null);
   }
+  function positionName(text) {
+    return String(text || '').trim().replace(/^[-*]\s*/, '').replace(/\s+/g, ' ').toLocaleLowerCase('pl');
+  }
+  function positionSectionKey(sheet,month,name) {
+    return JSON.stringify([sheet,month,name]);
+  }
+  function readPositionSections(data, sheet, month, gid, labels, amounts) {
+    const col=String.fromCharCode(65+Number(month.slice(5)));
+    if(r2Day(amounts[2]?.[0]).slice(0,7)!==month)return [];
+    const stop=labels.findIndex(r=>/^razem\s*:?$/i.test(String(r[0]||'').trim()));
+    if(stop<0)return [];
+    const formula=new RegExp('^=(?:SUM|SUMA)\\(\\$?'+col+'\\$?(\\d+)(?::\\$?'+col+'\\$?(\\d+))?\\)$','i');
+    const allowed=new Set((data.sections||[]).filter(s=>s.sheet===sheet).map(s=>s.name));
+    const groups=[];
+    for(let i=3;i<stop;i++){
+      const name=String(labels[i]?.[0]||'').trim().replace(/:\s*$/,'').trim();
+      const match=String(amounts[i]?.[0]||'').replace(/\s/g,'').match(formula);
+      if(!allowed.has(name)||!match||Number(match[1])!==i+2)continue;
+      const last=Number(match[2]||match[1]);
+      if(last>=i+2&&last<=stop)groups.push({sheet,month,gid,name,first:i+2,last});
+    }
+    const known=new Map(data.existingRows.filter(t=>t.sheet===sheet&&t.month===month).map(t=>[t.key,t]));
+    const duplicate=new Set(),seen=new Set();
+    for(const entry of labels.slice(3,stop)){
+      const name=positionName(entry[0]);if(!name)continue;
+      if(seen.has(name))duplicate.add(name);
+      seen.add(name);
+    }
+    return groups.filter(s=>!groups.some(t=>s!==t && (s.name===t.name || s.first<=t.last && t.first<=s.last))).map(s=>{
+      const targets=[],slots=[];
+      for(let n=s.first;n<=s.last;n++){
+        const label=String(labels[n-1]?.[0]||'').trim(), value=amounts[n-1]?.[0];
+        if(/^[-*]$/.test(label)){slots.push({row:n,marker:label});continue;}
+        if(!label || duplicate.has(positionName(label)) || /^[-*\s]+$|:$/.test(label) || /^=/.test(label) ||
+           /\b(?:SUM|SUMA)\s*\([^)]*:/i.test(String(value||'')))continue;
+        const key=['test-target',gid,n,month].join('|'), prior=known.get(key);
+        if(prior?.label===label && prior.sectionName===s.name){if(!prior.disabledTarget)targets.push(prior);}
+        else if(/^[-*]\s*\S/.test(label))targets.push({key,sheet,month,label,sectionName:s.name});
+      }
+      return {...s,targets,slots,names:seen};
+    });
+  }
+  const positionGrids=new Map();
+  function servicePosition(target){
+    return target.sheet==='T6 Transport' && (target.picker || expenseCatalog?.(target))?.group==='Serwis i utrzymanie auta';
+  }
+  async function readPhysicalPositions(data, select, force=false) {
+    const sheet=select?.sheet || 'T6 Transport';
+    if(!/^T(?:[4-9]|10|11|13|14|15)\s/.test(sheet))return;
+    const rows=data.existingRows.filter(t=>t.sheet===sheet && (!select?.month || t.month===select.month));
+    const months=[...new Set(rows.map(t=>t.month))];
+    const ids=rows.map(t=>/^test-target\|(\d+)\|(\d+)\|(\d{4}-\d{2})$/.exec(t.key)).filter(Boolean);
+    if(!ids.length || !months.length || ids.some(k=>k[1]!==ids[0][1]))return;
+    const gid=Number(ids[0][1]),end=Math.max(...ids.map(k=>Number(k[2])))+32;
+    const cacheKey=JSON.stringify([sheet,months,end,data.revision]), cached=positionGrids.get(cacheKey);
+    let grids=cached?.grids;
+    if(force || !grids || Date.now()-cached.time>180000){
+      const q=new URLSearchParams({valueRenderOption:'FORMULA'}),tab=creditQuote(sheet)+'!';
+      q.append('ranges',tab+'A1:A'+end);
+      for(const month of months){
+        const col=String.fromCharCode(65+Number(month.slice(5)));
+        q.append('ranges',tab+col+'1:'+col+end);
+      }
+      const result=await portfolioRequest('/values:batchGet?'+q);
+      grids=result.valueRanges;
+      if(grids?.length!==months.length+1)throw Error('Niepełny odczyt pozycji budżetu.');
+      if(positionGrids.size>30)positionGrids.clear();
+      positionGrids.set(cacheKey,{grids,time:Date.now()});
+    }
+    data.r2PositionSections ||= new Map();
+    const changed=new Map();
+    for(const [i,month] of months.entries()){
+      const sections=readPositionSections(data,sheet,month,gid,grids[0].values||[],grids[i+1].values||[]);
+      const serviceSections=select ? null : new Set(rows.filter(t=>t.month===month && servicePosition(t)).map(t=>t.sectionName));
+      const required=select?.sectionName ? [select.sectionName] : serviceSections || [];
+      if(Array.from(required).some(name=>!sections.some(sec=>sec.name===name)))
+        throw Error('Nie można potwierdzić sekcji w arkuszu. Odśwież pozycje.');
+      for(const sec of sections){
+        if(select?.sectionName ? sec.name!==select.sectionName : serviceSections && !serviceSections.has(sec.name))continue;
+        const key=positionSectionKey(sheet,month,sec.name);
+        data.r2PositionSections.set(key,sec);
+        changed.set(key,sec.targets);
+      }
+    }
+    const verified=[...changed.values()].flat(), keys=new Set(verified.map(t=>t.key));
+    data.existingRows=data.existingRows.filter(t=>!keys.has(t.key) && !changed.has(positionSectionKey(t.sheet,t.month,t.sectionName))).concat(verified);
+  }
+  async function chooseR2Position(row,context,name) {
+    name=String(name||'').trim().replace(/\s+/g,' ');
+    if(!name || name.length>120 || /^[-*=+@]/.test(name))throw Error('Wpisz nazwę pozycji (do 120 znaków), zaczynając od litery lub cyfry.');
+    const scope={sheet:context.sheet,sectionName:context.sectionName,month:row.date.slice(0,7)};
+    const current=await readPhoneQueue(scope);
+    const pending=current.pending.find(r=>r.key===row.key && r.amountCents===row.amountCents && r.date===row.date);
+    if(!pending || pending.ikzeMail || !(pending.mailDebit||pending.externalDebit))throw Error('Ten przelew zmienił stan. Sprawdź historię.');
+    const findSection=state=>state.data.r2PositionSections?.get(positionSectionKey(context.sheet,row.date.slice(0,7),context.sectionName));
+    const section=findSection(current);
+    if(!section)throw Error('Nie można potwierdzić sekcji w arkuszu. Odśwież pozycje.');
+    const same=section.targets.filter(t=>positionName(t.label)===positionName(name));
+    if(same.length===1)return {target:same[0],state:current};
+    if(same.length>1)throw Error('W tej sekcji jest kilka pozycji o tej nazwie. Wybierz właściwą z listy.');
+    if(section.names.has(positionName(name)))throw Error('Ta nazwa jest już używana w arkuszu. Wybierz istniejącą pozycję lub podaj inną nazwę.');
+    if(!section.slots.length)throw Error('W tej sekcji nie ma wolnego wiersza. Przelew nadal czeka na przypisanie.');
+    const tab=creditQuote(section.sheet)+'!';
+    const grid=await creditCells(section.slots.map(s=>tab+'A'+s.row+':M'+s.row));
+    const sheet=grid.find(s=>s.properties.title===section.sheet && s.properties.sheetId===section.gid);
+    const slot=section.slots.find(s=>{
+      const values=sheet?.data?.find(g=>g.startRow===s.row-1)?.rowData?.[0]?.values || [];
+      return values[0]?.userEnteredValue?.stringValue===s.marker &&
+        values.slice(1).every(c=>!c.userEnteredValue && !c.effectiveValue);
+    });
+    if(!slot)throw Error('W tej sekcji nie ma wolnego wiersza bez zapisanych kwot. Przelew nadal czeka na przypisanie.');
+    const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify([section.gid,section.name,positionName(name)])));
+    const hash=Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,'0')).join('');
+    const range=cellRange(section.gid,slot.row,0);
+    const lockId=crypto.randomUUID(),lock=rangeLock('R2_POSITION_'+hash,range);
+    lock.addNamedRange.namedRange.namedRangeId=lockId;
+    const requests=[lock,
+      {findReplace:{range,find:slot.marker,replacement:slot.marker+' '+name,matchCase:true,matchEntireCell:true,includeFormulas:true}}];
+    let failure;
+    try{await ikzeBatch(requests);}catch(error){failure=error;}
+    // A lost response or simultaneous tap may already have created the exact position.
+    const next=await readPhoneQueue(scope);
+    const matches=findSection(next)?.targets.filter(t=>positionName(t.label)===positionName(name))||[];
+    if(matches.length!==1){
+      // findReplace can return zero if another editor claimed this slot. Release only this attempt's lock.
+      try{await ikzeBatch([{deleteNamedRange:{namedRangeId:lockId}}]);}catch(error){if(error.status!==400)throw error;}
+      throw failure||Error('Wiersz zmienił się. Wybierz ponownie pozycję.');
+    }
+    if(!next.pending.some(r=>r.key===row.key && r.amountCents===row.amountCents && r.date===row.date))
+      throw Error('Pozycja jest zapisana. Przelew zmienił stan, sprawdź historię.');
+    return {target:matches[0],state:next};
+  }
   let expenseCatalog, catalogReadAt=0;
   function groupExpenseTargets(data) {
     if(expenseCatalog && Array.isArray(data?.existingRows))
       data.existingRows=data.existingRows.map(row=>({...row,picker:expenseCatalog(row)}));
     return data;
   }
-  async function readPhoneQueue() {
+  async function readPhoneQueue(positionScope) {
     const ranges=[queueRange('1:1'),queueRange('A2:D'),trLedgerRange,
       ...["'Rejestr wiadomości Erste TEST'!A2:P","'Ruchy zewnętrzne R2 TEST'!A2:G","'Automat konta R2 DEV'!A2:G","'Środki powierzone'!A2:J"].map(encodeURIComponent)];
     ranges.push(encodeURIComponent("'Automat karty DEV'!A9:G"),encodeURIComponent("'Alerty bankomatowe TEST'!A2:D"));
@@ -1833,6 +1965,12 @@
       throw Error('Niepełny odczyt kolejki.');
     const bytes = Uint8Array.from(atob(chunks.slice(0,+parts).join('')), c => c.charCodeAt(0));
     const data = await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).json();
+    try{await readPhysicalPositions(data,positionScope,Boolean(positionScope));}
+    catch(error){
+      if(positionScope)throw error;
+      data.r2PositionSections=new Map();
+      data.existingRows=data.existingRows.filter(t=>!servicePosition(t));
+    }
     groupExpenseTargets(data);
     if(failedCards.length)confirmCardAssignments(failedCards,core.valueRanges[cardReceiptIndex]?.values||[]);
     const {byKey,incomeCommands}=assignmentCommands(commands.values || []);
@@ -2136,6 +2274,9 @@
       job.request={...req,parts};
       r2SplitTargets(job.request,row,data,true);
       job.r2Split=true;job.externalDebit=true;
+      const target=data.existingRows.find(t=>t.key===req.targetManualKey);
+      if(target?.sectionName && data.r2PositionSections?.has(positionSectionKey(target.sheet,target.month,target.sectionName)))
+        job.positionScope={sheet:target.sheet,month:target.month,sectionName:target.sectionName};
     }
     if(method==='ASSIGN_V1' && row.ikzeMail && BudgetPicker.ikzeOptions(data.existingRows,row).some(o=>o.target.key===req.targetManualKey)) {
       job.ikzeSaving=true; job.previewEligible=false;
@@ -2822,7 +2963,7 @@
             if(row.ikzeMail && !ikze.length)card.append(make('p','Brak opublikowanej pozycji IKZE za '+row.date.slice(0,7)+'. Sprawdź miesiąc w budżecie.'));
             let selectedTarget;
             save.disabled=true;
-            const renderedData=state.data;
+            let renderedData=state.data;
             save.onclick=()=>{
               if(save.disabled||!selectedTarget)return;
               const {sheet:sheetName,key:targetManualKey}=selectedTarget;
@@ -2845,13 +2986,44 @@
             if(!pickerMonths.has(month))pickerMonths.set(month,BudgetPicker.index(state.data.existingRows,month));
             const items=pickerMonths.get(month),hints=BudgetPicker.recommendations(items,state.rows,row.description);
             hints.onTrip=()=>tripCreator().click();
+            if(row.externalDebit){
+              hints.canCreate=context=>/^T(?:[4-9]|10|11|13|14|15)\s/.test(context.sheet) &&
+                state.data.sections?.some(s=>s.sheet===context.sheet && s.name===context.sectionName);
+              hints.loadSheet=async sheet=>{
+                const data=state.data;
+                await readPhysicalPositions(data,{sheet,month});
+                groupExpenseTargets(data);
+                return BudgetPicker.index(data.existingRows.filter(t=>t.sheet===sheet),month);
+              };
+            }
             const shortcut=hints.suggested.find(t=>t.area==='Wydatki' && (!row.ikzeMail || !BudgetPicker.ikzeLabel(t)));
             let quick;
             function selectItem(item){
               selectedTarget=item;save.disabled=false;pick.textContent=item.label.replace(/^[-*\s]+/,'');
               if(quick)quick.hidden=true;
             }
-            pick.onclick=()=>BudgetPicker.open(items,hints,selectItem,row.externalDebit?null:freshItem);
+            function newR2Item(label,context){
+              const dialog=make('dialog'),title=make('h2','Nowa pozycja'),field=make('label','Nazwa pozycji');
+              dialog.className='pick-sheet';dialog.setAttribute('aria-label','Nowa pozycja');
+              const path=make('p',[context.sheet.replace(/^T\d+\s+/,''),context.sectionName.replace(/^[-*]\s*/,'')].join(' → '));
+              const name=make('input');name.maxLength=120;name.value=label;field.append(name);
+              const result=make('p');result.setAttribute('role','status');
+              const choose=make('button','Dodaj i wybierz'),cancel=make('button','Anuluj');
+              choose.type=cancel.type='button';cancel.onclick=()=>dialog.close();
+              name.oninput=()=>{choose.disabled=!name.value.trim();result.textContent='';};name.oninput();
+              choose.onclick=async()=>{
+                choose.disabled=cancel.disabled=name.disabled=true;
+                try{
+                  const next=await chooseR2Position(row,context,name.value);
+                  state=next.state;renderedData=state.data;selectItem(next.target);dialog.close();
+                }catch(error){result.textContent=error.message;}
+                finally{name.disabled=cancel.disabled=false;choose.disabled=!name.value.trim();}
+              };
+              dialog.oncancel=e=>{if(name.disabled)e.preventDefault();};
+              dialog.onclose=()=>{dialog.remove();pick.focus({preventScroll:true});};
+              dialog.append(title,path,field,choose,cancel,result);document.body.append(dialog);dialog.showModal();name.focus();
+            }
+            pick.onclick=()=>BudgetPicker.open(items,hints,selectItem,row.ikzeMail?null:row.externalDebit?newR2Item:freshItem);
             if(previous?.phase==='error' && previous.method==='ASSIGN_V1'){
               const item=items.find(t=>t.key===previous.request.targetManualKey && t.sheet===previous.request.sheetName);
               if(item)selectItem(item);

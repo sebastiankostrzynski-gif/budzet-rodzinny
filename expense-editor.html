@@ -41,14 +41,14 @@ function openInitialClothing(data, key) {
 }
 const sections=[['CLOTHES','Ubrania'],['BIRTHDAYS','Urodziny i imieniny'],['CHRISTMAS','Prezenty świąteczne'],['OTHER_GIFTS','Inne prezenty'],['XTB_GIFTS','Prezenty — XTB'],['MONDELEZ_GIFTS','Prezenty — Mondelez']];
 function applyNewPosition(draft,params,data){
-  const sheet=params.get('entrySheet');
+  const {sheet,sectionName,clothingType,person}=typeof params.get==='function'
+    ? {sheet:params.get('entrySheet'),sectionName:params.get('entrySection'),clothingType:params.get('entryType'),person:params.get('entryPerson')}
+    : params;
   if(!data.expenseSheets.includes(sheet))return;
   draft.sheet=sheet;draft.mode='NEW_ROW';draft.target='';
-  const name=params.get('entrySection');
-  if(data.sections?.some(x=>x.sheet===sheet && x.name===name))draft.danceSection=name;
+  if(data.sections?.some(x=>x.sheet===sheet && x.name===sectionName))draft.danceSection=sectionName;
   if(/^T12\b/.test(sheet)){
-    const kind=params.get('entryType'),person=params.get('entryPerson');
-    draft.section=sections.some(([key])=>key===kind)?kind:'';
+    draft.section=sections.some(([key])=>key===clothingType)?clothingType:'';
     draft.person=['Julka','Olek','Ewa','Seba'].includes(person)?person:'';
   }
 }
@@ -212,7 +212,11 @@ function buildEditor(row){const box=element('div');box.className='editor';const 
     const selected=targets.find(t=>t.key===d.target);
     const t=button(selected?cleanLabel(selected.label):'Wybierz pozycję',()=>{
       const items=BudgetPicker.index(targets,row.date.slice(0,7));
-      BudgetPicker.open(items,{sheet:d.sheet},choice=>{d.target=choice.key;render();});
+      BudgetPicker.open(items,{sheet:d.sheet},choice=>{d.target=choice.key;render();},
+        row.externalDebit || row.ikzeMail ? null : (label,context)=>{
+          d.creating=true;d.split=false;d.danceSection='';d.section='';d.person='';
+          applyNewPosition(d,context,state);d.description=label;render();
+        });
     });if(!chosenIkze)box.append(field('Pozycja budżetu',t));if(dance&&!targets.length)box.append(element('p','Brak pozycji dla tego miesiąca w tym budżecie. Pozostaw zakup bez przypisania.'));}
   else{
     if(/^T12\b/.test(d.sheet)){const s=select([['','Wybierz rodzaj'],...sections],d.section,'Rodzaj zakupu');s.onchange=()=>{d.section=s.value;render();};box.append(field('Rodzaj zakupu',s));
