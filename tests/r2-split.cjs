@@ -35,6 +35,7 @@ function fixture() {
     portfolioRequest:async path=>{assert(path.startsWith('/values/'));return {values:legs};},
     async readPhoneQueue(){
       const data=structuredClone(sourceData);
+      if(sources.notices)ctx.mergeExternalMailDebits(data,sources,cmds);
       ctx.mergeR2SplitReceipts(data,sources);
       return {data,rows:data.rows,pending:data.rows.filter(r=>!r.bridgeArchived&&!r.postedEvidence&&!r.decision),sources:structuredClone(sources),byKey:cmds};
     },
@@ -167,6 +168,51 @@ function fixture() {
   assert.equal(recovered.phase,'confirmed',recovered.message);
   assert.equal(tech.legs.length,1);assert.equal(tech.sources.bookings.length,1);
   assert.equal((await tech.ctx.readPhoneQueue()).pending.length,0);
+  // Weekend payment: the mail arrives before the published list or the bank ID.
+  const early=fixture();
+  const notice=[mailId,'2025-03-10T05:10:00Z',Date.parse(day)/86400000+25569,'RACHUNEK','DBIT','R2',8750,'PLN','','','','Opłata za zajęcia','','OCZEKUJE NA POTWIERDZENIE API','',mailId];
+  Object.assign(early.sources,{movements:[[mailId,day,'DBIT',8750]],notices:[notice],cashAlerts:[]});
+  early.sourceData.rows=[];
+  let view=await early.ctx.readPhoneQueue();
+  assert.equal(view.pending.length,1);assert.equal(view.pending[0].key,mail);
+  assert.equal(view.pending[0].description,notice[11]);
+  assert.equal(view.pending[0].externalDebit,true);
+  // A second independent email for the same amount is a separate payment.
+  const secondId='afafafafafafafaf';
+  early.sources.movements.push([secondId,day,'DBIT',8750]);
+  early.sources.notices.push(Object.assign([...notice],{0:secondId,15:secondId}));
+  assert.equal((await early.ctx.readPhoneQueue()).pending.length,2);
+  early.sources.notices.pop();early.sources.movements.pop();
+  early.sources.cashAlerts=[[mailId,day,8750,'R2']];
+  assert.equal((await early.ctx.readPhoneQueue()).rows.length,0);
+  early.sources.cashAlerts=[];
+  // Unlinked bank candidate: never offer it as a second payable item.
+  early.sourceData.rows=[{...row,date:'2025-03-10'}];
+  view=await early.ctx.readPhoneQueue();
+  assert.equal(view.rows.find(r=>r.key===bank).bridgeBlocked,'R2_LINK_REVIEW');
+  const firstView=view.rows.find(r=>r.key===mail);
+  early.ctx.submitAssignment('ASSIGN_V1',{...quick,key:mail},firstView,view.data,null);
+  const earlyJob=early.jobs.get(mail);
+  await early.ctx.deliverR2Split(earlyJob);
+  assert.equal(earlyJob.phase,'confirmed',earlyJob.message);
+  assert.equal(early.sources.bookings.length,1);
+  // The notice may hold the definitive link before the movement register does.
+  notice[13]='POTWIERDZONE W API';notice[14]=bankId;
+  for(let i=0;i<2;i++){
+    view=await early.ctx.readPhoneQueue();
+    assert.equal(view.rows.length,1);assert.equal(view.rows[0].key,mail);
+    assert.equal(view.pending.length,0);assert.equal(early.legs.length,1);
+  }
+  // With the API already present, preserve a pending assignment under its alias.
+  early.sources.bookings=[];early.cmds.set(bank,{request:{key:bank},result:'OK'});
+  view=await early.ctx.readPhoneQueue();
+  assert.equal(view.rows.length,1);assert.equal(view.rows[0].key,bank);
+  // Without a prior decision it still collapses both sources to one mail key.
+  early.cmds.clear();early.sourceData.rows.push({...row,key:mail,date:day});
+  view=await early.ctx.readPhoneQueue();
+  assert.equal(view.rows.length,1);assert.equal(view.rows[0].key,mail);
+  assert(!view.rows[0].externalDebit,'keep the published editor for original rows');
+  assert(view.rows[0].mailDebit,'ordinary saves use the payment identity lock');
   const posted=fixture();
   posted.sourceData.rows=[];
   posted.sources.bookings=[[mail,day,'Ubezpieczenie testowe','POSTED_TEST_R2',87.5,'Transport!D7','R2_RECURRING_MAIL_V1']];
