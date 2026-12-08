@@ -5909,15 +5909,44 @@ function openBalances_() {
   ];
   const status=document.getElementById('balances-status');
   const list=document.getElementById('balances-list');
-  let reading=false;
-  function refresh(){
-    if(!status.isConnected || document.hidden || reading || !navigator.onLine)return;
+  let reading=false,lastRead='',lastKnown=new Map();
+  function accountKey(row){
+    const name=String(row.name).split(/\s+·\s+/);
+    return (row.currency||'PLN')+'|'+(name[0]==='Trade Republic'?name.slice(0,2).join(' · '):name[0]);
+  }
+  async function refresh(){
+    if(!status.isConnected || document.hidden || reading)return;
+    if(!navigator.onLine){status.textContent='Brak połączenia.'+(lastRead?' Ostatni odczyt z '+lastRead+'.':'');return;}
     reading=true;
-    budgetApi.script.run.withSuccessHandler(async data=>{
-      const year = Number(new Intl.DateTimeFormat('en',{year:'numeric',timeZone:'Europe/Warsaw'}).format(new Date()));
-      const accounts = window.withWalletEuroBalances ? await window.withWalletEuroBalances(year, data.accounts) : data.accounts;
-      reading=false;
+    try{
+      const data=await window.budgetRpc('getAccountBalances',[]);
+      const year=Number(new Intl.DateTimeFormat('en',{year:'numeric',timeZone:'Europe/Warsaw'}).format(new Date()));
+      const received=window.withWalletEuroBalances && data.source!=='workbook'
+        ? await window.withWalletEuroBalances(year,data.accounts) : data.accounts;
       if(!status.isConnected)return;
+      if(!Array.isArray(received)||!received.length||!Number.isFinite(Date.parse(data.readAt)))throw Error('Brak sald.');
+      const readTime=new Date(data.readAt).toLocaleString('pl-PL');
+      const accounts=[],seen=new Set();
+      let partial=false;
+      for(const row of received){
+        const key=accountKey(row);
+        seen.add(key);
+        if(Number.isFinite(row.amount)){
+          accounts.push(row);lastKnown.set(key,{row,readTime});
+        }else{
+          partial=true;
+          const old=lastKnown.get(key);
+          accounts.push(old?{...old.row,name:old.row.name+' · Ostatni odczyt '+old.readTime}:{...row,amount:null});
+        }
+      }
+      if(data.source==='workbook'){
+        for(const [key,old] of lastKnown){
+          if(seen.has(key))continue;
+          partial=true;accounts.push({...old.row,name:old.row.name+' · Ostatni odczyt '+old.readTime});
+        }
+      }else{
+        for(const key of lastKnown.keys())if(!seen.has(key))lastKnown.delete(key);
+      }
     const groups=new Map();
     for(const row of accounts){
       const [name, ...details]=String(row.name).split(/\s+·\s+/);
@@ -5948,11 +5977,13 @@ function openBalances_() {
       fragment.append(section);
     }
     list.replaceChildren(fragment);applyAmountPrivacy_();
-      status.textContent='Odczyt z '+new Date(data.readAt).toLocaleString('pl-PL');
-    }).withFailureHandler(()=>{
-      reading=false;
-      if(status.isConnected)status.textContent='Nie udało się odświeżyć sald. Ponowię odczyt automatycznie.';
-    }).getAccountBalances();
+      lastRead=readTime;
+      const source=data.source==='workbook'?' z arkusza':'';
+      status.textContent=(partial?'Częściowy odczyt':'Odczyt')+source+' z '+readTime+'.';
+    }catch{
+      if(status.isConnected)status.textContent='Nie udało się odświeżyć sald.'+
+        (lastRead?' Ostatni odczyt z '+lastRead+'.':'')+' Ponowię odczyt automatycznie.';
+    }finally{reading=false;}
   }
   const timer=setInterval(refresh,60000);
   document.addEventListener('visibilitychange',refresh);
