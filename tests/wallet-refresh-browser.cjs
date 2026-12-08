@@ -62,9 +62,12 @@ function windowBankData(state,serial){
         if(decodeURIComponent(url.pathname).includes("Wykonanie 2032'!T1:Y60"))return route.fulfill({json:{values:yearRows}});
         const ranges=url.searchParams.getAll('ranges');
         if(ranges[0]?.includes('status dostepu')){
+          if(bankState==='partialEvidence' && ranges.length>1)return route.fulfill({status:503,json:{}});
+
           const sources=windowBankData(bankState,serial);
           return route.fulfill({json:{valueRanges:sources.slice(0,ranges.length).map(values=>({values}))}});
         }
+        if(ranges[0]?.includes("Zamknięcia rachunków'!H1:L"))return route.fulfill({json:{valueRanges:[{values:[]}]}});
         if(url.searchParams.has('fields'))return route.fulfill({json:{sheets:[{data:[{rowData:[{values:[{
           userEnteredValue:{formulaValue:'=$L$34+$X$54'},effectiveValue:{numberValue:410}
         }]}]}]}]}});
@@ -99,6 +102,10 @@ function windowBankData(state,serial){
     assert.match(await amount('Karta kredytowa'),/114,50/);
     assert.match(await row('Karta kredytowa').innerText(),/Potwierdzone dostępne: 125,00/);
     assert.match(await row('Karta kredytowa').innerText(),/oczekuje na potwierdzenie karty: 10,00/);
+    bankState='partialEvidence';
+    await refresh.click();
+    await row('Karta kredytowa').locator('small').filter({hasText:'Ostatni odczyt alertów'}).waitFor();
+    assert.match(await amount('Karta kredytowa'),/114,50/);
     bankState='newer';
     await refresh.click();
     await row('Karta kredytowa').locator('small').filter({hasText:/Dostępne według Erste/}).waitFor();
@@ -114,7 +121,7 @@ function windowBankData(state,serial){
     await page.clock.setFixedTime(new Date('2032-03-01T23:15:00Z'));
     await page.evaluate(()=>{window.nativeDown=true;});
     await refresh.click();await status.filter({hasText:/^Odczyt z arkusza/}).waitFor();
-    assert.match(await amount('Konto główne'),/-24,63/);
+    assert.match(await amount('Konto główne'),/72,45/);
     assert.match(await row('Konto główne').innerText(),/29\.02\.2032.*55,00/);
     assert.match(await amount('Select'),/0,00/);
     assert.match(await amount('Karta kredytowa'),/185,55/);
@@ -129,11 +136,12 @@ function windowBankData(state,serial){
     assert.match(await amount('moje środki'),/300,00/);
     state='outage';
     await refresh.click();await status.filter({hasText:/Nie udało się.*Ostatni odczyt/}).waitFor();
-    assert.match(await amount('Konto główne'),/-24,63/);
+    assert.match(await amount('Konto główne'),/72,45/);
     state='ok';yearRows[0][1]=81.12;
     await page.evaluate(()=>window.dispatchEvent(new Event('online')));
     await status.filter({hasText:/^Odczyt z arkusza/}).waitFor();
-    assert.match(await amount('Konto główne'),/81,12/);
+    assert.match(await amount('Konto główne'),/72,45/);
+    assert.match(await row('Konto główne').innerText(),/Saldo w budżecie: 81,12/);
     assert.doesNotMatch(await row('moje środki').innerText(),/Ostatni odczyt/);
     const before=requests;
     await page.evaluate(()=>{window.budgetViewerRole='viewer';});
