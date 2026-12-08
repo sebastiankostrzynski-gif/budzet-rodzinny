@@ -396,8 +396,7 @@
     const amount = walletEuroRow(await readWalletEuroRows(year), 'Erste EUR')[2];
     return Number.isFinite(amount) ? amount : null;
   };
-  window.withWalletEuroBalances = async function(year, accounts) {
-    const rows = await readWalletEuroRows(year).catch(() => []);
+  function mergeWalletEuroBalances(rows, accounts) {
     const result = accounts.filter(account => !walletEuroName(account.name));
     for (const name of walletEuroNames.keys()) {
       const native = accounts.find(account => walletEuroName(account.name) === name &&
@@ -415,7 +414,87 @@
       result.push({name:[name, ...details].join(' · '), amount:amount ?? null, currency:'EUR'});
     }
     return result;
-  };
+  }
+  window.withWalletEuroBalances = async (year, accounts) =>
+    mergeWalletEuroBalances(await readWalletEuroRows(year).catch(() => []),accounts);
+
+  async function walletRanges(ranges) {
+    const query=new URLSearchParams({valueRenderOption:'UNFORMATTED_VALUE'});
+    for(const range of ranges)query.append('ranges',range);
+    const data=await portfolioRequest('/values:batchGet?'+query);
+    if(data.valueRanges?.length!==ranges.length)throw Error('Niepełna odpowiedź arkusza sald.');
+    return data.valueRanges.map(part=>part.values||[]);
+  }
+  async function walletTradeBalances(deposits) {
+    const query=new URLSearchParams({ranges:deposits+'I37',
+      fields:'sheets(data(rowData(values(userEnteredValue(formulaValue),effectiveValue(numberValue)))))'});
+    const data=await portfolioRequest('?'+query);
+    const cell=data.sheets?.[0]?.data?.[0]?.rowData?.[0]?.values?.[0];
+    const total=cell?.effectiveValue?.numberValue;
+    const parts=/^=\$?(L)\$?([1-9]\d*)\+\$?(X)\$?([1-9]\d*)$/i.exec(String(cell?.userEnteredValue?.formulaValue).replace(/\s/g,''));
+    if(!parts || !Number.isFinite(total))return [null,null,total];
+    const [first,second]=await walletRanges([deposits+parts[1]+parts[2],deposits+parts[3]+parts[4]]).catch(()=>[[],[]]);
+    const mine=first[0]?.[0],family=second[0]?.[0];
+    return Number.isFinite(mine) && Number.isFinite(family) && Math.round((mine+family)*100)===Math.round(total*100)
+      ? [mine,family,total] : [null,null,total];
+  }
+  async function readWorkbookWallet(now) {
+    if(window.budgetViewerRole!=='owner'||!token||Date.now()>=expires)throw Error('Sesja niedostępna.');
+    const session=token;
+    const parts=new Intl.DateTimeFormat('en',{year:'numeric',month:'numeric',timeZone:'Europe/Warsaw'}).formatToParts(now);
+    const year=Number(parts.find(part=>part.type==='year').value),month=Number(parts.find(part=>part.type==='month').value);
+    const openingDay=new Date(Date.UTC(year,month-1,0)).toISOString().slice(0,10);
+    const deposits="'Lokaty i obligacje kr'!";
+    const [execution,[savings,closing,card],trade]=await Promise.all([
+      readWalletEuroRows(year),
+      walletRanges([deposits+'A7:F34',"'Zamknięcia rachunków'!A2:D","'Automat karty DEV'!A3:B4"]).catch(()=>[[],[],[]]),
+      walletTradeBalances(deposits).catch(()=>[])
+    ]);
+    if(token!==session||Date.now()>=expires||window.budgetViewerRole!=='owner')throw Error('Sesja niedostępna.');
+    const amountFor=label=>{
+      const rows=execution.filter(row=>row[0]===label);
+      return rows.length===1 ? rows[0][1] : null;
+    };
+    if(!Number.isFinite(amountFor('konto wspólne')))throw Error('Brak potwierdzonego salda konta głównego.');
+    const closed=(day,name,currency)=>{
+      const rows=closing.filter(row=>day && r2Day(row[0])===day && row[1]===name && row[2]===currency);
+      return rows.length===1 && Number.isFinite(rows[0][3]) ? rows[0][3] : null;
+    };
+    const monthName=portfolioMonths[month-1];
+    const monthSavings=savings.filter(row=>row[5]===monthName);
+    const cardName='Karta kredytowa – dostępny limit';
+    const atBank=card[0]?.[0]==='Data salda z aplikacji banku' ? r2Day(card[0][1]) : '';
+    const bankDebt=card[1]?.[0]==='Wykorzystanie karty wg banku' ? card[1][1] : null;
+    const bankAvailable=closed(atBank,cardName,'PLN'),currentDebt=amountFor('karta kredytowa');
+    const available=[bankAvailable,bankDebt,currentDebt].every(Number.isFinite) ? bankAvailable-bankDebt+currentDebt : null;
+    const entry=(name,amount,openingName=name)=>{
+      const opening=closed(openingDay,openingName,'PLN');
+      if(opening!==null){
+        const day=openingDay.split('-').reverse().join('.');
+        name+=' · BO '+day+' · '+opening.toLocaleString('pl-PL',{minimumFractionDigits:2,maximumFractionDigits:2})+' zł';
+      }
+      return {name,amount:Number.isFinite(amount)?Math.round(amount*100)/100:null};
+    };
+    const accounts=[
+      entry('Konto główne',amountFor('konto wspólne')),entry('Select',amountFor('konto select')),
+      entry('Konto oszczędnościowe',monthSavings.length===2 ? monthSavings[1][4] : null),
+      entry('Karta kredytowa · dostępne według budżetu',available,cardName),
+      entry('Gotówka wspólna',amountFor('gotówka PLN')),
+      entry('Julka',monthSavings.length===2 ? monthSavings[0][4] : null),
+      entry('Alior',amountFor('konto Alior Bank')),entry('Millennium',amountFor('konto Millennium')),
+      entry('Trade Republic · moje środki',trade[0],'Trade Republic – moje środki'),
+      entry('Trade Republic · środki taty',trade[1],'Trade Republic – środki taty'),
+      entry('Trade Republic · razem',trade[2])
+    ];
+    const wallet=mergeWalletEuroBalances(execution,accounts);
+    for(const row of wallet.filter(row=>row.currency==='EUR')){
+      const name=walletEuroName(row.name),opening=closed(openingDay,name,'EUR');
+      if(opening!==null)row.name=name+' · BO '+openingDay.split('-').reverse().join('.')+' · '+
+        opening.toLocaleString('pl-PL',{minimumFractionDigits:2,maximumFractionDigits:2})+' EUR';
+    }
+    return {readAt:new Date().toISOString(),source:'workbook',accounts:wallet};
+  }
+
 
   const familyLoanRange=encodeURIComponent("'Zobowiązania dodatkowe'!A2:J");
   window.familyLoanApi={
@@ -500,6 +579,18 @@
     } catch { return {...data,bonusReadFailed:true}; }
   }
   window.budgetRpc = async (method, args, preview) => {
+    if(method==='getAccountBalances' && window.budgetViewerRole==='owner'){
+      const session=token;
+      try{
+        const data=await rpc(method,args);
+        if(!Array.isArray(data?.accounts)||!data.accounts.length||!Number.isFinite(Date.parse(data.readAt)))
+          throw Error('Niepełna odpowiedź usługi sald.');
+        return data;
+      }catch(error){
+        if(!session||token!==session||Date.now()>=expires)throw error;
+        return shareRead('wallet-workbook|'+session,()=>readWorkbookWallet(new Date()));
+      }
+    }
     if (method==='getBudgetEntries' && args[0]==='Wpływy') {
       const [,year,month]=args;
       let ranges;
