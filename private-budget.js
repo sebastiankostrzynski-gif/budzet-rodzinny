@@ -434,6 +434,24 @@
     if(data.valueRanges?.length!==ranges.length)throw Error('Niepełna odpowiedź arkusza sald.');
     return data.valueRanges.map(part=>part.values||[]);
   }
+  const walletEvidenceRanges=[
+    "'Automat - status dostepu DEV'!H1:K2","'Rejestr wiadomości Erste TEST'!A2:H","'Rejestr wiadomości Erste TEST'!M2:M",
+    "'Kontrola alertów karty TEST'!A2:I","'Zwroty na kartę TEST'!A2:G","'Historia spłat karty TEST'!A2:E","'Trade Republic transfery TEST'!A2:I","'Zamknięcia rachunków'!H1:L"
+  ];
+  let walletProof;
+  async function readWalletEvidence() {
+    let ranges;
+    try{ranges=await walletRanges(walletEvidenceRanges);}
+    catch{
+      // A missing activity register cannot invalidate the independently timestamped bank balance.
+      ranges=[];
+      for(const index of [0,walletEvidenceRanges.length-1]){
+        [ranges[index]]=await walletRanges([walletEvidenceRanges[index]]).catch(()=>[]);
+      }
+    }
+    const [checkpoint,messages,balances,controls,refunds,repayments,trade,owner]=ranges;
+    return {checkpoint,messages,balances,controls,refunds,repayments,trade,owner};
+  }
   async function walletTradeBalances(deposits) {
     const query=new URLSearchParams({ranges:deposits+'I37',
       fields:'sheets(data(rowData(values(userEnteredValue(formulaValue),effectiveValue(numberValue)))))'});
@@ -589,16 +607,31 @@
   }
   window.budgetRpc = async (method, args, preview) => {
     if(method==='getAccountBalances' && window.budgetViewerRole==='owner'){
-      const session=token;
+      const session=token,now=new Date();
+      const evidenceRead=shareRead('wallet-evidence|'+session,readWalletEvidence);
+      let data;
       try{
-        const data=await rpc(method,args);
+        data=await rpc(method,args);
         if(!Array.isArray(data?.accounts)||!data.accounts.length||!Number.isFinite(Date.parse(data.readAt)))
           throw Error('Niepełna odpowiedź usługi sald.');
-        return data;
       }catch(error){
         if(!session||token!==session||Date.now()>=expires)throw error;
-        return shareRead('wallet-workbook|'+session,()=>readWorkbookWallet(new Date()));
+        data=await shareRead('wallet-workbook|'+session,()=>readWorkbookWallet(now));
       }
+      const year=Number(new Intl.DateTimeFormat('en',{year:'numeric',timeZone:'Europe/Warsaw'}).format(now));
+      const [sources,execution]=await Promise.all([evidenceRead,data.source==='workbook'?[]:readWalletEuroRows(year).catch(()=>[])]);
+      if(!session || token!==session || Date.now()>=expires || window.budgetViewerRole!=='owner')throw Error('Sesja wygasła.');
+      const apiBank=WalletEvidence.checkpoint(sources.checkpoint,Date.now());
+      const ownerCard=WalletEvidence.ownerReceipt(sources.owner,'R1',Date.now());
+      const bank=ownerCard && (!apiBank || ownerCard.at>apiBank.at) ? ownerCard:apiBank;
+      if(walletProof?.session!==session)walletProof={session,bank:null,main:null};
+      if(bank && (!walletProof.bank || bank.at>walletProof.bank.at))walletProof.bank=bank;
+      const ownerMain=WalletEvidence.ownerReceipt(sources.owner,'R2',Date.now());
+      const main=WalletEvidence.mainReceipt(sources.messages,sources.balances,Date.now(),ownerMain);
+      if(main && (!walletProof.main || main.at>=walletProof.main.at))walletProof.main=main;
+      const accounts=data.source==='workbook'?data.accounts:mergeWalletEuroBalances(execution,data.accounts);
+      const sourceRows=data.source==='workbook' ? [['konto wspólne',accounts.find(row=>/^Konto główne(?: ·|$)/.test(row.name))?.amount]] : execution;
+      return {...data,walletVerified:true,accounts:WalletEvidence.apply(accounts,sourceRows,walletProof.bank,sources,Date.now(),walletProof.main)};
     }
     if (method==='getBudgetEntries' && args[0]==='Wpływy') {
       const [,year,month]=args;
