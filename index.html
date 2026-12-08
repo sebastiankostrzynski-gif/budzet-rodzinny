@@ -5785,18 +5785,21 @@ function toggleHolidayTrips() {
       loadDashboard();
     }
 
-    budgetDisk.migrateLocal();
-    const localRestored_ = tryRestoreStartupCaches_();
-    // Cache Storage is a local fallback, not a network dependency.
-    budgetDisk.restore().then(function() {
-      if (!localRestored_ && !dashboardData) tryRestoreStartupCaches_();
-    }).finally(function() {
-      if (!dashboardData) startNetworkDashboardOnce_();
-    });
-    // A slow/unavailable storage implementation must not block the first fetch.
-    setTimeout(function() { if (!dashboardData) startNetworkDashboardOnce_(); }, 800);
-    addEventListener('online', function() {
-      if (!dashboardData) { startupNetworkStarted_ = false; startNetworkDashboardOnce_(); }
+    // Saved dashboards also render category and income controls declared later in this script.
+    queueMicrotask(() => {
+      budgetDisk.migrateLocal();
+      const localRestored_ = tryRestoreStartupCaches_();
+      // Cache Storage is a local fallback, not a network dependency.
+      budgetDisk.restore().then(function() {
+        if (!localRestored_ && !dashboardData) tryRestoreStartupCaches_();
+      }).finally(function() {
+        if (!dashboardData) startNetworkDashboardOnce_();
+      });
+      // A slow/unavailable storage implementation must not block the first fetch.
+      setTimeout(function() { if (!dashboardData) startNetworkDashboardOnce_(); }, 800);
+      addEventListener('online', function() {
+        if (!dashboardData) { startupNetworkStarted_ = false; startNetworkDashboardOnce_(); }
+      });
     });
 
 
