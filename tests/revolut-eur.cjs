@@ -16,7 +16,7 @@ const data = [['ID'],['rev_seed',serial('2026-01-05'),'10:15','Wpływ','Sprzeda�
 const ersteData = [['ID']];
 const ledgers = new Map([['Operacje Revolut EUR',{id:sheetId,rows:data}],['Operacje Erste EUR',{id:5,rows:ersteData}]]);
 const names = new Set();
-let formula='=2+3', loseReceipt=false;
+let formula='=2+3', loseReceipt=false, rejectBatch=false;
 const api={
   cents:text=>/^\d+(?:[,.]\d{1,2})?$/.test(text)?Math.round(Number(text.replace(',','.'))*100):null,
   values:async key=>({values:[[serial(key==='Erste_EUR_BO'?'2026-01-03':'2026-01-01'),5]]}),
@@ -35,12 +35,15 @@ const api={
     const requests=JSON.parse(opts.body).requests;
     const receipt=requests[0].addNamedRange.namedRange.name;
     if(names.has(receipt))throw Error('duplicate');
+    if(rejectBatch){rejectBatch=false;throw Error('rejected before commit');}
     names.add(receipt);
-    const write=requests[1].appendCells||requests[1].updateCells;
-    const vals=write.rows[0].values.map(c=>c.userEnteredValue?.stringValue??c.userEnteredValue?.numberValue??null);
-    const ledger=[...ledgers.values()].find(l=>l.id===(write.sheetId??write.range?.sheetId)).rows;
-    if(requests[1].appendCells)ledger.push(vals);
-    else ledger[write.range.startRowIndex].splice(7,2,...vals);
+    for(const operation of requests.slice(1)){
+      const write=operation.appendCells||operation.updateCells;
+      const vals=write.rows[0].values.map(c=>c.userEnteredValue?.stringValue??c.userEnteredValue?.numberValue??null);
+      const ledger=[...ledgers.values()].find(l=>l.id===(write.sheetId??write.range?.sheetId)).rows;
+      if(operation.appendCells)ledger.push(vals);
+      else ledger[write.range.startRowIndex].splice(7,2,...vals);
+    }
     if(loseReceipt){loseReceipt=false;throw Error('response lost');}
     return {replies:[{},{}]};
   }
@@ -132,6 +135,44 @@ const api={
   assert.equal(ersteData[2][8],8.12);
   assert.match(formula,/'Operacje Erste EUR'!/);
   assert.equal(data.reduce((total,line)=>total+(line[5]||0),0),balanceBefore);
+  const move={account:'Revolut EUR',destination:'Erste EUR',date:'2026-01-06',time:'13:45',eur:'3,00',type:'Przelew własny',description:'',pln:''};
+  const balances=()=>[data,ersteData].map(rows=>Math.round(100*rows.reduce((s,r)=>s+(r[5]||0),0)));
+  const before=balances(), lengths=[data.length,ersteData.length], savedFormula=formula;
+  for(const changed of [{date:'2026-01-02'},{destination:'Revolut EUR'},{destination:'Unknown'},{pln:'11'},{eur:'0'}]){
+    await assert.rejects(()=>Revolut.add(api,{...move,...changed}));
+  }
+  rejectBatch=true;
+  await assert.rejects(()=>Revolut.add(api,move),/before commit/);
+  assert.deepEqual(balances(),before);
+  loseReceipt=true;
+  await Promise.all([Revolut.add(api,move),Revolut.add(api,move)]);
+  await Revolut.add(api,move);
+  assert.deepEqual([data.length,ersteData.length],lengths.map(n=>n+1));
+  assert.deepEqual(balances(),[before[0]-300,before[1]+300]);
+  assert.deepEqual(data.at(-1).slice(3,9),['Wydatek','Revolut EUR → Erste EUR',-3,null,'Przelew własny',0]);
+  assert.deepEqual(ersteData.at(-1).slice(3,9),['Wpływ','Revolut EUR → Erste EUR',3,null,'Przelew własny',0]);
+  const transferRows=(await Revolut.records(api)).items.filter(r=>r.ownTransfer);
+  assert.equal(transferRows.length,2);assert(transferRows.every(r=>r.transferComplete && r.postedEvidence && r.decision));
+  assert.equal(transferRows[0].id.slice(4),transferRows[1].id.slice(6));
+  await assert.rejects(()=>Revolut.assign(api,transferRows[1],target,'5'));
+  const half=ersteData.pop();
+  await assert.rejects(()=>Revolut.add(api,move),/niezgodne/);
+  const partial=(await Revolut.records(api)).items;
+  assert(partial.some(r=>r.ownTransfer&&!r.transferComplete&&r.decision));
+  assert(partial.some(r=>r.type==='Wydatek'&&!r.ownTransfer&&!r.decision));
+  assert.deepEqual([data.length,ersteData.length],[lengths[0]+1,lengths[1]]);
+  ersteData.push(half);
+  await assert.rejects(()=>Revolut.add(api,{...move,time:''}),/godzinę/);
+  await Promise.all([Revolut.add(api,{...move,time:'14:45'}),Revolut.add(api,{...move,account:'Erste EUR',destination:'Revolut EUR'})]);
+  assert.deepEqual([data.length,ersteData.length],lengths.map(n=>n+3));
+  assert.deepEqual(balances(),[before[0]-300,before[1]+300]);
+  assert.equal(formula,savedFormula);
+  const referenced={...move,time:'15:00',description:' Ref  A '};
+  await Revolut.add(api,referenced);
+  await Revolut.add(api,{...referenced,description:'ref a'});
+  await Revolut.add(api,{...referenced,description:'ref b'});
+  assert.deepEqual([data.length,ersteData.length],lengths.map(n=>n+5));
+  await assert.rejects(()=>Revolut.add(api,{...referenced,description:''}),/referencję/);
   split[11]=37;
   await assert.rejects(()=>Revolut.records(api),/podział wpływu/);
   console.log('PASS: manual EUR income, expense, both exchange legs, explicit PLN valuation and replay-safe allocation.');

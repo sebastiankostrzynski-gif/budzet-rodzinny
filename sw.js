@@ -1,4 +1,4 @@
-const SHELL_CACHE = 'budzet-rodzinny-shell-neutral-transfer-history-v1';
+const SHELL_CACHE = 'budzet-rodzinny-shell-own-eur-transfer-v1';
 const RUNTIME_CACHE = 'budzet-rodzinny-runtime-v8';
 
 const APP_SHELL = [

@@ -20,6 +20,7 @@ const BudgetTransfers=(()=>{
     return ids;
   }
   function compile({technical=[],notices=[],savings=[],repayments=[],history=[],trade=[],confirmations=[],knownAccounts=[]}){
+    const bankAccounts=new Set(['R1','R2','R4']);
     const legs=[],byId=new Map(),conflicts=new Set();
     function add(account,direction,date,cents,from,to,keys,phase='settled'){
       if(!date||!['DBIT','CRDT'].includes(direction)||!Number.isSafeInteger(cents)||cents<=0)return;
@@ -51,8 +52,8 @@ const BudgetTransfers=(()=>{
       if(!r||r.source!=='API'||r.currency!=='PLN'||r.createsExpense!==false||r.createsIncome!==false||
         !bank(r.key)||r.feeCents||r.commissionCents)continue;
       let from,to;
-      if(r.transactionKind==='OWN_ACCOUNT_TRANSFER'&&r.account==='R2'&&knownAccounts.includes(r.manualAccount)&&r.manualAccount!==r.account){
-        from=r.direction==='DBIT'?'R2':r.manualAccount;to=r.direction==='DBIT'?r.manualAccount:'R2';
+      if(r.transactionKind==='OWN_ACCOUNT_TRANSFER'&&bankAccounts.has(r.account)&&knownAccounts.includes(r.manualAccount)&&r.manualAccount!==r.account){
+        from=r.direction==='DBIT'?r.account:r.manualAccount;to=r.direction==='DBIT'?r.manualAccount:r.account;
       }else if(r.transactionKind==='CARD_REPAYMENT' && ((r.account==='R1'&&r.direction==='CRDT')||(r.account==='R2'&&r.direction==='DBIT'))){
         from='R2';to='R1';
       }else continue;
