@@ -1,4 +1,4 @@
-const SHELL_CACHE = 'budzet-rodzinny-shell-entrusted-bank-transfers-v1';
+const SHELL_CACHE = 'budzet-rodzinny-shell-entrusted-bank-transfers-v2';
 const RUNTIME_CACHE = 'budzet-rodzinny-runtime-v8';
 
 const APP_SHELL = [
