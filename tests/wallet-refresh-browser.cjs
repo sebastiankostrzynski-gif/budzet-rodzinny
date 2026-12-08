@@ -28,16 +28,19 @@ const bridge=`(() => {
   document.body.append(script);
 })();`;
 function windowBankData(state,serial){
-  if(state==='legacy')return [[],[],[],[],[],[],[],[]];
+  if(state==='legacy')return [[],[],[],[],[],[],[],[],[]];
   const id='eeeeeeeeeeeeeeee',mail='aaaaaaaaaaaaaaaa',paid='bbbbbbbbbbbbbbbb';
   const day=serial+1;
   const stamp=state==='newer'?'2032-02-29T23:13:01Z':'2032-02-29T23:05:01Z';
+  const deb='source|2032-03-01/1212/1',cred='recipient|2032-03-01/3434/1';
+  const paidHistory=state==='credited' ? [day,10,'Potwierdzona na karcie',deb,paid,day] : [day,10,'Wysłana z R2','MAIL:'+paid,paid];
+  const settled=state==='credited'?[[deb,day,10,'POSTED_TEST','R2 API + R1 API','2032-02-29T23:14:00Z',cred]]:[];
   return [
     [['R1_BANK_API_V1','Zaksięgowane PLN','Dostępne PLN','Limit karty PLN'],[stamp,-365,state==='newer'?114.50:125,500]],
     [[id,'2032-02-29T23:10:01Z',day,'KARTA','','',1050,'PLN'],
       [mail,'2032-02-29T23:12:00Z',day,'RACHUNEK','CRDT','R2',500,'PLN'],
       [paid,'2032-02-29T23:13:00Z',day,'RACHUNEK','DBIT','R2',1000,'PLN']],
-    [[],[9750],[8750]],[[id,'',day,1050,'R1','DO PRZYPISANIA']],[],[[day,10,'Wysłana z R2','MAIL:'+paid,paid]],[],state==='owner'?[
+    [[],[9750],[8750]],[[id,'',day,1050,'R1','DO PRZYPISANIA']],[],[paidHistory],[],settled,state==='owner'?[
       ['Potwierdzono (UTC)','Rachunek','Waluta','Dostępne środki','Źródło'],
       ['2032-02-29T23:14:00Z','R1','PLN',185.55,'Odczyt właściciela w Erste'],
       ['2032-02-29T23:14:00Z','R2','PLN',72.45,'Odczyt właściciela w Erste']]:[]
@@ -106,6 +109,12 @@ function windowBankData(state,serial){
     await refresh.click();
     await row('Karta kredytowa').locator('small').filter({hasText:'Ostatni odczyt alertów'}).waitFor();
     assert.match(await amount('Karta kredytowa'),/114,50/);
+    bankState='credited';
+    await refresh.click();
+    await row('Karta kredytowa').locator('small').filter({hasText:'Spłaty potwierdzone po stronie karty'}).waitFor();
+    assert.match(await amount('Karta kredytowa'),/124,50/);
+    await refresh.click();await status.filter({hasText:/^Odczyt z /}).waitFor();
+    assert.match(await amount('Karta kredytowa'),/124,50/);
     bankState='newer';
     await refresh.click();
     await row('Karta kredytowa').locator('small').filter({hasText:/Dostępne według Erste/}).waitFor();
