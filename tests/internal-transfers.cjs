@@ -40,6 +40,11 @@ const newState=(rows=[],credits=[])=>({existingRows:[{month}],rows,income:{rows:
       assert.equal((direction==='DBIT'?conflict.rows:conflict.income.rows)[0].internalTransfer,undefined);
     }
   }
+  for(const [account,counterpart,eligible] of [['R4','Select',true],['R1','Millennium',true],['Millennium','R1',false],['R1','R1',false],['R3','Select',false]]){
+    const legs=rules.compile({technical:[api(8,account,'DBIT','OWN_ACCOUNT_TRANSFER',{manualAccount:counterpart})]});
+    assert.equal(legs.length,eligible?1:0);
+    if(eligible){assert.equal(legs[0].from,account);assert.equal(legs[0].to,counterpart);}
+  }
   const saver=[id(4),date,'R4','R2',-62,'EMAIL_R4_R2',key(4)];
   const debitNote=supplied(4,'R4','DBIT',key(4));
   const creditNote=supplied(9,'R2','CRDT','Oszczednosci transfery DEV · '+id(4),'ŚLAD W REJESTRZE');
