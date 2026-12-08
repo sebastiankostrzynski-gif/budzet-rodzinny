@@ -35,9 +35,13 @@ function fixture() {
     portfolioRequest:async path=>{assert(path.startsWith('/values/'));return {values:legs};},
     async readPhoneQueue(){
       const data=structuredClone(sourceData);
-      if(sources.notices)ctx.mergeExternalMailDebits(data,sources,cmds);
-      ctx.mergeR2SplitReceipts(data,sources);
-      return {data,rows:data.rows,pending:data.rows.filter(r=>!r.bridgeArchived&&!r.postedEvidence&&!r.decision),sources:structuredClone(sources),byKey:cmds};
+      const current={...sources};
+      if(sources.notices){
+        current.movements=ctx.classifiedMailDebits(sources.movements,sources.notices,sources.classifications||[]);
+        ctx.mergeExternalMailDebits(data,current,cmds);
+      }
+      ctx.mergeR2SplitReceipts(data,current);
+      return {data,rows:data.rows,pending:data.rows.filter(r=>!r.bridgeArchived&&!r.postedEvidence&&!r.decision),sources:structuredClone(current),byKey:cmds};
     },
     async creditCells(ranges){
       if(ranges.includes("'"+ledger+"'!A1:G1"))return [ledger,details].map((title,i)=>({
@@ -213,6 +217,41 @@ function fixture() {
   assert.equal(view.rows.length,1);assert.equal(view.rows[0].key,mail);
   assert(!view.rows[0].externalDebit,'keep the published editor for original rows');
   assert(view.rows[0].mailDebit,'ordinary saves use the payment identity lock');
+  // The native external-recipient decision can precede the derived movement register.
+  const classified=fixture();
+  classified.sourceData.rows=[];
+  const freshNotice=[...notice];freshNotice[13]='OCZEKUJE NA POTWIERDZENIE API';freshNotice[14]='';freshNotice[15]='';
+  const decision=[mailId,day,'DBIT',8750,'R2','PLN','EXTERNAL'];
+  Object.assign(classified.sources,{movements:[],notices:[freshNotice],cashAlerts:[],classifications:[]});
+  const freshView=()=>classified.ctx.readPhoneQueue();
+  assert.equal((await freshView()).pending.length,0);
+  for(const bad of [{6:'INTERNAL'},{2:'CRDT'},{3:8749},{4:'R4'},{5:'EUR'}]){
+    classified.sources.classifications=[Object.assign([...decision],bad)];
+    assert.equal((await freshView()).pending.length,0);
+  }
+  classified.sources.classifications=[decision,decision];
+  assert.equal((await freshView()).pending.length,0);
+  classified.sources.classifications=[];
+  freshNotice[15]=mailId;
+  assert.equal((await freshView()).pending.length,1);
+  freshNotice[15]='';
+  classified.sources.classifications=[decision];
+  view=await freshView();
+  assert.equal(view.pending.length,1);assert.equal(view.pending[0].key,mail);
+  classified.ctx.submitAssignment('ASSIGN_V1',{...quick,key:mail},view.pending[0],view.data,null);
+  const pendingJob=classified.jobs.get(mail);
+  await classified.ctx.deliverR2Split(pendingJob);
+  assert.equal(pendingJob.phase,'confirmed',pendingJob.message);
+  freshNotice[13]='POTWIERDZONE W API';freshNotice[14]=bankId;
+  classified.sourceData.rows=[row];
+  for(const hasMovement of [false,true]){
+    if(hasMovement)classified.sources.movements.push([mailId,day,'DBIT',8750,bankId]);
+    view=await freshView();
+    assert.equal(view.pending.length,0);assert.equal(view.rows.length,1);
+    assert.equal(view.rows[0].key,mail);
+    await classified.ctx.deliverR2Split({...pendingJob,request:{...pendingJob.request,key:bank}});
+    assert.equal(classified.sources.bookings.length,1);assert.equal(classified.legs.length,1);
+  }
   const posted=fixture();
   posted.sourceData.rows=[];
   posted.sources.bookings=[[mail,day,'Ubezpieczenie testowe','POSTED_TEST_R2',87.5,'Transport!D7','R2_RECURRING_MAIL_V1']];

@@ -1,4 +1,4 @@
-const SHELL_CACHE = 'budzet-rodzinny-shell-verified-wallet-v2';
+const SHELL_CACHE = 'budzet-rodzinny-shell-mail-first-v1';
 const RUNTIME_CACHE = 'budzet-rodzinny-runtime-v8';
 
 const APP_SHELL = [
