@@ -2493,18 +2493,25 @@
   function rememberCardPreview(month,group){
     try{
       const items=Array.from(group?.items||[]).filter(([,item])=>item.card);
-      if(items.length && items.length===group.items.size)sessionStorage.setItem(cardPreviewKey+month,JSON.stringify({base:group.base,items}));
+      if(items.length && items.length===group.items.size)sessionStorage.setItem(cardPreviewKey+month,JSON.stringify({base:group.base,budgetBasis:!group.legacy,items}));
       else sessionStorage.removeItem(cardPreviewKey+month);
     }catch{}
   }
-  function previewGroup(month){
+  function previewGroup(month,data){
     if(!expensePreviews.has(month)){
       try{
         const saved=JSON.parse(sessionStorage.getItem(cardPreviewKey+month));
-        if(saved && Number.isSafeInteger(saved.base))expensePreviews.set(month,{base:saved.base,items:new Map(saved.items)});
+        if(saved && Number.isSafeInteger(saved.base))expensePreviews.set(month,{base:saved.base,legacy:saved.budgetBasis!==true,items:new Map(saved.items)});
       }catch{}
     }
-    return expensePreviews.get(month);
+    const group=expensePreviews.get(month);
+    if(group?.legacy && data && previewMonth(data)===month &&
+        (!BudgetPlan.usesTransferLedger(data) || group.base===Math.round(data.wolneSrodki*100))){
+      group.base=BudgetPlan.baseCents(data,group.base);
+      group.legacy=false;
+      rememberCardPreview(month,group);
+    }
+    return group;
   }
   function isCardExpense(row,req){
     return row.accountLabel==='R1' && /^alerty24-queue\|[a-f0-9]+$/.test(row.key) &&
@@ -2524,7 +2531,7 @@
   let cardCheckBusy=false;
   async function checkCardPreview(data,candidates=[]){
     const month=previewMonth(data);
-    const group=previewGroup(month);
+    const group=previewGroup(month,data);
     if(cardCheckBusy || document.hidden || window.budgetViewerRole!=='owner' ||
       (!candidates.length && !Array.from(group?.items.values()||[]).some(i=>i.card)))return;
     cardCheckBusy=true;
@@ -2543,7 +2550,7 @@
       if(typeof actual!=='number' || !Number.isFinite(data.wydatki) || !Number.isFinite(data.wolneSrodki) ||
         data!==dashboardData || revision!==previewRevision)return;
       const posted=new Set((valueRanges[0].values||[]).filter(r=>/^POSTED_TEST(?:_|$)/.test(r[3]) && r[5]).map(r=>'alerty24-queue|'+r[0]));
-      const current=group||{base:Math.round(data.wolneSrodki*100),items:new Map()};
+      const current=group||{base:BudgetPlan.baseCents(data),items:new Map()};
       const caughtUp=Math.round(actual*100)===Math.round(data.wydatki*100);
       for(const row of candidates){
         if((!posted.has(row.key) || !caughtUp) && !current.items.has(row.key) && Number.isSafeInteger(row.amountCents) && row.amountCents>0){
@@ -2561,7 +2568,8 @@
       }else{
         if(cards.length===entries.length){
           const included=cards.reduce((sum,[key,item])=>sum+(posted.has(key)?item.cents:0),0);
-          current.base=Math.round(data.wolneSrodki*100)+Math.round(data.wydatki*100)-Math.round(actual*100)+included;
+          current.legacy=false;
+          current.base=BudgetPlan.baseCents(data)+Math.round(data.wydatki*100)-Math.round(actual*100)+included;
         }
         rememberCardPreview(month,current);
         if(!caughtUp && activeView_==='dashboard')refreshDashboardSilently_();
@@ -2578,13 +2586,13 @@
   function trackPreview(job){
     const key=jobKey(job), req=job.request;
     const month=(job.previewDate||req.date)?.slice(0,7);
-    let group=previewGroup(month);
+    let group=previewGroup(month,typeof dashboardData==='undefined'?null:dashboardData);
     if(job.phase==='ready' && job.previewEligible && !group?.items.has(key)){
       const data=typeof dashboardData==='undefined'?null:dashboardData;
       if(!data || data.isClosedMonth || previewMonth(data)!==month)return;
       const cents=job.previewCents;
       if(!Number.isSafeInteger(cents)||cents<=0||(data.wolneSrodki==null||!Number.isFinite(Number(data.wolneSrodki))))return;
-      if(!group){group={base:Math.round(data.wolneSrodki*100),items:new Map()};expensePreviews.set(previewMonth(data),group);}
+      if(!group){group={base:BudgetPlan.baseCents(data),items:new Map()};expensePreviews.set(previewMonth(data),group);}
       group.items.set(key,{cents,confirmed:false,card:job.cardExpense===true});previewRevision++;
     }
     const item=group?.items.get(key);if(!item)return;
@@ -2596,8 +2604,8 @@
   window.expensePreview={
     revision:()=>previewRevision,
     base(data){
-      const g=previewGroup(previewMonth(data));
-      return g?g.base-Array.from(g.items.values()).reduce((sum,i)=>sum+i.cents,0):null;
+      const g=previewGroup(previewMonth(data),data);
+      return g && !g.legacy?g.base-Array.from(g.items.values()).reduce((sum,i)=>sum+i.cents,0):null;
     },
     settle(data,revision){
       const month=previewMonth(data),g=expensePreviews.get(month);
@@ -2814,7 +2822,36 @@
   const planReceiptKey='budget-plan-pending-v1';
   const planDeliveryKey='budget-plan-delivery-v1';
   let activePlanSave;
+  const salaryForecasts=new WeakMap();
+  function plannedSalary(data){
+    if(!salaryForecasts.has(data)){
+      const read=readPlannedSalary(data).catch(error=>{salaryForecasts.delete(data);throw error;});
+      salaryForecasts.set(data,read);
+    }
+    return salaryForecasts.get(data);
+  }
+  async function readPlannedSalary(data){
+    if(!['owner','viewer'].includes(window.budgetViewerRole)||!token||Date.now()>=expires)return 0;
+    const month=Number(data.monthNumber),year=Number(data.year);
+    if(!Number.isInteger(month)||month<1||month>12||!Number.isInteger(year)||!data.isCurrentMonth||data.isClosedMonth)return 0;
+    const period=year+'-'+String(month).padStart(2,'0');
+    const salary="'T1 Wynagrodzenia'!"+String.fromCharCode(65+month);
+    const execution="'Wykonanie "+year+"'!"+String.fromCharCode(66+month);
+    const query=new URLSearchParams({valueRenderOption:'UNFORMATTED_VALUE'});
+    for(const range of [salary+'3',salary+'6',salary+'16',execution+'4',execution+'49'])query.append('ranges',range);
+    const res=await fetch('https://sheets.googleapis.com/v4/spreadsheets/'+testFileId+'/values:batchGet?'+query,
+      {headers:{Authorization:'Bearer '+token},cache:'no-store',redirect:'error'});
+    if(!res.ok)throw Error('Nie udało się odczytać planu wynagrodzenia.');
+    const {valueRanges}=await res.json();
+    if(valueRanges?.length!==5)return 0;
+    const [salaryDate,actual,plan,executionDate,raw]=valueRanges.map(range=>range.values?.[0]?.[0]);
+    if(r2Day(salaryDate).slice(0,7)!==period||r2Day(executionDate).slice(0,7)!==period||
+       (actual!=null && actual!=='')||!Number.isFinite(plan)||plan<=0||!Number.isFinite(raw)||
+       !Number.isFinite(data.wolneSrodki)||Math.round((data.wolneSrodki-raw)*100)!==Math.round(plan*100))return 0;
+    return Math.round(plan*100);
+  }
   window.budgetPlanApi = {
+    plannedSalary,
     pending(){return JSON.parse(localStorage.getItem(planReceiptKey)||'null');},
     async read() {
       const rows=(await queueSheets(encodeURIComponent("'Decyzje budżetowe'!A2:B"))).values||[];

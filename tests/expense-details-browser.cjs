@@ -30,7 +30,7 @@ const mock = `(() => {
   const dashboard={year,monthNumber:month,maxYear:year,maxMonth:month,categories:[summary],sync,
     isCurrentMonth:true,dochody:2000,wydatki:150,wolneSrodki:2050,financialFlows:{savings:-200}};
   window.budgetPlanApi={read:async()=>({revision:1,entries:[{id:'one',source:'2026-12',kind:'save',cents:1000}]}),
-    pending:()=>null,transferBreakdown:async()=>[{date:'2026-12-01',account:'Trade Republic',cents:-20000}]};
+    pending:()=>null,plannedSalary:async()=>51000,transferBreakdown:async()=>[{date:'2026-12-01',account:'Trade Republic',cents:-20000}]};
   window.fixtureCalls=[];
   window.failEntries=0;
   window.budgetViewerRole='viewer';
@@ -83,6 +83,9 @@ const mock = `(() => {
      await transfers.locator('summary').waitFor();
      assert((await transfers.innerText()).includes('Przelewy między własnymi kontami'));
      const amount=text=>text.replace(/[^0-9,-]/g,'');
+     assert.equal(amount(await monthly.locator('.main-card-value').innerText()),'1840,00');
+     assert.match(await monthly.locator('.main-card-description').innerText(),/planowane wynagrodzenie 510,00/);
+     assert.doesNotMatch(await monthly.locator('.main-card-description').innerText(),/przeniesione z oszczędności/);
      assert.equal(amount(await monthly.locator('.disposition-total-value').innerText()),'10,00');
      await transfers.locator('summary').click();
      assert.equal(amount(await transfers.locator('dd').first().innerText()),'200,00');

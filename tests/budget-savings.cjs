@@ -4,7 +4,7 @@ const vm = require('node:vm');
 
 const storage = new Map();
 function openPlan() {
-  const context = {
+  const context = {window:{budgetViewerRole:"viewer"},
     localStorage: {getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value)},
     document: new EventTarget(), Event
   };
@@ -25,3 +25,17 @@ assert.equal(openPlan().reservedSavings('2027-01'), 2857.47);
 plan.remember({revision:6, entries:[...november, {...december[0],cancelled:true}, december[1], carry]});
 assert.equal(plan.reservedSavings('2027-01'), 2737.47);
 console.log('PASS: historical balances, linked and unlinked savings, existing cache, cancellations and year rollover');
+
+const period={year:2027,monthNumber:4,wolneSrodki:1510,financialFlows:{savings:-310}};
+const saved={source:'2027-04',kind:'save',cents:4100,transfer:'reference'};
+const moved={source:'2027-03',target:'2027-04',kind:'carry',cents:8500};
+plan.remember({revision:10,entries:[saved,moved]});
+assert.equal(plan.baseCents(period),120000);
+assert.equal(plan.available(period),1244);
+assert.equal(openPlan().available(period),1244);
+assert.equal(plan.available({...period,wolneSrodki:965,financialFlows:{savings:235}}),1244);
+assert.equal(plan.available({...period,wolneSrodki:1250,financialFlows:{savings:0}}),1294);
+assert.equal(plan.baseCents({year:2026,monthNumber:11,wolneSrodki:1510,financialFlows:{savings:-310}}),151000);
+assert.equal(plan.totals([saved,moved],'2027-04',plan.baseCents(period)).available,124400);
+assert.doesNotMatch(plan.fundsCaption(period),/przeniesione z oszczędności/i);
+console.log('PASS: own transfers in either direction have no budget effect, explicit allocations count once, old snapshots and historical rules.');
