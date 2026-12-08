@@ -38,6 +38,14 @@ for(const keys of [[mail(mailIn),mail(mailOut)],[bankIn,bankOut],[],[mail(mailIn
     assert.equal(data.income.rows.find(r=>r.entrustedBank).key,mail(mailIn));
   }
 }
+const rawBankIn=bankIn.slice('bank-n26|'.length);
+const unrelatedRaw=rawBankIn.replace('fake-account','different-account');
+for(const keys of [[rawBankIn],[rawBankIn,mail(mailIn),bankIn]]){
+  const view={rows:[],income:{rows:[...keys.map(credit),credit(unrelatedRaw)]}};
+  ctx.mergeEntrustedBankRows(view,pairs);
+  assert.equal(view.income.rows.length,2,'one neutral incoming receipt per transfer');
+  assert.deepEqual(Array.from(ctx.pendingIncome({data:view,incomeCommands:new Map()}),r=>r.key),[unrelatedRaw]);
+}
 const noBankIn=record.slice(0,11);
 assert.deepEqual(Array.from(ctx.entrustedBankPairs([noBankIn],movements)[0].incoming),[mail(mailIn)]);
 const laterMapped=structuredClone(movements);laterMapped[0][4]=bankIn.slice(9);

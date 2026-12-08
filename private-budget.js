@@ -1141,7 +1141,9 @@
   }
   function mergeEntrustedBankRows(data,pairs){
     for(const {incoming,outgoing,start,end,cents,description,target} of pairs){
-      const income=data.income?.rows||[],credits=income.filter(r=>incoming.includes(r.key));
+      // The native income queue preserves the raw API reference. The custody register stores its bank-n26 form.
+      const matchesIncome=r=>incoming.includes(r.key) || incoming.includes('bank-n26|'+r.key);
+      const income=data.income?.rows||[],credits=income.filter(matchesIncome);
       const debits=data.rows.filter(r=>outgoing.includes(r.key));
       if(credits.some(r=>r.account!=='R2'||r.amountCents!==cents||(r.currency||'PLN')!=='PLN'||
          (r.decision && r.decision.sheetName!=='Środki powierzone'))||
@@ -1150,7 +1152,7 @@
       data.income ||= {rows:[],categories:[]};
       const credit=credits.find(r=>r.key===incoming[0]) || credits[0] || {merchant:description};
       Object.assign(credit,{key:incoming[0],account:'R2',currency:'PLN',date:start,amountCents:cents,entrustedBank:true});
-      data.income.rows=income.filter(r=>!incoming.includes(r.key)).concat(credit);
+      data.income.rows=income.filter(r=>!matchesIncome(r)).concat(credit);
       const debit=debits.find(r=>r.key===outgoing[0]) || debits[0] || {description,sourceLabel:'Bank'};
       Object.assign(debit,{key:outgoing[0],accountLabel:'R2',currency:'PLN',date:end,amountCents:cents,
         bridgeArchived:false,bridgeBlocked:null,postedEvidence:{status:'SETTLED_ENTRUSTED_TRANSFER',target,
