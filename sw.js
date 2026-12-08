@@ -1,4 +1,4 @@
-const SHELL_CACHE = 'budzet-rodzinny-shell-own-eur-transfer-v1';
+const SHELL_CACHE = 'budzet-rodzinny-shell-verified-wallet-v1';
 const RUNTIME_CACHE = 'budzet-rodzinny-runtime-v8';
 
 const APP_SHELL = [
@@ -14,7 +14,7 @@ const APP_SHELL = [
   './assignment-form.css',
   './budget-plan.js', './budget-picker.js', './finance-ui.css',
   './assignment-form.js',
-  './inflows.html', './income-reconciliation.js','./internal-transfers.js', './revolut-eur.js',
+  './inflows.html', './income-reconciliation.js','./internal-transfers.js', './wallet-evidence.js', './revolut-eur.js',
   './queue-transport.js',
   './manifest.webmanifest',
   './icons/wallet-192.png',
@@ -41,7 +41,7 @@ self.addEventListener('install', event => {
     const authResponse = await fetch(authUrl, {cache:'no-store'});
     if (!authResponse.ok) throw new Error('Nie udało się pobrać modułu logowania.');
     await cache.put(authUrl,authResponse);
-    await Promise.all(['new-loans.js','budget-plan.js','budget-picker.js','finance-ui.css','income-reconciliation.js','internal-transfers.js','revolut-eur.js'].map(async name=>{
+    await Promise.all(['new-loans.js','budget-plan.js','budget-picker.js','finance-ui.css','income-reconciliation.js','internal-transfers.js','wallet-evidence.js','revolut-eur.js'].map(async name=>{
       const url=new URL(name,self.registration.scope);
       const asset=await fetch(url,{cache:'no-store'});
       if(!asset.ok)throw Error('Nie udało się przygotować aplikacji.');
