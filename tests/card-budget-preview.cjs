@@ -15,6 +15,7 @@ function page(){
     sessionStorage:{getItem:k=>store.get(k)||null,setItem:(k,v)=>store.set(k,v),removeItem:k=>store.delete(k)},
     portfolioRequest:async()=>({valueRanges:[{values:posted},{values:[[46327]]},{values:[[expenses]]}]})
   });
+  vm.runInContext(fs.readFileSync('budget-plan.js','utf8'),context);
   vm.runInContext(preview,context);
   return context;
 }
@@ -44,5 +45,21 @@ function page(){
   posted=[];c=page();expenses=c.dashboardData.wydatki;
   await c.checkCardPreview(c.dashboardData,[{key,amountCents:2500},{key,amountCents:2500}]);
   assert.equal(balance(),77500,'recover once from published decision on another session');
+  // A bank transfer made during a pending card receipt must not change its base.
+  c=page();c.dashboardData={year:2027,monthNumber:3,wolneSrodki:1320,wydatki:1000,financialFlows:{savings:-320}};
+  const current={...job,previewDate:'2027-03-02'};
+  c.trackPreview(current);
+  assert.equal(c.window.expensePreview.base(c.dashboardData),97500);
+  c.dashboardData={...c.dashboardData,wolneSrodki:1130,financialFlows:{savings:-130}};
+  assert.equal(c.window.expensePreview.base(c.dashboardData),97500);
+  const newData=c.dashboardData;c=page();c.dashboardData=newData;
+  assert.equal(c.window.expensePreview.base(newData),97500);
+  const storageKey='budget-card-preview:test2027-03';
+  store.set(storageKey,JSON.stringify({base:113000,items:[[key,{cents:2500,card:true}]]}));
+  c=page();c.dashboardData=newData;
+  assert.equal(c.window.expensePreview.base(newData),97500,'migrates matching raw cache once');
+  store.set(storageKey,JSON.stringify({base:132000,items:[[key,{cents:2500,card:true}]]}));
+  c=page();c.dashboardData=newData;
+  assert.equal(c.window.expensePreview.base(newData),null,'an old raw base awaits reconciliation with its card receipts');
   console.log('PASS: immediate budget balance, delayed posting, refresh, reload, errors and duplicate prevention');
 })().catch(e=>{console.error(e);process.exitCode=1;});

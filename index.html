@@ -4103,8 +4103,7 @@ function alerty24Start_() {
         Number(data.wydatki) || 0;
 
 
-      const wolneSrodki =
-        Number(data.wolneSrodki) || 0;
+      const wolneSrodki = BudgetPlan.baseCents(data)/100;
 
 
       const financialFlows =
@@ -4197,7 +4196,7 @@ function alerty24Start_() {
       const mainCardLabel =
         isClosedMonth
           ? 'Wynik miesiąca'
-          : 'Wolne środki teraz';
+          : transferMonth ? 'Wolne środki w budżecie' : 'Wolne środki teraz';
 
       const mainCardStatus =
         isClosedMonth
@@ -4503,7 +4502,6 @@ function alerty24Start_() {
         ${transferMonth && savings ? `<details class="surplus-disclosure" data-own-transfers>
           <summary>Przelewy między własnymi kontami</summary>
           <div class="plan-panel"><dl><div><dt>${savings<0?'Na konto główne netto':'Z konta głównego netto'}</dt><dd>${formatPLN(Math.abs(savings))}</dd></div></dl>
-          ${!isClosedMonth && mainCardValue!==null ? `<dl><div><dt>Wolne środki przed przelewami własnymi</dt><dd data-funds-before-transfer>${formatPLN(mainCardValue+savings)}</dd></div></dl>` : ''}
           <div data-transfer-lines></div></div></details>` : ''}
         ${window.budgetViewerRole==="owner" ? '<details class="surplus-disclosure"><summary>Zarządzaj nadwyżką</summary><section class="plan-panel" id="surplus-plan" aria-label="Zarządzaj nadwyżką"></section></details>' : window.budgetViewerRole==="viewer" ? '<details class="surplus-disclosure"><summary>Rezerwacje w budżecie</summary><section class="plan-panel" id="surplus-plan" aria-label="Rezerwacje w budżecie"></section></details>' : ""}
           </div>

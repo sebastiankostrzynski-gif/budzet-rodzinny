@@ -27,16 +27,21 @@ const BudgetPlan = (() => {
     }catch{ /* Storage can be unavailable in private browsing. */ }
     return confirmed;
   }
+  // The execution sheet subtracts the signed own-account transfer total from row 49.
+  // Starting with the transfer register those movements do not allocate the monthly budget.
+  function baseCents(data,rawCents=Math.round(Number(data.wolneSrodki)*100)){
+    const ownFlow=Number(data.financialFlows?.savings);
+    return rawCents+(usesTransferLedger(data) && Number.isFinite(ownFlow) ? Math.round(ownFlow*100) : 0);
+  }
   function available(data){
     const plan=cachedOffsets();
     if(!plan)return null;
     const month=data.year+'-'+String(data.monthNumber).padStart(2,'0');
-    return (((window.budgetViewerRole==='owner'?window.expensePreview?.base(data):null)??Math.round(Number(data.wolneSrodki)*100))+(plan.offsets[month]||0))/100;
+    const preview=window.budgetViewerRole==='owner'?window.expensePreview?.base(data):null;
+    return ((preview??baseCents(data))+(plan.offsets[month]||0))/100;
   }
-  function fundsCaption(data){
-    const value=Number(data.financialFlows?.savings)||0;
-    if(!usesTransferLedger(data)||!value)return 'Środki pozostające po bieżących wydatkach';
-    return value<0?'W tym '+money(Math.round(-value*100))+' przeniesione z oszczędności':'Po przelewach na oszczędności · '+money(Math.round(value*100));
+  function fundsCaption(){
+    return 'Środki pozostające po bieżących wydatkach';
   }
   function savingsCaption(month){
     const cents=cachedOffsets()?.monthlySaved?.[month]||0;
@@ -102,6 +107,7 @@ const BudgetPlan = (() => {
         finally{loading=false;}
       };
     }
+    let salaryForecast=0;
     const canEdit=window.budgetViewerRole==='owner';
     if(canEdit || window.budgetViewerRole==='viewer'){
       if(updateActiveCard)document.removeEventListener('budget-plan-balance',updateActiveCard);
@@ -116,7 +122,8 @@ const BudgetPlan = (() => {
         if(caption){
           const reserved=savingsCaption(month);
           const pending=canEdit && window.expensePreview?.base(data)!=null;
-          caption.textContent=[pending?'Po przypisaniu · podgląd':'',reserved,usesTransferLedger(data)&&data.financialFlows?.savings?fundsCaption(data):''].filter(Boolean).join(' · ')||fundsCaption(data);
+          const forecast=salaryForecast>0?'W tym planowane wynagrodzenie '+money(salaryForecast):'';
+          caption.textContent=[pending?'Po przypisaniu · podgląd':'',reserved,forecast].filter(Boolean).join(' · ')||fundsCaption();
         }
         card.classList.toggle('main-card-negative',value!==null && value<0);
         const status=card.querySelector('.main-card-status');
@@ -124,6 +131,10 @@ const BudgetPlan = (() => {
       };
       document.addEventListener('budget-plan-balance',updateActiveCard);
       updateActiveCard();
+      if(data.isCurrentMonth && !data.isClosedMonth && usesTransferLedger(data) && api.plannedSalary){
+        const update=updateActiveCard;
+        api.plannedSalary(data).then(cents=>{if(root.isConnected){salaryForecast=cents;update();}}).catch(()=>{});
+      }
     }
     let state;
     const notice=element('p','');notice.setAttribute('role','status');
@@ -133,10 +144,8 @@ const BudgetPlan = (() => {
       if(!root.isConnected)return;
       remember(state);
       const closure=state.entries.find(e=>e.id==='zamkniecie-'+month);
-      const base=data.isClosedMonth && Number.isSafeInteger(closure?.baseCents) ? closure.baseCents : Math.round(Number(data.wolneSrodki)*100);
+      const base=data.isClosedMonth && Number.isSafeInteger(closure?.baseCents) ? closure.baseCents : baseCents(data);
       const t=totals(state.entries,month,base);
-      const beforeTransfer=root.closest('.monthly-settlement')?.querySelector('[data-funds-before-transfer]');
-      if(beforeTransfer)beforeTransfer.textContent=money(t.available+Math.round(Number(data.financialFlows.savings)*100));
       const grid=root.closest('.monthly-settlement')?.querySelector('.disposition-grid');
       if(grid){
         const total=grid.parentElement.querySelector('.disposition-total-value[data-base-cents]');
@@ -245,5 +254,5 @@ const BudgetPlan = (() => {
     }
     return Object.entries(byMonth).reduce((sum,[source,cents])=>source<=month?sum+cents:sum,0)/100;
   }
-  return {mount,totals,available,remember,reservedSavings,savingsCaption,usesTransferLedger,fundsCaption};
+  return {mount,totals,baseCents,available,remember,reservedSavings,savingsCaption,usesTransferLedger,fundsCaption};
 })();
