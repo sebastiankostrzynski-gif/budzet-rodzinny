@@ -436,7 +436,7 @@
   }
   const walletEvidenceRanges=[
     "'Automat - status dostepu DEV'!H1:K2","'Rejestr wiadomości Erste TEST'!A2:H","'Rejestr wiadomości Erste TEST'!M2:M",
-    "'Kontrola alertów karty TEST'!A2:I","'Zwroty na kartę TEST'!A2:G","'Historia spłat karty TEST'!A2:E","'Trade Republic transfery TEST'!A2:I","'Zamknięcia rachunków'!H1:L"
+    "'Kontrola alertów karty TEST'!A2:I","'Zwroty na kartę TEST'!A2:G","'Historia spłat karty TEST'!A2:E","'Trade Republic transfery TEST'!A2:J","'Zamknięcia rachunków'!H1:L"
   ];
   let walletProof;
   async function readWalletEvidence() {
@@ -627,11 +627,16 @@
       if(walletProof?.session!==session)walletProof={session,bank:null,main:null};
       if(bank && (!walletProof.bank || bank.at>walletProof.bank.at))walletProof.bank=bank;
       const ownerMain=WalletEvidence.ownerReceipt(sources.owner,'R2',Date.now());
-      const main=WalletEvidence.mainReceipt(sources.messages,sources.balances,Date.now(),ownerMain);
-      if(main && (!walletProof.main || main.at>=walletProof.main.at))walletProof.main=main;
+      const main=WalletEvidence.mainReceipt(sources.messages,sources.balances,Date.now(),ownerMain,walletProof.main);
+      if(main)walletProof.main=main;
+      // A partial Sheets failure can still supply a bank checkpoint. Preserve previously verified
+      // movements for this session and recompute them against the newest available checkpoint.
+      let activity=sources;
+      if(WalletEvidence.cardSourcesReady(sources))walletProof.activity={...sources,lastReadAt:Date.now()};
+      else if(walletProof.activity)activity=walletProof.activity;
       const accounts=data.source==='workbook'?data.accounts:mergeWalletEuroBalances(execution,data.accounts);
       const sourceRows=data.source==='workbook' ? [['konto wspólne',accounts.find(row=>/^Konto główne(?: ·|$)/.test(row.name))?.amount]] : execution;
-      return {...data,walletVerified:true,accounts:WalletEvidence.apply(accounts,sourceRows,walletProof.bank,sources,Date.now(),walletProof.main)};
+      return {...data,walletVerified:true,accounts:WalletEvidence.apply(accounts,sourceRows,walletProof.bank,activity,Date.now(),walletProof.main)};
     }
     if (method==='getBudgetEntries' && args[0]==='Wpływy') {
       const [,year,month]=args;

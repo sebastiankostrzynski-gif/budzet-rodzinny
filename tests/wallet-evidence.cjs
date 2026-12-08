@@ -31,7 +31,7 @@ const own={...sources,messages:[payment],balances:[[550]]};
 const main=(s,n)=>W.apply([{name:'Konto główne',amount:1000}],[['konto wspólne',5.38]],null,s,n)[0];
 assert.equal(main(own,now).amount,5.50);
 assert.match(main(own,now).name,/Saldo w budżecie: 5,38/);
-assert.equal(main(own,now+86400000).amount,5.38);
+assert.equal(main(own,now+86400000).amount,5.50);
 assert.equal(main({...own,messages:[payment,[credit,'2030-04-18T11:16:30Z',day,'RACHUNEK','CRDT','R2',500,'PLN']]},now).amount,5.38);
 console.log('PASS: dated card snapshot, hold identities, refund signs, repayment stages and dated main-bank evidence');
 
@@ -45,3 +45,35 @@ assert.equal(render({...sources,controls:[posted]}).amount,392.47);
 const alias=[...card];alias[0]=credit;
 const aliasControl=[...posted];aliasControl[0]=credit;
 assert.equal(render({...sources,messages:[card,alias],controls:[posted,aliasControl]}).amount,392.47);
+
+
+const tomorrow=Date.parse('2030-04-19T08:00:00Z');
+const renderLater=(inputs,anchor=checkpoint)=>W.apply([],[],anchor,inputs,tomorrow).find(r=>r.name.startsWith('Karta'));
+assert.equal(renderLater(sources).amount,392.47);
+const morning=[credit,'2030-04-19T07:50:00Z','2030-04-19','KARTA','','',420,'PLN'];
+const morningControl=[credit,'','2030-04-19',420,'R1','DO PRZYPISANIA'];
+const both={...sources,messages:[card,morning],controls:[hold,morningControl]};
+assert.equal(renderLater(both).amount,388.27);
+assert.equal(renderLater(both).amount,388.27);
+assert.equal(renderLater({...both,messages:[morning]}).amount,400);
+const cancelled=[...hold];cancelled[5]='BLOKADA ZWOLNIONA';
+assert.equal(renderLater({...both,controls:[cancelled,morningControl]}).amount,395.80);
+const funding=['mail|'+debit,day,'R1','Trade Republic',0,'',debit,'','ANULOWANY',7.53];
+assert.equal(renderLater({...both,trade:[funding]}).amount,395.80);
+assert.equal(renderLater({...both,trade:[[...funding.slice(0,4),5.20,'',debit,'','AUTORYZACJA',7.53]]}).amount,390.60);
+const previousAuth=[...card];previousAuth[1]='2030-04-18T11:10:00Z';
+const lateAlias=[...card];lateAlias[0]='dddddddddddddddd';lateAlias[1]='2030-04-19T07:00:00Z';
+const lateControl=[...posted];lateControl[0]=lateAlias[0];lateControl[8]='bank-n26|fixture-bank-id';
+const earlierAndLater={...both,messages:[lateAlias,morning,previousAuth],controls:[lateControl,morningControl,posted]};
+assert.equal(renderLater(earlierAndLater).amount,395.80);
+assert.equal(renderLater({...earlierAndLater,messages:[previousAuth,morning,lateAlias]}).amount,395.80);
+assert.equal(renderLater(both,{...checkpoint,at:tomorrow,available:388.27}).amount,388.27);
+const earlierDay=[...payment];earlierDay[0]=debit;earlierDay[1]='2030-04-19T07:00:00Z';earlierDay[2]='2030-04-17';
+assert.equal(main({...own,messages:[payment,earlierDay],balances:[[550],[88000]]},tomorrow).amount,5.50);
+console.log('PASS: cross-midnight holds, released and partial charges, pre-checkpoint API aliases, authoritative main balance and delayed mail');
+
+const pendingAlias=[...hold];pendingAlias[8]='abc-ref';
+const releasedAlias=[...cancelled];releasedAlias[0]=lateAlias[0];releasedAlias[8]='bank-n26|abc-ref';
+const linkedRelease={...both,messages:[card,lateAlias,morning],controls:[pendingAlias,releasedAlias,morningControl]};
+assert.equal(renderLater(linkedRelease).amount,395.80);
+assert.equal(renderLater({...linkedRelease,messages:[lateAlias,card,morning]}).amount,395.80);
