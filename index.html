@@ -1991,6 +1991,7 @@ const budgetDisk = (() => {
           !data ||
           !data.year ||
           !data.monthNumber ||
+          !BudgetPlan.canRestore(data) ||
           !Array.isArray(data.categories) ||
           !timestamp ||
           now - timestamp > MONTHS_DASHBOARD_PERSIST_MAX_AGE_MS
@@ -2370,6 +2371,7 @@ const budgetDisk = (() => {
         if (
           !data.year ||
           !data.monthNumber ||
+          !BudgetPlan.canRestore(data) ||
           !Array.isArray(data.categories)
         ) {
           return false;
@@ -2782,7 +2784,7 @@ const budgetDisk = (() => {
       const key = monthCacheKey(year, month);
       const entry = monthCache[key];
 
-      if (!entry) {
+      if (!entry || !BudgetPlan.canRestore(entry.data)) {
         return null;
       }
 
