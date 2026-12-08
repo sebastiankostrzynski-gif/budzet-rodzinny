@@ -141,10 +141,31 @@ const BudgetPicker=(()=>{
     }
     return {items,hints:{categoriesFirst:true,suggested:sameSeller.size===1?[...sameSeller]:[]}};
   }
+  function giftType(section) {
+    const name=fold(section).replace(/^(?:[a-z]\)|[-*])\s*/,'').replace(/:\s*$/,'').trim();
+    return new Map([['mondelez pracownicy','MONDELEZ_GIFTS'],['xtb pracownicy','XTB_GIFTS'],
+      ['imieniny i urodziny','BIRTHDAYS'],['urodziny i imieniny','BIRTHDAYS'],
+      ['boze narodzenie','CHRISTMAS'],['inne','OTHER_GIFTS']]).get(name);
+  }
+  async function prepareAssignment(request,state) {
+    const row = state.rows.find(item => item.key === request.key);
+    if (!row) throw Error('Odśwież listę i ponownie wybierz zakup.');
+    const target = state.existingRows.find(item => item.key === request.targetManualKey);
+    if (request.action === 'EXISTING_ROW' && !target) throw Error('Odśwież listę i ponownie wybierz pozycję.');
+    request.expected = {
+      epoch: row.assignmentEpoch || 0,
+      row: [row.key, row.amountCents, row.currency, row.date, row.accountLabel, row.decision || null, !!row.targetNeedsReview],
+      target: target ? [target.key, target.sheet, target.label, target.month, target.sectionName || ''] : null
+    };
+    const signature = JSON.stringify({...request,revision:undefined});
+    const hash = await crypto.subtle.digest('SHA-256',new TextEncoder().encode(signature));
+    const hex = Array.from(new Uint8Array(hash).slice(0,16),byte=>byte.toString(16).padStart(2,'0')).join('');
+    request.operationId = [hex.slice(0,8),hex.slice(8,12),hex.slice(12,16),hex.slice(16,20),hex.slice(20)].join('-');
+  }
   function open(items,hints,onSelect,onNew){
     const refund = !!hints.categoriesFirst, initialSheet=hints.sheet || '';
     const title = refund ? 'Który wydatek pomniejszyć?' : 'Wybierz pozycję';
-    let sheet=initialSheet, group='', detail='', special=false, limit=6;
+    let sheet=initialSheet, group='', detail='', special=false, limit=6, giftForm=false, savingGift=false;
     const dialog=document.createElement('dialog');dialog.className='pick-sheet';dialog.setAttribute('aria-label',title);
     const el=(tag,txt)=>Object.assign(document.createElement(tag),{textContent:txt||''});
     const btn=(title,fn)=>{const b=el('button',title);b.type='button';b.onclick=fn;return b;};
@@ -153,6 +174,7 @@ const BudgetPicker=(()=>{
     const input=el('input');input.type='search';
     const results=el('div');results.className='pick-results';
     const back=btn('',()=>{
+      if(giftForm){giftForm=false;paint();return;}
       if(detail)detail='';
       else if(group)group='';
       else if(special)special=false;
@@ -200,18 +222,52 @@ const BudgetPicker=(()=>{
       loadedSheets.add(selected);
       hints.loadSheet(selected).then(fresh=>{
         items=items.filter(item=>item.sheet!==selected).concat(fresh);
-        if(dialog.open && sheet===selected)paint();
+        if(dialog.open && sheet===selected && !giftForm)paint();
       }).catch(()=>loadedSheets.delete(selected));
     }
     function newEntry(label,context){dialog.close();onNew(label,context);}
+    function editGift(context){
+      giftForm=true;
+      input.hidden=true;back.hidden=false;back.textContent='‹ '+sectionLabel(context.sectionName);
+      heading.textContent='Nowy prezent';results.replaceChildren();
+      results.append(el('p',context.group+' → '+sectionLabel(context.sectionName)));
+      const form=el('form');form.className='pick-gift-form';results.append(form);
+      function field(caption){
+        const label=el('label',caption),field=el('input');
+        field.maxLength=80;label.append(field);form.append(label);return field;
+      }
+      const who=field('Dla kogo?'),what=field('Nazwa prezentu');
+      const hint=el('small','Wystarczy podać osobę lub nazwę prezentu.');
+      const status=el('p');status.setAttribute('role','status');
+      const save=el('button','Zapisz przypisanie');save.type='submit';save.disabled=true;
+      form.append(hint,save,status);
+      const description=()=>[who.value.trim(),what.value.trim()].filter(Boolean).join(' – ');
+      function busy(value){
+        savingGift=value;who.disabled=what.disabled=back.disabled=close.disabled=value;
+        save.disabled=value || !description();save.textContent=value?'Zapisywanie…':'Zapisz przypisanie';
+      }
+      form.oninput=()=>{status.textContent='';busy(false);};
+      form.onsubmit=async event=>{
+        event.preventDefault();
+        if(savingGift || !description())return;
+        busy(true);
+        try{await hints.saveGift(description(),context);dialog.close();}
+        catch(error){status.textContent=error.message || 'Nie udało się zapisać prezentu.';busy(false);}
+      };
+      who.focus({preventScroll:true});
+    }
     function addNew(scoped){
       if(!onNew || special)return;
       const clothing=group==='Ubrania i obuwie', gift=group==='Prezenty';
       const sections=unique(scoped.map(i=>i.sectionName));
       const sectionName=detail || (sections.length===1?sections[0]:'');
-      const giftSections=[[/urodziny|imieniny/i,'BIRTHDAYS'],[/Boże Narodzenie/i,'CHRISTMAS'],[/XTB/i,'XTB_GIFTS'],[/MONDELEZ/i,'MONDELEZ_GIFTS']];
-      const giftType=giftSections.find(([pattern])=>pattern.test(sectionName))?.[1] || 'OTHER_GIFTS';
-      const context={sheet,group,sectionName,clothingType:clothing?'CLOTHES':gift?giftType:'',person:clothing?sectionLabel(detail):''};
+      const type=gift && giftType(sectionName);
+      const context={sheet,group,sectionName,clothingType:clothing?'CLOTHES':type||'',person:clothing?sectionLabel(detail):''};
+      if(gift && !type)return;
+      if(gift && /^T12\s/.test(sheet) && hints.saveGift){
+        const add=btn('Dodaj prezent',()=>editGift(context));
+        add.className='pick-add';results.append(add);return;
+      }
       if(hints.canCreate && !hints.canCreate(context))return;
       const b=btn(gift?'Dodaj prezent':clothing?'Dodaj zakup odzieży':'+ Dodaj pozycję',()=>{
         if(!gift){newEntry(input.value.trim(),context);return;}
@@ -224,7 +280,7 @@ const BudgetPicker=(()=>{
       });b.className='pick-add';results.append(b);
     }
     function paint(){
-      results.replaceChildren();
+      input.hidden=false;results.replaceChildren();
       back.hidden=!detail&&!group&&!special&&(!sheet||sheet===initialSheet);
       back.textContent=detail?'‹ '+group:group?'‹ '+(special?'Rozliczenia i korekty':clean(sheet)):'‹ Wszystkie kategorie';
       heading.textContent=sectionLabel(detail)||group||(special?'Rozliczenia i korekty':clean(sheet))||title;
@@ -283,9 +339,10 @@ const BudgetPicker=(()=>{
       dialog.style.maxHeight=Math.max(120,Math.min(viewport.height-12,window.innerHeight*.82))+'px';
       dialog.style.bottom=Math.max(0,window.innerHeight-viewport.offsetTop-viewport.height)+'px';
     }}
+    dialog.oncancel=event=>{if(savingGift)event.preventDefault();};
     dialog.onclose=()=>{viewport?.removeEventListener('resize',fit);viewport?.removeEventListener('scroll',fit);dialog.remove();};
     document.body.append(dialog);dialog.showModal();fit();viewport?.addEventListener('resize',fit);viewport?.addEventListener('scroll',fit);
     close.focus({preventScroll:true});
   }
-  return {fold,catalogLookup,index,search,recommendations,open,ikzeLabel,ikzeOptions,refundOptions};
+  return {fold,catalogLookup,index,search,recommendations,prepareAssignment,open,ikzeLabel,ikzeOptions,refundOptions};
 })();
