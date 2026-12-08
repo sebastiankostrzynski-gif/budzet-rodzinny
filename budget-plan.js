@@ -27,9 +27,14 @@ const BudgetPlan = (() => {
     }catch{ /* Storage can be unavailable in private browsing. */ }
     return confirmed;
   }
-  // The execution sheet subtracts the signed own-account transfer total from row 49.
-  // Starting with the transfer register those movements do not allocate the monthly budget.
+  function canRestore(data){
+    return !usesTransferLedger(data) || data.financialFlows?.savings===0 || (data.fundsBasis?.version===1 &&
+      Number.isSafeInteger(data.fundsBasis.cents) && Number.isSafeInteger(data.fundsBasis.forecastCents));
+  }
+  // Newly fetched snapshots carry a verified budget amount. The legacy raw field
+  // is retained only for restoring older card preview receipts and older releases.
   function baseCents(data,rawCents=Math.round(Number(data.wolneSrodki)*100)){
+    if(data.fundsBasis?.version===1 && rawCents===Math.round(Number(data.wolneSrodki)*100))return data.fundsBasis.cents;
     const ownFlow=Number(data.financialFlows?.savings);
     return rawCents+(usesTransferLedger(data) && Number.isFinite(ownFlow) ? Math.round(ownFlow*100) : 0);
   }
@@ -107,7 +112,7 @@ const BudgetPlan = (() => {
         finally{loading=false;}
       };
     }
-    let salaryForecast=0;
+    const salaryForecast=data.fundsBasis?.forecastCents || 0;
     const canEdit=window.budgetViewerRole==='owner';
     if(canEdit || window.budgetViewerRole==='viewer'){
       if(updateActiveCard)document.removeEventListener('budget-plan-balance',updateActiveCard);
@@ -131,10 +136,6 @@ const BudgetPlan = (() => {
       };
       document.addEventListener('budget-plan-balance',updateActiveCard);
       updateActiveCard();
-      if(data.isCurrentMonth && !data.isClosedMonth && usesTransferLedger(data) && api.plannedSalary){
-        const update=updateActiveCard;
-        api.plannedSalary(data).then(cents=>{if(root.isConnected){salaryForecast=cents;update();}}).catch(()=>{});
-      }
     }
     let state;
     const notice=element('p','');notice.setAttribute('role','status');
@@ -254,5 +255,5 @@ const BudgetPlan = (() => {
     }
     return Object.entries(byMonth).reduce((sum,[source,cents])=>source<=month?sum+cents:sum,0)/100;
   }
-  return {mount,totals,baseCents,available,remember,reservedSavings,savingsCaption,usesTransferLedger,fundsCaption};
+  return {canRestore,mount,totals,baseCents,available,remember,reservedSavings,savingsCaption,usesTransferLedger,fundsCaption};
 })();

@@ -144,6 +144,14 @@
     const data=await res.json();
     if(!res.ok || data.error) throw Error(data.error?.details?.[0]?.errorMessage || data.error?.message || 'Błąd połączenia z budżetem.');
     if(!data.done || !data.response) throw Error('Google nie potwierdził wykonania operacji.');
+    if (method==='getBudgetData' || method==='getBudgetDataFresh') {
+      const snapshot=data.response.result;
+      if (!BudgetPlan.usesTransferLedger(snapshot))return snapshot;
+      const verified=await verifyMonthlyFunds(snapshot);
+      if(verified)return verified;
+      if(method==='getBudgetData')return rpc('getBudgetDataFresh',args);
+      throw Error('Dane budżetu zmieniły się w trakcie odczytu. Odśwież budżet.');
+    }
     return data.response.result;
   }
   const scheduleRange = encodeURIComponent("'Harmonogramy nadpłat TEST'!A2:E");
@@ -2822,36 +2830,55 @@
   const planReceiptKey='budget-plan-pending-v1';
   const planDeliveryKey='budget-plan-delivery-v1';
   let activePlanSave;
-  const salaryForecasts=new WeakMap();
-  function plannedSalary(data){
-    if(!salaryForecasts.has(data)){
-      const read=readPlannedSalary(data).catch(error=>{salaryForecasts.delete(data);throw error;});
-      salaryForecasts.set(data,read);
-    }
-    return salaryForecasts.get(data);
-  }
-  async function readPlannedSalary(data){
-    if(!['owner','viewer'].includes(window.budgetViewerRole)||!token||Date.now()>=expires)return 0;
+  // Read values and the formula in one Sheets response. Apps Script can still return
+  // a pre-migration snapshot, even after its row 49 formula has been replaced.
+  async function verifyMonthlyFunds(data){
+    if(!['owner','viewer'].includes(window.budgetViewerRole)||!token||Date.now()>=expires)
+      throw Error('Sesja budżetu wygasła.');
     const month=Number(data.monthNumber),year=Number(data.year);
-    if(!Number.isInteger(month)||month<1||month>12||!Number.isInteger(year)||!data.isCurrentMonth||data.isClosedMonth)return 0;
+    if(!Number.isInteger(month)||month<1||month>12||!Number.isInteger(year))return null;
     const period=year+'-'+String(month).padStart(2,'0');
-    const salary="'T1 Wynagrodzenia'!"+String.fromCharCode(65+month);
-    const execution="'Wykonanie "+year+"'!"+String.fromCharCode(66+month);
-    const query=new URLSearchParams({valueRenderOption:'UNFORMATTED_VALUE'});
-    for(const range of [salary+'3',salary+'6',salary+'16',execution+'4',execution+'49'])query.append('ranges',range);
-    const res=await fetch('https://sheets.googleapis.com/v4/spreadsheets/'+testFileId+'/values:batchGet?'+query,
+    const execution='Wykonanie '+year, column=String.fromCharCode(66+month);
+    const salary='T1 Wynagrodzenia', salaryColumn=String.fromCharCode(65+month);
+    const query=new URLSearchParams({fields:'sheets(properties(title),data(startRow,rowData(values(effectiveValue,userEnteredValue(formulaValue)))))'});
+    for(const row of [4,26,44,49])query.append('ranges',"'"+execution+"'!"+column+row);
+    if(data.isCurrentMonth && !data.isClosedMonth){
+      for(const row of [3,6,16])query.append('ranges',"'"+salary+"'!"+salaryColumn+row);
+    }
+    const res=await fetch('https://sheets.googleapis.com/v4/spreadsheets/'+testFileId+'?'+query,
       {headers:{Authorization:'Bearer '+token},cache:'no-store',redirect:'error'});
-    if(!res.ok)throw Error('Nie udało się odczytać planu wynagrodzenia.');
-    const {valueRanges}=await res.json();
-    if(valueRanges?.length!==5)return 0;
-    const [salaryDate,actual,plan,executionDate,raw]=valueRanges.map(range=>range.values?.[0]?.[0]);
-    if(r2Day(salaryDate).slice(0,7)!==period||r2Day(executionDate).slice(0,7)!==period||
-       (actual!=null && actual!=='')||!Number.isFinite(plan)||plan<=0||!Number.isFinite(raw)||
-       !Number.isFinite(data.wolneSrodki)||Math.round((data.wolneSrodki-raw)*100)!==Math.round(plan*100))return 0;
-    return Math.round(plan*100);
+    if(!res.ok)throw Error('Nie udało się odczytać źródła wolnych środków.');
+    const {sheets}=await res.json();
+    const cell=(title,row)=>sheets?.find(s=>s.properties?.title===title)?.data?.find(d=>d.startRow===row-1)?.rowData?.[0]?.values?.[0];
+    const date=(title,row)=>{const v=cell(title,row)?.effectiveValue;return r2Day(v?.numberValue??v?.stringValue).slice(0,7);};
+    const value=(title,row)=>cell(title,row)?.effectiveValue?.numberValue;
+    const cents=v=>typeof v==='number' && Number.isFinite(v)?Math.round(v*100):null;
+    if(date(execution,4)!==period)return null;
+    const base=cents(value(execution,49)),flow=cents(value(execution,44)??0);
+    const raw=cents(data.wolneSrodki);
+    if(base===null||flow===null||raw===null||flow!==cents(data.financialFlows?.savings??0)||
+       cents(value(execution,26)??0)!==cents(data.wydatki))return null;
+    let forecast=0;
+    if(data.isCurrentMonth && !data.isClosedMonth){
+      if(date(salary,3)!==period)return null;
+      const actual=cell(salary,6)?.effectiveValue;
+      if(actual && !Number.isFinite(actual.numberValue) && actual.stringValue!=='')return null;
+      if(!Number.isFinite(actual?.numberValue)){
+        const planned=cell(salary,16)?.effectiveValue;
+        if(planned && !Number.isFinite(planned.numberValue) && planned.stringValue!=='')return null;
+        forecast=cents(planned?.numberValue??0);
+      }
+    }
+    const formula=cell(execution,49)?.userEnteredValue?.formulaValue||'';
+    const marked=formula.includes('N("BUDGET_OWN_TRANSFERS_NEUTRAL_V1")');
+    const subtracts=new RegExp('-\\s*\\$?'+column+'\\$?44(?![0-9])','i').test(formula);
+    if(marked===subtracts)return null;
+    const neutral=base+forecast+(subtracts?flow:0);
+    if(raw!==neutral && raw!==neutral-flow)return null;
+    // Keep the legacy raw representation for releases sharing this disk cache.
+    return {...data,wolneSrodki:(neutral-flow)/100,fundsBasis:{version:1,cents:neutral,forecastCents:forecast}};
   }
   window.budgetPlanApi = {
-    plannedSalary,
     pending(){return JSON.parse(localStorage.getItem(planReceiptKey)||'null');},
     async read() {
       const rows=(await queueSheets(encodeURIComponent("'Decyzje budżetowe'!A2:B"))).values||[];
@@ -3732,7 +3759,7 @@
       if(localStorage.getItem(cacheKey)===testFileId &&
          localStorage.getItem(verifiedKey)===testFileId) {
         const snapshot=JSON.parse(localStorage.getItem('budzet-last-dashboard-v1')||'null');
-        if(snapshot && snapshot.data &&
+        if(snapshot && snapshot.data && BudgetPlan.canRestore(snapshot.data) &&
            Number(snapshot.data.year)===now.getFullYear() &&
            Number(snapshot.data.monthNumber)===now.getMonth()+1 &&
            Array.isArray(snapshot.data.categories)) cached=snapshot.data;
