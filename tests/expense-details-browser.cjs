@@ -28,9 +28,10 @@ const mock = `(() => {
   ]};
   const sync={dayKey:'2026-12-02',sourceUpdatedMs:2000,buildVersion:'fixture'};
   const dashboard={year,monthNumber:month,maxYear:year,maxMonth:month,categories:[summary],sync,
-    isCurrentMonth:true,dochody:2000,wydatki:150,wolneSrodki:2050,financialFlows:{savings:-200}};
+    isCurrentMonth:true,dochody:2000,wydatki:150,wolneSrodki:2050,financialFlows:{savings:-200},
+    fundsBasis:{version:1,cents:185000,forecastCents:51000}};
   window.budgetPlanApi={read:async()=>({revision:1,entries:[{id:'one',source:'2026-12',kind:'save',cents:1000}]}),
-    pending:()=>null,plannedSalary:async()=>51000,transferBreakdown:async()=>[{date:'2026-12-01',account:'Trade Republic',cents:-20000}]};
+    pending:()=>null,transferBreakdown:async()=>[{date:'2026-12-01',account:'Trade Republic',cents:-20000}]};
   window.fixtureCalls=[];
   window.failEntries=0;
   window.budgetViewerRole='viewer';
