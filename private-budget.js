@@ -1408,11 +1408,89 @@
         caption:prior.caption||[...new Set(sheets)].join(' / ')};
     }
   }
+  const ownTransferCaption = 'Transfer własny · R1 → Revolut PLN → R2';
+  async function verifiedOwnCardTransfers(ledger, controls, movements) {
+    const gmail = id => typeof id === 'string' && /^[a-f0-9]{16}$/.test(id);
+    const raw = id => String(id || '').replace(/^bank-n26\|/, '');
+    const bank = id => /^[^|\s]+\|\d{4}-\d{2}-\d{2}\/\d+\/\d+$/.test(id);
+    const pairs = [];
+    for (const [id, day, label, status, amount, target, source, incomeId, proof] of ledger) {
+      if (status !== 'SETTLED_OWN_TRANSFER' || source !== 'R1_REVOLUT_TRANSFER_V1' || target !== 'Revolut PLN → R2' ||
+          !gmail(id) || !gmail(incomeId) || id === incomeId || !/\bRevolut\b/i.test(label) ||
+          typeof amount !== 'number' || amount >= 0 || !r2Day(day)) continue;
+      const date = r2Day(day), cents = Math.round(-amount * 100);
+      if (!Number.isSafeInteger(cents) || cents <= 0 || Math.abs(-amount * 100 - cents) > 1e-6 ||
+          ledger.filter(r => r[0] === id || r[7] === incomeId).length !== 1) continue;
+      const cards = controls.filter(r => r[0] === id), credits = movements.filter(r => r[0] === incomeId);
+      if (cards.length !== 1 || credits.length !== 1) continue;
+      const row = cards[0], movement = credits[0], bankIn = raw(movement[4]), bankOut = raw(row[8]);
+      if (r2Day(row[2]) !== date || row[3] !== cents || row[4] !== 'R1' ||
+          r2Day(movement[1]) !== date || movement[2] !== 'CRDT' || movement[3] !== cents ||
+          !bank(bankIn) || !movement[5] || !movement[6] || (proof && raw(proof) !== bankIn) ||
+          movements.some(r => r !== movement && raw(r[4]) === bankIn) ||
+          (bankOut && (!bank(bankOut) || bankOut === bankIn || controls.some(r => r !== row && raw(r[8]) === bankOut)))) continue;
+      const [mailMarker, bankMarker] = await Promise.all([incomePaymentMarker('external-mail|' + incomeId), incomePaymentMarker(bankIn)]);
+      if (movement[5] !== mailMarker || movement[6] !== bankMarker) continue;
+      pairs.push({date, cents, label, incoming:['external-mail|' + incomeId, bankIn, 'bank-n26|' + bankIn],
+        outgoing:['alerty24-queue|' + id, ...(bankOut ? ['bank-n26|' + bankOut] : [])]});
+    }
+    return pairs;
+  }
+  async function readOwnCardTransfers(ledger, movements) {
+    if (!ledger.some(row => row[6] === 'R1_REVOLUT_TRANSFER_V1')) return [];
+    const read = range => queueSheets(encodeURIComponent(range) + '?valueRenderOption=UNFORMATTED_VALUE')
+      .then(result => result.values || []);
+    const [controls, incoming] = await Promise.all([read("'Kontrola alertów karty TEST'!A2:I"),
+      movements || read("'Ruchy zewnętrzne R2 TEST'!A2:G")]);
+    return verifiedOwnCardTransfers(ledger, controls, incoming);
+  }
+  // A stale editor may still offer a category after an owner has linked the transfer.
+  // Check the durable receipt by identity before dispatching an assignment.
+  async function ownTransferReserved(key, side) {
+    if(typeof key!=='string' || !key.includes('|'))return false;
+    const result=await queueSheets(encodeURIComponent("'Automat karty DEV'!A9:I")+'?valueRenderOption=UNFORMATTED_VALUE');
+    const receipts=(result.values||[]).filter(r=>r[3]==='SETTLED_OWN_TRANSFER' &&
+      r[5]==='Revolut PLN → R2' && r[6]==='R1_REVOLUT_TRANSFER_V1');
+    if(!receipts.length)return false;
+    const raw=key.replace(/^bank-n26\|/,'');
+    if(receipts.some(r=>(side!=='incoming' && key==='alerty24-queue|'+r[0]) ||
+      (side!=='outgoing' && (key==='external-mail|'+r[7] || (r[8] && raw===String(r[8]).replace(/^bank-n26\|/,''))))))return true;
+    // A later card statement carries an additional bank key. Older receipts may
+    // also rely on the confirmed bank reference stored on the incoming movement.
+    if(!/\|\d{4}-\d{2}-\d{2}\/\d+\/\d+$/.test(raw))return false;
+    const pairs=await readOwnCardTransfers(result.values);
+    return pairs.some(p=>(side!=='outgoing' && p.incoming.includes(key)) ||
+      (side!=='incoming' && p.outgoing.includes(key)));
+  }
+  function projectOwnCardTransfers(data, pairs) {
+    for (const {date, cents, label, incoming, outgoing} of pairs) {
+      const debits = data.rows.filter(row => outgoing.includes(row.key));
+      const credits = (data.income?.rows || []).filter(row => incoming.includes(row.key));
+      if (debits.some(r => r.accountLabel !== 'R1' || r.currency !== 'PLN' || r.amountCents !== cents || r.date !== date || r.decision ||
+          (r.postedEvidence && r.postedEvidence.status !== 'SETTLED_OWN_TRANSFER')) ||
+          credits.some(r => r.account !== 'R2' || (r.currency || 'PLN') !== 'PLN' || r.amountCents !== cents || r.date !== date ||
+          r.decision || r.tradeTransfer || r.entrustedBank || r.settledRedemption)) continue;
+      const debit = debits.find(row => row.key === outgoing[0]) || debits[0] || {description:label, sourceLabel:'Karta'};
+      Object.assign(debit, {key:outgoing[0], date, amountCents:cents, accountLabel:'R1', currency:'PLN', bridgeArchived:false,
+        bridgeBlocked:'SETTLED_OWN_TRANSFER', postedEvidence:{status:'SETTLED_OWN_TRANSFER', target:'Revolut PLN → R2', caption:ownTransferCaption, amountCents:cents}});
+      data.rows = data.rows.filter(row => !outgoing.includes(row.key)).concat(debit);
+      if (data.income) {
+        const credit = credits.find(row => row.key === incoming[0]) || credits[0] || {merchant:'Przelew z Revolut PLN'};
+        Object.assign(credit, {key:incoming[0], date, amountCents:cents, account:'R2', currency:'PLN', ownCardTransfer:true});
+        data.income.rows = data.income.rows.filter(row => !incoming.includes(row.key)).concat(credit);
+      }
+    }
+  }
   async function reconcileExpenseRows(rows, transfers, sources){
     if(rows.some(row=>row.accountLabel==='R1')){
-      const ledger=sources?.cardBookings ?? await queueSheets(encodeURIComponent("'Automat karty DEV'!A9:G")+'?valueRenderOption=UNFORMATTED_VALUE')
+      const ledger=sources?.cardBookings ?? await queueSheets(encodeURIComponent("'Automat karty DEV'!A9:I")+'?valueRenderOption=UNFORMATTED_VALUE')
         .then(result=>result.values||[]).catch(()=>[]);
       applyCardPostings(rows,ledger);
+      if (!sources) {
+        const data = {rows};
+        projectOwnCardTransfers(data, await readOwnCardTransfers(ledger));
+        if (rows !== data.rows) rows.splice(0, rows.length, ...data.rows);
+      }
     }
     if (!transfers) transfers=tradeLedgerEntries((await readTradeLedger()).values);
     for (const row of rows) {
@@ -1924,7 +2002,7 @@
        !Number.isSafeInteger(req.amountCents) || req.amountCents<=0 ||
        row.account!=='R2' || (row.currency||'PLN')!=='PLN' || row.date!==req.date || row.amountCents!==req.amountCents ||
        !ordinaryR2Income(req.sheetName) || !state.data.income.categories.includes(req.sheetName) ||
-       !req.description.trim() || req.description.length>200 || row.tradeTransfer || row.entrustedBank || row.settledRedemption ||
+       !req.description.trim() || req.description.length>200 || row.ownCardTransfer || row.tradeTransfer || row.entrustedBank || row.settledRedemption ||
        row.cardCredit || row.fx || row.incomeLinkPending || (!row.freshMailIncome && !row.incomeLedgerReceipt)) {
       throw Error('Dane wpływu lub kategorii zmieniły się. Odśwież listę.');
     }
@@ -2221,7 +2299,7 @@
   async function readPhoneQueue(positionScope) {
     const ranges=[queueRange('1:1'),queueRange('A2:D'),trLedgerRange,
       ...["'Rejestr wiadomości Erste TEST'!A2:P","'Ruchy zewnętrzne R2 TEST'!A2:G","'Automat konta R2 DEV'!A2:G","'Środki powierzone'!A2:L"].map(encodeURIComponent)];
-    ranges.push(encodeURIComponent("'Automat karty DEV'!A9:G"),encodeURIComponent("'Alerty bankomatowe TEST'!A2:D"),
+    ranges.push(encodeURIComponent("'Automat karty DEV'!A9:I"),encodeURIComponent("'Alerty bankomatowe TEST'!A2:D"),
       encodeURIComponent("'Księgowania wpływów TEST V4'!A2:F"));
     const failedManual=assignments().filter(job=>job.method==='krSaveDEV' && job.phase==='error');
     if(failedManual.length)ranges.push(encodeURIComponent("'Konta ręczne DEV'!A3:A"));
@@ -2278,6 +2356,7 @@
     mergeExternalMailDebits(data,sources,byKey);
     mergeR2SplitReceipts(data,sources);
     mergeEntrustedBankRows(data,entrustedBankPairs(sources.handoffs,sources.movements));
+    projectOwnCardTransfers(data, await readOwnCardTransfers(sources.cardBookings, sources.movements));
     const rows = data.rows.filter(r => !r.bridgeArchived);
     const [refundHistory]=await Promise.all([
       credits?.some(c=>!c.decision) ? readRefundHistory(data,sources.bookings) : null,
@@ -2313,7 +2392,7 @@
   function pendingIncome(state) {
     return (state.data.income?.rows || []).filter(row => {
       const command = state.incomeCommands.get(row.key);
-      return !row.incomeLinkPending && !row.entrustedBank && !row.tradeTransfer && !row.settledRedemption && !row.decision && !incomeReceiptActive(command);
+      return !row.ownCardTransfer && !row.incomeLinkPending && !row.entrustedBank && !row.tradeTransfer && !row.settledRedemption && !row.decision && !incomeReceiptActive(command);
     });
   }
   const formMethods = {
@@ -2542,6 +2621,7 @@
       row.decision||null,!!row.bridgeArchived,!!row.postedEvidence,!!row.bridgeBlocked,!!row.targetNeedsReview],targets]);
   }
   function submitAssignment(method,req,row,data,editorDraft){
+    if (row.postedEvidence?.status==='SETTLED_OWN_TRANSFER') throw Error(ownTransferCaption);
     if (row.postedEvidence?.status==='SETTLED_ENTRUSTED_TRANSFER') throw Error('Przelew jest już rozliczony jako przekazanie środków powierzonych.');
     if (row.postedEvidence?.status==='SETTLED_CASH_WITHDRAWAL') throw Error('Wypłata jest już ujęta jako gotówka.');
     if (row.bridgeBlocked==='TRADE_REPUBLIC_TRANSFER') throw Error('To zasilenie Trade Republic.');
@@ -2583,6 +2663,9 @@
       if(job.phase==='ready'){
         if(job.method==='krSaveDEV' && (!token || Date.now()>=expires))return;
         const guardedRow=JSON.parse(job.guard||'null')?.[0];
+        if(guardedRow?.[4]==='R1' && await ownTransferReserved(key,'outgoing')){
+          job.phase='error';job.message=ownTransferCaption;recordAssignment(job);return;
+        }
         if(guardedRow?.[4]==='R2' && (quick || ['pkDecideDevV1','ebQueueReviseDev'].includes(job.method)) && !guardedRow[6] && !guardedRow[8]){
           const evidence=await postedR2Payments([{...job.request,description:job.label,accountLabel:guardedRow[4],amountCents:guardedRow[1],date:guardedRow[2],currency:guardedRow[3]}]);
           if(evidence.possibleRepeats.has(key)){job.phase='error';job.message='Oczekuje na uzgodnienie z wpłatą XTB z maila.';recordAssignment(job);return;}
@@ -2810,11 +2893,15 @@
     if ((method==='ebListSectionsDev' || method==='ebQueueListDev') && !refreshEditor) {
       const snapshot=await phoneQueue();
       if (lastEditorData && Date.parse(snapshot.stamp)<lastEditorData.time) {
+        const settled=new Set(snapshot.rows.filter(r=>r.bridgeBlocked==='SETTLED_OWN_TRANSFER').map(r=>r.key));
+        if(lastEditorData.data.rows.some(r=>r.bridgeBlocked==='SETTLED_OWN_TRANSFER' && !settled.has(r.key)))return snapshot.data;
         await reconcileExpenseRows(lastEditorData.data.rows);
         return lastEditorData.data;
       }
       return snapshot.data;
     }
+    if(['ebQueueReviseDev','pkDecideDevV1'].includes(method) && await ownTransferReserved(args[0]?.key,'outgoing'))
+      throw Error(ownTransferCaption);
     const write=formWrites.has(method);
     if (write && localStorage.getItem(receiptKey)) throw Error('Poprzedni zapis czeka na potwierdzenie. Wróć do formularza i sprawdź jego wynik.');
     const id=crypto.randomUUID();
@@ -3235,6 +3322,7 @@
             continue;
           }
           if(history) {
+            if(row.bridgeBlocked==='SETTLED_OWN_TRANSFER'){card.append(make('p',ownTransferCaption));list.append(card);continue;}
             if(row.bridgeBlocked==='R2_LINK_REVIEW'){card.append(make('p','Trwa uzgadnianie przelewu z potwierdzeniem bankowym.'));list.append(card);continue;}
             if(row.bridgeBlocked==='IKZE_REVIEW'){card.append(make('p','Sprawdź zgodność alertu IKZE z rejestrem R2 i wcześniejszym przypisaniem.'));list.append(card);continue;}
             if(row.bridgeBlocked==='TRADE_REPUBLIC_TRANSFER'){card.append(make('p','Zasilenie Trade Republic'));list.append(card);continue;}
@@ -3421,7 +3509,7 @@
         if(!data){pendingTab.textContent='Do przypisania';historyTab.textContent='Zapisane';list.append(make('p','Oczekiwanie na odczyt wpływów. Odśwież po następnym cyklu.'));return;}
         const unreflected=row=>!row.decision && incomeReceiptActive(state.incomeCommands.get(row.key));
         const pending=pendingIncome(state);
-        const saved=data.rows.filter(row=>row.entrustedBank||row.tradeTransfer||row.settledRedemption||row.decision||unreflected(row));
+        const saved=data.rows.filter(row=>row.ownCardTransfer||row.entrustedBank||row.tradeTransfer||row.settledRedemption||row.decision||unreflected(row));
         pendingTab.textContent='Do przypisania · '+pending.length;historyTab.textContent='Zapisane · '+saved.length;
         pendingTab.setAttribute('aria-pressed',String(!history));historyTab.setAttribute('aria-pressed',String(history));
         const visible=history?saved:pending;
@@ -3437,6 +3525,7 @@
           card.append(make('strong',row.merchant),make('b',new Intl.NumberFormat('pl-PL',{style:'currency',currency:row.currency||'PLN'}).format(row.amountCents/100)),make('small',row.date+' · '+row.account));
           if(row.fx){RevolutEUR.cardActions(revolutApi,card,row,state.data,fxSaved,onFxBusy);continue;}
           if(row.cardCredit){renderCardCredit(card,row);continue;}
+          if(row.ownCardTransfer){card.append(make('p',ownTransferCaption));continue;}
           if(row.entrustedBank){card.append(make('p','Środki powierzone · przekazano przelewem · poza budżetem'));continue;}
           if(row.tradeTransfer){card.append(make('p','Transfer z Trade Republic'));continue;}
           if(row.settledRedemption){card.append(make('p','Wykup obligacji · rozliczono'));continue;}
@@ -3463,6 +3552,7 @@
             saving=true;save.disabled=true;
             const req={key:row.key,account:row.account,date:row.date,amountCents:row.amountCents,previous:row.decision||null,sheetName:category.value,description:desc.value.trim()};
             try {
+              if(row.account==='R2' && await ownTransferReserved(req.key,'incoming'))throw Error(ownTransferCaption);
               if(row.freshMailIncome && ordinaryR2Income(req.sheetName)){
                 await saveFreshMailIncome(req);
                 saving=false;history=true;window.dispatchEvent(new Event('budget-assignment-saved'));
