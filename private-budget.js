@@ -1816,6 +1816,136 @@
     const confirmed = (await readCardCredits()).find(c=>c.id===row.id);
     if (confirmed?.choice !== choice) throw Error('Inna decyzja została zapisana lub brak potwierdzenia. Sprawdź historię.');
   }
+  const r2IncomeSheet='T2 Bonusy i inne wpływy';
+  const r2IncomeBook='Księgowania wpływów TEST V4';
+
+  function ordinaryR2Income(category) {
+    const prefix=r2IncomeSheet+' → ';
+    if(typeof category!=='string' || !category.startsWith(prefix))return false;
+    const label=category.slice(prefix.length);
+    return label.startsWith('- ') && !/^[-\s]*(?:zwrot obligacji \(nominał\)|zwroty na kartę ujęte jako wpływ|gotówka \(ujęcie\)|przychody ręczne\b)/i.test(label);
+  }
+  function checkFreshIncomeSource(state,req) {
+    const mail=req.key.match(/^external-mail\|([a-f0-9]{16})$/)?.[1];
+    const rows=state.data.income?.rows||[], row=rows.find(r=>r.key===req.key || r.incomeAliases?.includes(req.key));
+    const month=req.date?.slice(0,7);
+    if(!mail || !row || !month || r2Day(req.date)!==req.date || req.account!=='R2' ||
+       !Number.isSafeInteger(req.amountCents) || req.amountCents<=0 ||
+       row.account!=='R2' || (row.currency||'PLN')!=='PLN' || row.date!==req.date || row.amountCents!==req.amountCents ||
+       !ordinaryR2Income(req.sheetName) || !state.data.income.categories.includes(req.sheetName) ||
+       !req.description.trim() || req.description.length>200 || row.tradeTransfer || row.entrustedBank || row.settledRedemption ||
+       row.cardCredit || row.fx || row.incomeLinkPending || (!row.freshMailIncome && !row.incomeLedgerReceipt)) {
+      throw Error('Dane wpływu lub kategorii zmieniły się. Odśwież listę.');
+    }
+    const movements=state.sources.movements.filter(m=>m[0]===mail);
+    const notices=state.sources.notices.filter(n=>n[0]===mail);
+    const n=notices[0],m=movements[0];
+    if(movements.length!==1 || notices.length!==1 || m[2]!=='CRDT' || r2Day(m[1])!==req.date || m[3]!==req.amountCents ||
+       (!row.incomeLedgerReceipt && n[15]!==mail) || n[3]!=='RACHUNEK'||n[4]!=='CRDT'||n[5]!=='R2'||n[6]!==req.amountCents||n[7]!=='PLN'||r2Day(n[2])!==req.date) {
+      throw Error('Brak jednoznacznego potwierdzenia tego wpływu w rejestrze R2.');
+    }
+    const raw=key=>String(key||'').replace(/^bank-n26\|/,'');
+    const evidence=n[13]==='POTWIERDZONE W API'?raw(n[14]):'';
+    const bank=raw(m[4])||evidence,aliases=new Set([req.key]);
+    if(bank){
+      if(!/\|\d{4}-\d{2}-\d{2}\/[^/]+\/[^/]+$/.test(bank) || (evidence && evidence!==bank) ||
+         state.sources.movements.some(other=>other!==m && raw(other[4])===bank) ||
+         state.sources.notices.some(other=>other!==n && other[13]==='POTWIERDZONE W API' && raw(other[14])===bank))
+        throw Error('Niejednoznaczne powiązanie bankowe tego wpływu.');
+      aliases.add(bank);aliases.add('bank-n26|'+bank);
+    }
+    if(row.incomeAliases?.some(key=>!aliases.has(key)))throw Error('Powiązania wpływu zmieniły się. Odśwież listę.');
+    return {row,aliases,mail,movement:m,bank};
+  }
+  async function incomePaymentMarker(key) {
+    const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(key));
+    return 'PAY_'+btoa(String.fromCharCode(...new Uint8Array(digest))).replace(/\+/g,'-').replace(/\//g,'_');
+  }
+  async function freshIncomeTarget(req,source) {
+    const month=Number(req.date.slice(5,7)), col=String.fromCharCode(65+month);
+    const tab=creditQuote(r2IncomeSheet)+'!',book=creditQuote(r2IncomeBook)+'!';
+    const sheets=await creditCells([tab+'A1:A',tab+col+'1:'+col,book+'A1:F']);
+    const target=sheets.find(s=>s.properties.title===r2IncomeSheet), ledger=sheets.find(s=>s.properties.title===r2IncomeBook);
+    const grid=(sheet,column)=>sheet?.data?.find(g=>(g.startColumn||0)===column && (g.startRow||0)===0)?.rowData || [];
+    const labels=grid(target,0).map(r=>String(r.values?.[0]?.effectiveValue?.stringValue||'').trim());
+    const amounts=grid(target,month);
+    const stop=labels.findIndex((label,index)=>index>2 && /^RAZEM\s*:?$/i.test(label));
+    const heading=req.sheetName.slice((r2IncomeSheet+' → ').length);
+    const positions=labels.map((label,i)=>label===heading && i>2 && i<stop ? i+1 : 0).filter(Boolean);
+    const rows=grid(ledger,0).map(r=>(r.values||[]).map(cell=>cell.effectiveValue?.stringValue ?? cell.effectiveValue?.numberValue));
+    if(labels[1]!=='WYKONANIE' || !target || positions.length!==1 ||
+       r2Day(amounts[2]?.values?.[0]?.effectiveValue?.numberValue).slice(0,7)!==req.date.slice(0,7) ||
+       rows[0]?.join('|')!=='ID wpływu|Pozycja|Opis|Grosze|Data|Komórka')
+      throw Error('Nie można jednoznacznie potwierdzić pozycji i miesiąca w budżecie.');
+    const index=positions[0], address=r2IncomeSheet+'!'+col+index;
+    const marker=await incomePaymentMarker(req.key);
+    const bankMarker=source.bank ? await incomePaymentMarker(source.bank) : '';
+    if(source.movement[5]!==marker || (source.movement[6] && source.movement[6]!==bankMarker))
+      throw Error('Znaczniki rozliczenia różnią się od potwierdzonych identyfikatorów wpływu.');
+    const markers=[...new Set([marker,bankMarker].filter(Boolean))];
+    const term='SUMIFS('+book+'D$2:D;'+book+'A$2:A;"'+req.key+'";'+book+'F$2:F;"'+address+'")/100';
+    const baseline=amounts[index-1]?.values?.[0], formula=baseline?.userEnteredValue?.formulaValue || '';
+    const matches=rows.slice(1).filter(r=>source.aliases.has(r[0]));
+    if(matches.length && (matches.length!==1 || matches[0][1]!==req.sheetName || matches[0][2]!==req.description ||
+       matches[0][3]!==req.amountCents || r2Day(matches[0][4])!==req.date || matches[0][5]!==address))
+      throw Error('Wpływ ma już inne przypisanie. Sprawdź historię.');
+    const prepared=formula.includes(term);
+    const hasMarker=(f)=>markers.some(m=>f.includes('"'+m+'"'));
+    if(amounts.some((r,i)=>i!==index-1 && hasMarker(r.values?.[0]?.userEnteredValue?.formulaValue||'')) ||
+       (!matches.length && hasMarker(formula) && !prepared))
+      throw Error('W budżecie znajduje się już zapis tego wpływu. Sprawdź historię.');
+    if(matches.length && (!(prepared||hasMarker(formula)) || !Number.isFinite(baseline?.effectiveValue?.numberValue)))
+      throw Error('Kwota w budżecie i potwierdzenie zapisu wymagają uzgodnienia.');
+    return {address,marker,markers,term,prepared,booked:matches.length===1,baseline,formula,
+      range:cellRange(target.properties.sheetId,index,month),bookId:ledger.properties.sheetId};
+  }
+  function assertIncomeAvailable(state,source){
+    if(source.row.decision || source.row.incomeLedgerReceipt ||
+       [...source.aliases].some(k=>incomeReceiptActive(state.incomeCommands.get(k))))
+      throw Error('Ten wpływ ma już decyzję lub czeka na zapis. Sprawdź historię.');
+  }
+  async function saveFreshMailIncome(req) {
+    // The new term contributes zero until the receipt exists and matches both key and destination.
+    let state=await readPhoneQueue(),source=checkFreshIncomeSource(state,req),cell=await freshIncomeTarget(req,source);
+    for(let i=0;i<4 && !cell.booked && !cell.prepared;i++){
+      assertIncomeAvailable(state,source);
+      const {baseline,formula,range,term}=cell;
+      const uv=baseline?.userEnteredValue, num=uv?.numberValue;
+      if(uv && (!Number.isFinite(baseline.effectiveValue?.numberValue) || (!formula && !Number.isFinite(num))))
+        throw Error('Wybrana komórka budżetu zawiera tekst lub błąd.');
+      const base=formula?formula.slice(1):String(num||0).replace('.',',');
+      const markers=cell.markers.map(id=>'N("'+id+'")').join('+');
+      const replacement='=('+base+')+'+term+'+'+markers;
+      if(uv){
+        const attempts=formula?[formula]:[...new Set([baseline.formattedValue,String(num),base])];
+        for(const old of attempts)if(old && await creditReplace(range,old,replacement))break;
+      }else{
+        const seed='R2_INCOME_CELL_'+range.sheetId+'_'+range.startRowIndex+'_'+range.startColumnIndex;
+        try{await ikzeBatch([rangeLock(seed,range),{updateCells:{range,fields:'userEnteredValue',
+          rows:[{values:[{userEnteredValue:{formulaValue:replacement}}]}]}}]);}
+        catch(e){if(e.status!==400)throw e;}
+      }
+      cell=await freshIncomeTarget(req,source);
+    }
+    if(cell.booked)return;
+    if(!cell.prepared || !Number.isFinite(cell.baseline?.effectiveValue?.numberValue))
+      throw Error('Pozycja budżetu zmieniła się przed zapisem. Odśwież dane.');
+    state=await readPhoneQueue();source=checkFreshIncomeSource(state,req);cell=await freshIncomeTarget(req,source);
+    if(cell.booked)return;
+    assertIncomeAvailable(state,source);
+    if(!cell.prepared || !Number.isFinite(cell.baseline?.effectiveValue?.numberValue))throw Error('Brak potwierdzenia pozycji budżetu.');
+    const anchor=cellRange(cell.bookId,1,0), locks=[rangeLock('R2_INCOME_'+source.mail,anchor)];
+    if(source.bank) {
+      const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(source.bank));
+      const hex=Array.from(new Uint8Array(hash),n=>n.toString(16).padStart(2,'0')).join('');
+      locks.push(rangeLock('R2_INCOME_BANK_'+hex,anchor));
+    }
+    let failure;
+    try {
+      await ikzeBatch([...locks,splitAppend(cell.bookId,[[req.key,req.sheetName,req.description,req.amountCents,req.date,cell.address]])]);
+    }catch(err){failure=err;}
+    if(!(await freshIncomeTarget(req,source)).booked)throw failure||Error('Brak potwierdzenia zapisu wpływu. Sprawdź historię.');
+  }
   function assignmentCommands(rows) {
     const byKey=new Map(), incomeCommands=new Map();
     for(const [kind,,body,result] of rows){
@@ -2000,7 +2130,8 @@
   async function readPhoneQueue(positionScope) {
     const ranges=[queueRange('1:1'),queueRange('A2:D'),trLedgerRange,
       ...["'Rejestr wiadomości Erste TEST'!A2:P","'Ruchy zewnętrzne R2 TEST'!A2:G","'Automat konta R2 DEV'!A2:G","'Środki powierzone'!A2:L"].map(encodeURIComponent)];
-    ranges.push(encodeURIComponent("'Automat karty DEV'!A9:G"),encodeURIComponent("'Alerty bankomatowe TEST'!A2:D"));
+    ranges.push(encodeURIComponent("'Automat karty DEV'!A9:G"),encodeURIComponent("'Alerty bankomatowe TEST'!A2:D"),
+      encodeURIComponent("'Księgowania wpływów TEST V4'!A2:F"));
     const failedManual=assignments().filter(job=>job.method==='krSaveDEV' && job.phase==='error');
     if(failedManual.length)ranges.push(encodeURIComponent("'Konta ręczne DEV'!A3:A"));
     const failedCards=assignments().filter(job=>job.phase==='error' && /^alerty24-queue\|[a-f0-9]{16}$/.test(job.request.key) &&
@@ -2009,11 +2140,12 @@
     if(failedCards.length)ranges.push(formSheet('A2:D'));
     const catalogIndex=ranges.length;
     if(!expenseCatalog || Date.now()-catalogReadAt>600000) ranges.push(encodeURIComponent("'Katalog kategorii wydatków'!A2:F"));
-    const [core, credits] = await Promise.all([
+    const [core, credits, salary] = await Promise.all([
       portfolioRequest('/values:batchGet?valueRenderOption=UNFORMATTED_VALUE&'+ranges.map(r=>'ranges='+r).join('&')),
-      readCardCredits().catch(() => null)
+      readCardCredits().catch(() => null),
+      queueSheets(encodeURIComponent("'T1 Wynagrodzenia'!B5:M6")+'?valueRenderOption=FORMULA').catch(()=>null)
     ]);
-    const [snapshot, commands, trLedger, notices, movements, bookings, handoffs, cardBookings, cashAlerts, manualLedger]=core.valueRanges;
+    const [snapshot, commands, trLedger, notices, movements, bookings, handoffs, cardBookings, cashAlerts, incomeLedger, manualLedger]=core.valueRanges;
     const catalogRows=core.valueRanges[catalogIndex]?.values;
     if(catalogRows){expenseCatalog=BudgetPicker.catalogLookup(catalogRows);catalogReadAt=Date.now();}
     if(failedManual.length && manualLedger)confirmPostedManual(failedManual,manualLedger.values||[]);
@@ -2038,6 +2170,10 @@
     data.creditReadFailed = !credits;
     if (data.income?.rows) {
       data.income.revolutPositions=revolut?.incomePositions || [];
+      const technical=new Set((data.bridge?.technical || []).map(r=>String(r.key).replace(/^(bank-n26|external-mail)\|/,'')));
+      const salaryMarkers=salary && new Set((salary.values || []).flat().flatMap(cell=>String(cell).match(/PAY_[\w-]+=/g) || []));
+      data.income.rows=mergeMailIncome(data.income,{notices:notices.values || [],movements:movements.values || [],
+        receipts:incomeLedger.values || [],months:new Set(data.existingRows.map(t=>t.month)),technical,salaryMarkers},incomeCommands,r2Day);
       for(const row of data.income.rows) if(identifyTradeTransfer(row,transfers,true)) row.tradeTransfer=true;
       await markSettledRedemptions(data.income.rows);
       data.income.rows = [...fxRows.filter(r=>r.type==='Wpływ'),
@@ -2086,7 +2222,7 @@
   function pendingIncome(state) {
     return (state.data.income?.rows || []).filter(row => {
       const command = state.incomeCommands.get(row.key);
-      return !row.entrustedBank && !row.tradeTransfer && !row.settledRedemption && !row.decision && !incomeReceiptActive(command);
+      return !row.incomeLinkPending && !row.entrustedBank && !row.tradeTransfer && !row.settledRedemption && !row.decision && !incomeReceiptActive(command);
     });
   }
   const formMethods = {
@@ -3199,6 +3335,8 @@
         pendingTab.setAttribute('aria-pressed',String(!history));historyTab.setAttribute('aria-pressed',String(history));
         const visible=history?saved:pending;
         if(!visible.length)list.append(make('p',history?'Brak zapisanych wpływów.':'Brak wpływów do przypisania.'));
+        if(!history && data.rows.some(row=>row.incomeLinkPending))
+          list.append(make('p','Trwa uzgadnianie potwierdzenia bankowego z mailem. Kwota pojawi się do przypisania osobno, jeśli bank potwierdzi odrębny wpływ.'));
         for(const row of visible) {
           const editorKey=row.fx && !history && JSON.stringify([row.key,row.date,row.eur,row.amountCents,row.commission]);
           if(editorKey && editors.has(editorKey)){list.append(editors.get(editorKey));continue;}
@@ -3211,6 +3349,10 @@
           if(row.entrustedBank){card.append(make('p','Środki powierzone · przekazano przelewem · poza budżetem'));continue;}
           if(row.tradeTransfer){card.append(make('p','Transfer z Trade Republic'));continue;}
           if(row.settledRedemption){card.append(make('p','Wykup obligacji · rozliczono'));continue;}
+          if(row.incomeLedgerReceipt){
+            card.append(make('p',row.decision?.sheetName||'Wpływ zaksięgowany'),make('small',row.decision?.description||''));
+            continue;
+          }
           if(unreflected(row) || (command && !command.result)){
             card.append(make('p',command.result==='OK'?'Przypisanie potwierdzone':'Oczekuje na potwierdzenie'),make('small',command.request.sheetName+' · '+command.request.description));continue;
           }
@@ -3230,11 +3372,16 @@
             saving=true;save.disabled=true;
             const req={key:row.key,account:row.account,date:row.date,amountCents:row.amountCents,previous:row.decision||null,sheetName:category.value,description:desc.value.trim()};
             try {
+              if(row.freshMailIncome && ordinaryR2Income(req.sheetName)){
+                await saveFreshMailIncome(req);
+                saving=false;history=true;window.dispatchEvent(new Event('budget-assignment-saved'));
+                await reload('Wpływ zapisany w budżecie.');return;
+              }
               const receipt=await queueSheets(queueRange('A2:D')+':append?valueInputOption=RAW&insertDataOption=INSERT_ROWS',{method:'POST',body:JSON.stringify({values:[['INCOME_V1',crypto.randomUUID(),JSON.stringify(req)]]})});
               if(receipt.updates?.updatedRows!==1)throw Error();
                 window.dispatchEvent(new Event('budget-assignment-saved'));
               saving=false;history=true;await reload('Przyjęto decyzję do sprawdzenia w następnym cyklu.');
-            } catch {saving=false;await reload('Sprawdź historię przed ponowieniem zapisu.');}
+            } catch(error){saving=false;await reload(error.message||'Sprawdź historię przed ponowieniem zapisu.');}
           };
         }
       }
