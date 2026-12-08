@@ -2851,6 +2851,12 @@
       previewEligible:!row.decision&&!row.postedEvidence&&!row.bridgeBlocked&&!row.bridgeArchived&&!row.targetNeedsReview && row.currency==='PLN' &&
         (method==='ASSIGN_V1'||['EXISTING_ROW','NEW_ROW','MULTI_SPLIT'].includes(req.action)),
       cardExpense:isCardExpense(row,req),previewCents:row.amountCents,previewDate:row.date,guard:assignmentGuard(data,req),editorDraft,startedAt:Date.now()};
+    if(method==='ebQueueReviseDev' && req.action==='NEW_ROW' && /^T12\s/.test(req.sheetName) &&
+       ['BIRTHDAYS','CHRISTMAS','OTHER_GIFTS','XTB_GIFTS','MONDELEZ_GIFTS'].includes(req.t12Section) &&
+       row.accountLabel==='R2' && row.currency==='PLN' && !row.ikzeMail && /^(external-mail|bank-n26)\|/.test(req.key) &&
+       (row.mailDebit || row.externalDebit || req.key.startsWith('bank-n26|'))){
+      job.request={...req,freshGiftPurchase:{date:row.date,amountCents:row.amountCents}};
+    }
     if(row.freshCardPurchase){
       job.request={...req,freshCardPurchase:{date:row.date,amountCents:row.amountCents,targets:JSON.parse(job.guard)[1]}};
     }
@@ -3656,6 +3662,19 @@
                 await readPhysicalPositions(data,{sheet,month});
                 groupExpenseTargets(data);
                 return BudgetPicker.index(data.existingRows.filter(t=>t.sheet===sheet),month);
+              };
+            }
+            if(!row.ikzeMail && row.currency==='PLN' && ['R1','R2'].includes(row.accountLabel)){
+              hints.saveGift=async(description,context)=>{
+                const req={revision:renderedData.revision,key:row.key,action:'NEW_ROW',sheetName:context.sheet,
+                  t12Section:context.clothingType,giftSectionName:context.sectionName,description};
+                const guard=assignmentGuard(renderedData,req);
+                const valid=()=>state.pending.some(r=>r.key===row.key) && guard===assignmentGuard(state.data,req) &&
+                  state.data.sections?.some(section=>section.sheet===context.sheet && section.name===context.sectionName);
+                if(!valid())throw Error('Zakup lub grupa prezentów zmieniły się. Odśwież listę.');
+                await BudgetPicker.prepareAssignment(req,renderedData);
+                if(!valid())throw Error('Zakup lub grupa prezentów zmieniły się. Odśwież listę.');
+                submitAssignment('ebQueueReviseDev',req,row,state.data,null);
               };
             }
             const shortcut=hints.suggested.find(t=>t.area==='Wydatki' && (!row.ikzeMail || !BudgetPicker.ikzeLabel(t)));
