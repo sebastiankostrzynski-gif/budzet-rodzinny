@@ -426,6 +426,7 @@
   window.withWalletEuroBalances = async (year, accounts) =>
     mergeWalletEuroBalances(await readWalletEuroRows(year).catch(() => []),accounts);
 
+  const walletTransferAccounts={select:'Select',additional:'Julka',alior:'Alior',millennium:'Millennium'};
   async function walletRanges(ranges) {
     const query=new URLSearchParams({valueRenderOption:'UNFORMATTED_VALUE'});
     for(const range of ranges)query.append('ranges',range);
@@ -484,12 +485,12 @@
       return {name,amount:Number.isFinite(amount)?Math.round(amount*100)/100:null};
     };
     const accounts=[
-      entry('Konto główne',amountFor('konto wspólne')),entry('Select',amountFor('konto select')),
+      entry('Konto główne',amountFor('konto wspólne')),entry(walletTransferAccounts.select,amountFor('konto select')),
       entry('Konto oszczędnościowe',monthSavings.length===2 ? monthSavings[1][4] : null),
       entry('Karta kredytowa · dostępne według budżetu',available,cardName),
       entry('Gotówka wspólna',amountFor('gotówka PLN')),
-      entry('Julka',monthSavings.length===2 ? monthSavings[0][4] : null),
-      entry('Alior',amountFor('konto Alior Bank')),entry('Millennium',amountFor('konto Millennium')),
+      entry(walletTransferAccounts.additional,monthSavings.length===2 ? monthSavings[0][4] : null),
+      entry(walletTransferAccounts.alior,amountFor('konto Alior Bank')),entry(walletTransferAccounts.millennium,amountFor('konto Millennium')),
       entry('Trade Republic · moje środki',trade[0],'Trade Republic – moje środki'),
       entry('Trade Republic · środki taty',trade[1],'Trade Republic – środki taty'),
       entry('Trade Republic · razem',trade[2])
@@ -1358,16 +1359,19 @@
       }
     }
   }
-  const trLedgerRange = encodeURIComponent("'Trade Republic transfery TEST'!A2:H");
+  const trLedgerRange = encodeURIComponent("'Trade Republic transfery TEST'!A2:K");
   const trLabelsRange = encodeURIComponent("'Oznaczenia Trade Republic TEST'!A:B");
   const readTradeLedger = () => queueSheets(trLedgerRange+'?valueRenderOption=UNFORMATTED_VALUE');
   function tradeLedgerEntries(values) {
     const entries = [];
-    for (const [id,date,from,to,value,,mail,bank] of values || []) {
-      const cents = Math.round(Number(value)*100);
+    for (const [id,date,from,to,value,,mail,bank,status,original] of values || []) {
+      const cancelled=/ANULOW|ODRZUC|COFNI/i.test(status||'');
+      const phase=cancelled?'cancelled':/AUTORYZACJA/i.test(status||'')?'authorized':'settled';
+      const sign=/^Trade Republic/i.test(String(from))?-1:1;
+      const cents=cancelled?Math.round(Math.abs(Number(original))*100)*sign:Math.round(Number(value)*100);
       if (!id || !Number.isSafeInteger(cents) || !cents) continue;
       const destination = String(cents>0 ? to : from);
-      if (!/^Trade Republic\b/i.test(destination)) continue;
+      if (!/^Trade Republic(?:\s*[-–·]\s*środki własne)?$/i.test(destination)) continue;
       const source = String(cents>0 ? from : to);
       const account = /\bR2\b/i.test(source) ? 'R2' : /\b(R1|9073)\b/i.test(source) ? 'R1' : '';
       if (!account) continue;
@@ -1380,20 +1384,16 @@
         for (const prefix of ['','api|','bank-n26|']) aliases.add(prefix+key);
       }
       const day = typeof date==='number' ? new Date((date-25569)*86400000).toISOString().slice(0,10) : String(date);
-      entries.push({id,aliases,account,date:day,cents});
+      entries.push({id,aliases,account,date:day,cents,phase});
     }
     return entries;
   }
   function identifyTradeTransfer(row, entries, incoming=false) {
     if (row.decision || row.postedEvidence || (row.currency||'PLN')!=='PLN' || !(row.amountCents>0)) return;
     const account = row.accountLabel || row.account;
-    const match = entries.find(e=>e.account===account && e.cents===(incoming?-row.amountCents:row.amountCents) && e.aliases.has(row.key));
-    if (match) return match;
-    const label = String(row.description||'').replace(/^\s*\*+\s*|\s*\*+\s*$/g,'').trim();
-    if (!incoming && account==='R1' && /^Trade Republic Berlin$/i.test(label) &&
-        /^(alerty24-queue|bank-n26)\|/.test(row.key)) {
-      return {id:row.key,aliases:new Set([row.key]),account,date:row.date,cents:row.amountCents,card:true};
-    }
+    const matches=entries.filter(e=>e.account===account && e.date===row.date &&
+      e.cents===(incoming?-row.amountCents:row.amountCents) && e.aliases.has(row.key));
+    return matches.length===1 ? matches[0] : undefined;
   }
   function applyCardPostings(rows,ledger){
     const postings=new Map();
@@ -1415,6 +1415,88 @@
       row.postedEvidence={...prior,status,target,amountCents:row.amountCents,
         caption:prior.caption||[...new Set(sheets)].join(' / ')};
     }
+  }
+  const internalRanges=["'Oszczednosci transfery DEV'!A2:H","'Spłaty karty DEV'!A2:G",
+    "'Historia spłat karty TEST'!A2:E","'Automat - wymiana DEV'!A1:C1"];
+  let transferPublication;
+  async function readTransferPublication(header){
+    if(!header || header[0]!=='BUDGET_NOVEMBER_BRIDGE_V1'||!header[1]||!header[2])throw Error('Brak potwierdzenia rejestru przelewów.');
+    const [schema,revision,signature]=header;
+    if(transferPublication?.session===token && transferPublication.revision===revision && transferPublication.signature===signature)return transferPublication;
+    return shareRead('internal-transfer-source|'+token+'|'+revision+'|'+signature,async()=>{
+      const result=await queueSheets(encodeURIComponent("'Automat - wymiana DEV'!D1:D")+'?valueRenderOption=UNFORMATTED_VALUE');
+      const chunks=(result.values||[]).map(row=>row[0]);
+      let json=chunks[0]||'';
+      if(json.startsWith('GZ1|')){
+        const parts=/^GZ1\|(\d+)\|([a-zA-Z0-9+/=]+)$/.exec(json),count=Number(parts?.[1]);
+        if(!Number.isSafeInteger(count)||count<1||count>chunks.length)throw Error('Niepełny rejestr przelewów.');
+        const tail=chunks.slice(1,count);
+        if(tail.some(chunk=>typeof chunk!=='string'||!chunk.startsWith('C|')))throw Error('Niepełny rejestr przelewów.');
+        const bytes=Uint8Array.from(atob(parts[2]+tail.map(chunk=>chunk.slice(2)).join('')),c=>c.charCodeAt(0));
+        json=await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
+      }
+      const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(json));
+      const digest=btoa(String.fromCharCode(...new Uint8Array(hash))).replace(/\+/g,'-').replace(/\//g,'_');
+      if(digest!==signature)throw Error('Rejestr przelewów zmienił się podczas odczytu. Odśwież listę.');
+      const packet=JSON.parse(json);
+      if(packet.schema!==schema||packet.revision!==revision||!Array.isArray(packet.technical))
+        throw Error('Niespójny rejestr przelewów.');
+      transferPublication={session:token,revision,signature,technical:packet.technical,confirmations:packet.apiConfirmations||[],
+        purchases:packet.purchases||[]};
+      return transferPublication;
+    });
+  }
+  async function readTransferRanges(ranges){
+    const query=new URLSearchParams({valueRenderOption:'UNFORMATTED_VALUE'});
+    for(const range of ranges)query.append('ranges',range);
+    try{
+      const response=await portfolioRequest('/values:batchGet?'+query);
+      if(response.valueRanges?.length===ranges.length)return response.valueRanges;
+    }catch{/* Recover independent registers when one range is temporarily unavailable. */}
+    return Promise.all(ranges.map(range=>queueSheets(encodeURIComponent(range)+'?valueRenderOption=UNFORMATTED_VALUE').catch(()=>null)));
+  }
+  async function verifiedInternalLegs(ranges,notices,trade,bridge){
+    const [savings,repayments,history,header]=ranges.map(range=>range?.values||[]);
+    let publication,partial=ranges.some(range=>!range);
+    try{publication=await readTransferPublication(header?.[0]);}
+    catch{
+      try{
+        const fresh=await queueSheets(encodeURIComponent(internalRanges[3])+'?valueRenderOption=UNFORMATTED_VALUE');
+        publication=await readTransferPublication(fresh.values?.[0]);
+      }catch{
+        partial=true;
+        publication=transferPublication?.session===token?transferPublication:bridge;
+      }
+    }
+    const ordinary=new Set();
+    // Only explicitly matched card purchases can bypass an unavailable bank packet.
+    // Dedicated card and funding registers still have to be readable for this exception.
+    if(ranges.slice(0,3).every(Boolean)&&ranges.slice(4).every(Boolean))for(const purchase of publication?.purchases||[]){
+      if(purchase.source==='ALERTY24_EMAIL' && purchase.direction==='DBIT' &&
+        purchase.reconciliationStatus==='POTWIERDZONE_API' && purchase.apiMatchedKey &&
+        !/Trade Republic|Revolut/i.test(purchase.counterpartyName||'')){
+        ordinary.add('alerty24-queue|'+purchase.gmailMessageId);
+        ordinary.add('bank-n26|'+String(purchase.apiMatchedKey).replace(/^bank-n26\|/,''));
+      }
+    }
+    const legs=BudgetTransfers.compile({...publication,savings,repayments,history,notices,trade,knownAccounts:Object.values(walletTransferAccounts)});
+    return {legs,partial,ordinary};
+  }
+  async function readInternalLegs(){
+    const ranges=await readTransferRanges([...internalRanges,"'Rejestr wiadomości Erste TEST'!A2:P","'Trade Republic transfery TEST'!A2:K"]);
+    return verifiedInternalLegs(ranges,ranges[4]?.values||[],tradeLedgerEntries(ranges[5]?.values));
+  }
+  function transferWritePaused(state,key){
+    return state.transferEvidence?.partial && !state.transferEvidence.ordinary.has(key);
+  }
+  async function stopReservedAssignment(key,side){
+    if(typeof key!=='string'||!(/^(?:alerty24-queue|external-mail|bank-n26)\|/.test(key)||/\|\d{4}-\d{2}-\d{2}\/\d+\/\d+$/.test(key)))return;
+    if(await ownTransferReserved(key,side))return ownTransferCaption;
+    const direction=side==='outgoing'?'DBIT':'CRDT';
+    const evidence=await readInternalLegs();
+    const leg=evidence.legs.find(leg=>leg.direction===direction&&leg.ids.has(key));
+    if(leg)return leg.caption;
+    if(transferWritePaused({transferEvidence:evidence},key))throw Error('Trwa sprawdzanie rejestru przelewów. Odśwież listę przed zapisem.');
   }
   const ownTransferCaption = 'Transfer własny · R1 → Revolut PLN → R2';
   async function verifiedOwnCardTransfers(ledger, controls, movements) {
@@ -1500,10 +1582,17 @@
         if (rows !== data.rows) rows.splice(0, rows.length, ...data.rows);
       }
     }
+    if(!sources){
+      const data={rows};
+      BudgetTransfers.project(data,(await readInternalLegs()).legs,false);
+      if(data.rows!==rows)rows.splice(0,rows.length,...data.rows);
+    }
     if (!transfers) transfers=tradeLedgerEntries((await readTradeLedger()).values);
     for (const row of rows) {
       const tr = identifyTradeTransfer(row,transfers);
-      if (tr) row.bridgeBlocked='TRADE_REPUBLIC_TRANSFER';
+      if(tr)row.bridgeBlocked='TRADE_REPUBLIC_TRANSFER';
+      else if(!row.postedEvidence && !row.decision && row.accountLabel==='R1' && /^Trade Republic Berlin$/i.test(String(row.description||'').trim()))
+        row.transferReview='Możliwe zasilenie własnego rachunku. Sprawdź potwierdzenie przed przypisaniem.';
     }
     const unchecked=rows.filter(row=>row.accountLabel==='R2' && row.bridgeBlocked!=='TRADE_REPUBLIC_TRANSFER' && !row.decision && !row.postedEvidence && !row.targetNeedsReview);
     if(unchecked.length){
@@ -1799,7 +1888,8 @@
     }))}))}};
   }
   function splitCanPost(state,identity,req,guard){
-    return state.pending.some(row=>row.key===req.key) && assignmentGuard(state.data,req)===guard &&
+    return !(state.transferEvidence?.partial && !state.transferEvidence.ordinary.has(req.key)) &&
+      state.pending.some(row=>row.key===req.key) && assignmentGuard(state.data,req)===guard &&
       identity.aliases.every(key=>{
         const cmd=state.byKey.get(key);
         return (!cmd||/^Błąd/.test(cmd.result||'')) && !state.data.rows.some(row=>
@@ -2006,11 +2096,11 @@
     const mail=req.key.match(/^external-mail\|([a-f0-9]{16})$/)?.[1];
     const rows=state.data.income?.rows||[], row=rows.find(r=>r.key===req.key || r.incomeAliases?.includes(req.key));
     const month=req.date?.slice(0,7);
-    if(!mail || !row || !month || r2Day(req.date)!==req.date || req.account!=='R2' ||
+    if((state.transferEvidence?.partial && !state.transferEvidence.ordinary.has(req.key))||!mail || !row || !month || r2Day(req.date)!==req.date || req.account!=='R2' ||
        !Number.isSafeInteger(req.amountCents) || req.amountCents<=0 ||
        row.account!=='R2' || (row.currency||'PLN')!=='PLN' || row.date!==req.date || row.amountCents!==req.amountCents ||
        !ordinaryR2Income(req.sheetName) || !state.data.income.categories.includes(req.sheetName) ||
-       !req.description.trim() || req.description.length>200 || row.ownCardTransfer || row.tradeTransfer || row.entrustedBank || row.settledRedemption ||
+       !req.description.trim() || req.description.length>200 || row.internalTransfer || row.ownCardTransfer || row.tradeTransfer || row.entrustedBank || row.settledRedemption ||
        row.cardCredit || row.fx || row.incomeLinkPending || (!row.freshMailIncome && !row.incomeLedgerReceipt)) {
       throw Error('Dane wpływu lub kategorii zmieniły się. Odśwież listę.');
     }
@@ -2258,6 +2348,7 @@
     if(!name || name.length>120 || /^[-*=+@]/.test(name))throw Error('Wpisz nazwę pozycji (do 120 znaków), zaczynając od litery lub cyfry.');
     const scope={sheet:context.sheet,sectionName:context.sectionName,month:row.date.slice(0,7)};
     const current=await readPhoneQueue(scope);
+    if(current.transferEvidence?.partial && !current.transferEvidence.ordinary.has(row.key))throw Error('Odśwież potwierdzenia przelewów przed utworzeniem pozycji.');
     const pending=current.pending.find(r=>r.key===row.key && r.amountCents===row.amountCents && r.date===row.date);
     if(!pending || pending.ikzeMail || !(pending.mailDebit||pending.externalDebit))throw Error('Ten przelew zmienił stan. Sprawdź historię.');
     const findSection=state=>state.data.r2PositionSections?.get(positionSectionKey(context.sheet,row.date.slice(0,7),context.sectionName));
@@ -2317,10 +2408,11 @@
     if(failedCards.length)ranges.push(formSheet('A2:D'));
     const catalogIndex=ranges.length;
     if(!expenseCatalog || Date.now()-catalogReadAt>600000) ranges.push(encodeURIComponent("'Katalog kategorii wydatków'!A2:F"));
-    const [core, credits, salary] = await Promise.all([
+    const [core, credits, salary,transferRanges] = await Promise.all([
       portfolioRequest('/values:batchGet?valueRenderOption=UNFORMATTED_VALUE&'+ranges.map(r=>'ranges='+r).join('&')),
       readCardCredits().catch(() => null),
-      queueSheets(encodeURIComponent("'T1 Wynagrodzenia'!B5:M6")+'?valueRenderOption=FORMULA').catch(()=>null)
+      queueSheets(encodeURIComponent("'T1 Wynagrodzenia'!B5:M6")+'?valueRenderOption=FORMULA').catch(()=>null),
+      readTransferRanges(internalRanges)
     ]);
     const [snapshot, commands, trLedger, notices, movements, bookings, handoffs, cardBookings, cashAlerts, incomeLedger, manualLedger]=core.valueRanges;
     const catalogRows=core.valueRanges[catalogIndex]?.values;
@@ -2365,6 +2457,8 @@
     mergeR2SplitReceipts(data,sources);
     mergeEntrustedBankRows(data,entrustedBankPairs(sources.handoffs,sources.movements));
     projectOwnCardTransfers(data, await readOwnCardTransfers(sources.cardBookings, sources.movements));
+    const transferEvidence=await verifiedInternalLegs(transferRanges,sources.notices,transfers,data.bridge);
+    BudgetTransfers.project(data,transferEvidence.legs);
     const rows = data.rows.filter(r => !r.bridgeArchived);
     const [refundHistory]=await Promise.all([
       credits?.some(c=>!c.decision) ? readRefundHistory(data,sources.bookings) : null,
@@ -2385,7 +2479,7 @@
         localStorage.removeItem(assignmentPrefix+row.key);
     }
     observeCardDecisions(rows);
-    return {data,rows,pending,byKey,incomeCommands,refundHistory,stamp,transfers,fxRows,sources,fxReadFailed:!revolut};
+    return {data,rows,pending,byKey,incomeCommands,refundHistory,stamp,transfers,transferEvidence,fxRows,sources,fxReadFailed:!revolut};
   }
   function applyPublishedTargets(manual, published) {
     if (!Array.isArray(published.existingRows) || !Array.isArray(published.expenseSheets))
@@ -2400,7 +2494,7 @@
   function pendingIncome(state) {
     return (state.data.income?.rows || []).filter(row => {
       const command = state.incomeCommands.get(row.key);
-      return !row.ownCardTransfer && !row.incomeLinkPending && !row.entrustedBank && !row.tradeTransfer && !row.settledRedemption && !row.decision && !incomeReceiptActive(command);
+      return !row.internalTransfer && !row.ownCardTransfer && !row.incomeLinkPending && !row.entrustedBank && !row.tradeTransfer && !row.settledRedemption && !row.decision && !incomeReceiptActive(command);
     });
   }
   const formMethods = {
@@ -2637,6 +2731,7 @@
       row.decision||null,!!row.bridgeArchived,!!row.postedEvidence,!!row.bridgeBlocked,!!row.targetNeedsReview],targets]);
   }
   function submitAssignment(method,req,row,data,editorDraft){
+    if(row.internalTransfer)throw Error(row.internalTransfer);
     if (row.postedEvidence?.status==='SETTLED_OWN_TRANSFER') throw Error(ownTransferCaption);
     if (row.postedEvidence?.status==='SETTLED_ENTRUSTED_TRANSFER') throw Error('Przelew jest już rozliczony jako przekazanie środków powierzonych.');
     if (row.postedEvidence?.status==='SETTLED_CASH_WITHDRAWAL') throw Error('Wypłata jest już ujęta jako gotówka.');
@@ -2679,8 +2774,9 @@
       if(job.phase==='ready'){
         if(job.method==='krSaveDEV' && (!token || Date.now()>=expires))return;
         const guardedRow=JSON.parse(job.guard||'null')?.[0];
-        if(guardedRow?.[4]==='R1' && await ownTransferReserved(key,'outgoing')){
-          job.phase='error';job.message=ownTransferCaption;recordAssignment(job);return;
+        if(['R1','R2','R4'].includes(guardedRow?.[4])){
+          const reserved=await stopReservedAssignment(key,'outgoing');
+          if(reserved){job.phase='error';job.message=reserved;recordAssignment(job);return;}
         }
         if(guardedRow?.[4]==='R2' && (quick || ['pkDecideDevV1','ebQueueReviseDev'].includes(job.method)) && !guardedRow[6] && !guardedRow[8]){
           const evidence=await postedR2Payments([{...job.request,description:job.label,accountLabel:guardedRow[4],amountCents:guardedRow[1],date:guardedRow[2],currency:guardedRow[3]}]);
@@ -2957,15 +3053,18 @@
     if ((method==='ebListSectionsDev' || method==='ebQueueListDev') && !refreshEditor) {
       const snapshot=await phoneQueue();
       if (lastEditorData && Date.parse(snapshot.stamp)<lastEditorData.time) {
-        const settled=new Set(snapshot.rows.filter(r=>r.bridgeBlocked==='SETTLED_OWN_TRANSFER').map(r=>r.key));
-        if(lastEditorData.data.rows.some(r=>r.bridgeBlocked==='SETTLED_OWN_TRANSFER' && !settled.has(r.key)))return snapshot.data;
+        const neutral=r=>r.internalTransfer || r.bridgeBlocked==='SETTLED_OWN_TRANSFER';
+        const settled=new Set(snapshot.rows.filter(neutral).map(r=>r.key));
+        if(lastEditorData.data.rows.some(r=>neutral(r) && !settled.has(r.key)))return snapshot.data;
         await reconcileExpenseRows(lastEditorData.data.rows);
         return lastEditorData.data;
       }
       return snapshot.data;
     }
-    if(['ebQueueReviseDev','pkDecideDevV1'].includes(method) && await ownTransferReserved(args[0]?.key,'outgoing'))
-      throw Error(ownTransferCaption);
+    if(['ebQueueReviseDev','pkDecideDevV1'].includes(method)){
+      const reserved=await stopReservedAssignment(args[0]?.key,'outgoing');
+      if(reserved)throw Error(reserved);
+    }
     const write=formWrites.has(method);
     if (write && localStorage.getItem(receiptKey)) throw Error('Poprzedni zapis czeka na potwierdzenie. Wróć do formularza i sprawdź jego wynik.');
     const id=crypto.randomUUID();
@@ -3299,11 +3398,11 @@
           const body=make('div'), message=make('small','Wczytywanie…');panel.append(body);body.append(message);
           try {
             const receipts=(await queueSheets(trLabelsRange)).values||[];
-            const entries=state.transfers.filter(e=>e.cents>0);
+            const entries=state.transfers.filter(e=>e.cents>0 && e.phase!=='cancelled');
             for(const row of state.rows){
               if(row.bridgeBlocked!=='TRADE_REPUBLIC_TRANSFER')continue;
               const entry=identifyTradeTransfer(row,entries);
-              if(entry && !entries.some(e=>e.aliases.has(entry.id)))entries.push(entry);
+              if(entry && entry.phase!=='cancelled' && !entries.some(e=>e.aliases.has(entry.id)))entries.push(entry);
             }
             body.replaceChildren();
             if (!entries.length) body.append(make('p','Brak zasileń.'));
@@ -3339,6 +3438,7 @@
         const incomeEditors=keepEditors && income && !history
           ? new Map(Array.from(list.querySelectorAll('[data-fx-income]'),card=>[card.dataset.fxIncome,card])) : new Map();
         list.replaceChildren();
+        if(state.transferEvidence?.partial)list.append(make('p','Historia przelewów własnych jest częściowa. Wybierz „Odśwież”, aby pobrać najnowsze potwierdzenia.'));
         if(state.fxReadFailed)list.append(make('p','Nie udało się odczytać operacji w EUR. Wybierz „Odśwież”.'));
         if(history && state.fxRows?.some(r=>r.type.includes('→'))){
           const swaps=make('details');swaps.append(make('summary','Wymiany walut'));
@@ -3363,7 +3463,7 @@
         const visible = history?saved.filter(row=>{
           if(!query)return true;
           const d=row.decision || state.byKey.get(row.key)?.request || {};
-          const terms=[row.description,row.date,(row.amountCents/100).toFixed(2),row.postedEvidence?.target,d.sheetName,d.description,d.category,d.person];
+          const terms=[row.description,row.date,(row.amountCents/100).toFixed(2),row.postedEvidence?.target,row.internalTransfer,d.sheetName,d.description,d.category,d.person];
           for(const part of d.parts || d.splits || [d]){
             const target=targets.get(part.targetManualKey);
             terms.push(target?.picker?.group,target?.sectionName,target?.label,part.description,part.person,part.sheetName);
@@ -3386,6 +3486,7 @@
             continue;
           }
           if(history) {
+            if(row.internalTransfer){card.append(make('p',row.internalTransfer));list.append(card);continue;}
             if(row.bridgeBlocked==='SETTLED_OWN_TRANSFER'){card.append(make('p',ownTransferCaption));list.append(card);continue;}
             if(row.bridgeBlocked==='R2_LINK_REVIEW'){card.append(make('p','Trwa uzgadnianie przelewu z potwierdzeniem bankowym.'));list.append(card);continue;}
             if(row.bridgeBlocked==='IKZE_REVIEW'){card.append(make('p','Sprawdź zgodność alertu IKZE z rejestrem R2 i wcześniejszym przypisaniem.'));list.append(card);continue;}
@@ -3396,6 +3497,7 @@
             if(category)card.append(make('small',category));
           } else {
             card.querySelector('strong').tabIndex=-1;
+            if(row.transferReview)card.append(make('p',row.transferReview));
             if(command?.result)card.append(make('p',command.result));
             const save=make('button','Zapisz przypisanie');
             const ikze=BudgetPicker.ikzeOptions(state.data.existingRows,row);
@@ -3573,7 +3675,7 @@
         if(!data){pendingTab.textContent='Do przypisania';historyTab.textContent='Zapisane';list.append(make('p','Oczekiwanie na odczyt wpływów. Odśwież po następnym cyklu.'));return;}
         const unreflected=row=>!row.decision && incomeReceiptActive(state.incomeCommands.get(row.key));
         const pending=pendingIncome(state);
-        const saved=data.rows.filter(row=>row.ownCardTransfer||row.entrustedBank||row.tradeTransfer||row.settledRedemption||row.decision||unreflected(row));
+        const saved=data.rows.filter(row=>row.internalTransfer||row.ownCardTransfer||row.entrustedBank||row.tradeTransfer||row.settledRedemption||row.decision||unreflected(row));
         pendingTab.textContent='Do przypisania · '+pending.length;historyTab.textContent='Zapisane · '+saved.length;
         pendingTab.setAttribute('aria-pressed',String(!history));historyTab.setAttribute('aria-pressed',String(history));
         const visible=history?saved:pending;
@@ -3589,6 +3691,7 @@
           card.append(make('strong',row.merchant),make('b',new Intl.NumberFormat('pl-PL',{style:'currency',currency:row.currency||'PLN'}).format(row.amountCents/100)),make('small',row.date+' · '+row.account));
           if(row.fx){RevolutEUR.cardActions(revolutApi,card,row,state.data,fxSaved,onFxBusy);continue;}
           if(row.cardCredit){renderCardCredit(card,row);continue;}
+          if(row.internalTransfer){card.append(make('p',row.internalTransfer));continue;}
           if(row.ownCardTransfer){card.append(make('p',ownTransferCaption));continue;}
           if(row.entrustedBank){card.append(make('p','Środki powierzone · przekazano przelewem · poza budżetem'));continue;}
           if(row.tradeTransfer){card.append(make('p','Transfer z Trade Republic'));continue;}
@@ -3616,7 +3719,8 @@
             saving=true;save.disabled=true;
             const req={key:row.key,account:row.account,date:row.date,amountCents:row.amountCents,previous:row.decision||null,sheetName:category.value,description:desc.value.trim()};
             try {
-              if(row.account==='R2' && await ownTransferReserved(req.key,'incoming'))throw Error(ownTransferCaption);
+              const reserved=await stopReservedAssignment(req.key,'incoming');
+              if(reserved)throw Error(reserved);
               if(row.freshMailIncome && ordinaryR2Income(req.sheetName)){
                 await saveFreshMailIncome(req);
                 saving=false;history=true;window.dispatchEvent(new Event('budget-assignment-saved'));
@@ -3692,7 +3796,7 @@
     if (!badge || window.budgetViewerRole !== 'owner' || !gate.hidden) return;
     const tab = badge.closest('button');
     const count = pendingExpenses(snapshot).length + pendingIncome(snapshot).length;
-    const partial = snapshot.data.creditReadFailed || snapshot.fxReadFailed || !snapshot.data.income;
+    const partial = snapshot.data.creditReadFailed || snapshot.fxReadFailed || snapshot.transferEvidence?.partial || !snapshot.data.income;
     const label = (partial ? 'Widoczne operacje do przypisania: ' : 'Operacje do przypisania: ') + count;
     badge.hidden = count === 0;
     badge.textContent = count ? String(count) : '';

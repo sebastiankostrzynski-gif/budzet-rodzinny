@@ -78,6 +78,7 @@ const debit = key => ({key, date:day, amountCents:cents, accountLabel:'R1', curr
     guard:JSON.stringify([[card,cents,day,'PLN','R1']]),request:{key:'alerty24-queue|'+card}};
   Object.assign(ctx,{window:{budgetViewerRole:'owner'},navigator:{onLine:true},storedAssignment:()=>stale,
     recordAssignment:()=>{},queueRange:s=>s});
+  section('  async function stopReservedAssignment(', '  const ownTransferCaption');
   section('  async function deliverAssignment(', '  function runAssignment(');
   await ctx.deliverAssignment(stale.request.key);
   assert.equal(stale.phase,'error');assert.match(stale.message,/Transfer własny/);assert.equal(writes,0);
