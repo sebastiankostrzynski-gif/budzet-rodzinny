@@ -435,8 +435,8 @@
     return data.valueRanges.map(part=>part.values||[]);
   }
   const walletEvidenceRanges=[
-    "'Automat - status dostepu DEV'!H1:K2","'Rejestr wiadomości Erste TEST'!A2:H","'Rejestr wiadomości Erste TEST'!M2:M",
-    "'Kontrola alertów karty TEST'!A2:I","'Zwroty na kartę TEST'!A2:G","'Historia spłat karty TEST'!A2:E","'Trade Republic transfery TEST'!A2:J","'Zamknięcia rachunków'!H1:L"
+    "'Automat - status dostepu DEV'!H1:K2","'Rejestr wiadomości Erste TEST'!A2:H","'Rejestr wiadomości Erste TEST'!M2:O",
+    "'Kontrola alertów karty TEST'!A2:I","'Zwroty na kartę TEST'!A2:G","'Historia spłat karty TEST'!A2:F","'Trade Republic transfery TEST'!A2:J","'Spłaty karty DEV'!A2:G","'Zamknięcia rachunków'!H1:L"
   ];
   let walletProof;
   async function readWalletEvidence() {
@@ -449,8 +449,8 @@
         [ranges[index]]=await walletRanges([walletEvidenceRanges[index]]).catch(()=>[]);
       }
     }
-    const [checkpoint,messages,balances,controls,refunds,repayments,trade,owner]=ranges;
-    return {checkpoint,messages,balances,controls,refunds,repayments,trade,owner};
+    const [checkpoint,messages,balances,controls,refunds,repayments,trade,settlements,owner]=ranges;
+    return {checkpoint,messages,balances,controls,refunds,repayments,trade,settlements,owner};
   }
   async function walletTradeBalances(deposits) {
     const query=new URLSearchParams({ranges:deposits+'I37',
