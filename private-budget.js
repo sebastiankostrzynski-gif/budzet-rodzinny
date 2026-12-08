@@ -1107,12 +1107,64 @@
     for(const [key,count] of claims)if(count!==1)matches.delete(key);
     return matches;
   }
+  function entrustedBankPairs(handoffs,movements){
+    const gmail=id=>typeof id==='string' && /^[a-f0-9]{16}$/.test(id);
+    const bank=id=>typeof id==='string' && /^bank-n26\|(?:[^|\s]+\|)?\d{4}-\d{2}-\d{2}\/\d+\/\d+$/.test(id);
+    const canonical=id=>id && (String(id).startsWith('bank-n26|')?id:'bank-n26|'+id);
+    function identity(mail,proof,day,dir,cents){
+      const linked=movements.filter(m=>m[0]===mail);
+      if(linked.length!==1)return;
+      const [id,date,direction,amount,api]=linked[0],known=canonical(api);
+      if(r2Day(date)!==day||direction!==dir||amount!==cents||!gmail(id)||
+         (known&&!bank(known))||(proof&&(!bank(proof)||(known&&known!==proof))))return;
+      const confirmed=proof||known;
+      if(confirmed && movements.some(m=>m[0]!==id && canonical(m[4])===confirmed))return;
+      return ['external-mail|'+mail,confirmed].filter(Boolean);
+    }
+    const claims=new Map(),pairs=[];
+    for(const [index,row] of handoffs.entries()){
+      const [receipt,receivedOn,account,description,received,paidOn,paid,balance,bankOut,atm,mailOut,bankIn]=row;
+      // The same incoming payment or outgoing bank booking cannot settle two obligations.
+      for(const id of [receipt,mailOut,bankOut,bankIn].filter(Boolean))claims.set(id,(claims.get(id)||0)+1);
+      if(!mailOut || atm)continue;
+      const start=r2Day(receivedOn),end=r2Day(paidOn),cents=Math.round(received*100);
+      if(!gmail(receipt)||!gmail(mailOut)||receipt===mailOut||!bank(bankOut)||(bankIn&&!bank(bankIn))||
+         !/\bR2\b/.test(account)||typeof description!=='string'||!description.trim()||
+         !start||!end||end<start||balance!==0||typeof received!=='number'||received!==paid||
+         !Number.isSafeInteger(cents)||cents<=0||Math.abs(received*100-cents)>0.000001)continue;
+      const incoming=identity(receipt,bankIn,start,'CRDT',cents),outgoing=identity(mailOut,bankOut,end,'DBIT',cents);
+      if(!incoming || !outgoing || incoming.some(id=>outgoing.includes(id)))continue;
+      pairs.push({incoming,outgoing,start,end,cents,description,target:'Środki powierzone!G'+(index+2),
+        ids:[receipt,mailOut,bankOut,bankIn].filter(Boolean)});
+    }
+    return pairs.filter(p=>p.ids.every(id=>claims.get(id)===1));
+  }
+  function mergeEntrustedBankRows(data,pairs){
+    for(const {incoming,outgoing,start,end,cents,description,target} of pairs){
+      const income=data.income?.rows||[],credits=income.filter(r=>incoming.includes(r.key));
+      const debits=data.rows.filter(r=>outgoing.includes(r.key));
+      if(credits.some(r=>r.account!=='R2'||r.amountCents!==cents||(r.currency||'PLN')!=='PLN'||
+         (r.decision && r.decision.sheetName!=='Środki powierzone'))||
+         debits.some(r=>r.accountLabel!=='R2'||r.amountCents!==cents||(r.currency||'PLN')!=='PLN'||
+         r.decision||(r.postedEvidence && r.postedEvidence.status!=='SETTLED_ENTRUSTED_TRANSFER')))continue;
+      data.income ||= {rows:[],categories:[]};
+      const credit=credits.find(r=>r.key===incoming[0]) || credits[0] || {merchant:description};
+      Object.assign(credit,{key:incoming[0],account:'R2',currency:'PLN',date:start,amountCents:cents,entrustedBank:true});
+      data.income.rows=income.filter(r=>!incoming.includes(r.key)).concat(credit);
+      const debit=debits.find(r=>r.key===outgoing[0]) || debits[0] || {description,sourceLabel:'Bank'};
+      Object.assign(debit,{key:outgoing[0],accountLabel:'R2',currency:'PLN',date:end,amountCents:cents,
+        bridgeArchived:false,bridgeBlocked:null,postedEvidence:{status:'SETTLED_ENTRUSTED_TRANSFER',target,
+          amountCents:cents,caption:'Przekazanie środków powierzonych · poza budżetem'}});
+      data.rows=data.rows.filter(r=>!outgoing.includes(r.key)).concat(debit);
+    }
+  }
   async function postedR2Payments(rows, sources, allRows=rows){
     const read=(name,range='A2:G')=>queueSheets(encodeURIComponent("'"+name+"'!"+range)+'?valueRenderOption=UNFORMATTED_VALUE').then(response=>response.values||[]);
     const bankRows=rows.filter(r=>r.key?.startsWith('bank-n26|'));
+    const hasTransfers=bankRows.length || rows.some(r=>r.key?.startsWith('external-mail|'));
     const [ledger,links,external,handoffs,notices,cashAlerts]=await Promise.all([sources?.bookings || read('Automat konta R2 DEV'),read('Przelewy hipoteczne TEST'),
-      sources?.movements || (bankRows.length?read('Ruchy zewnętrzne R2 TEST'):[]),
-      sources?.handoffs || (bankRows.length?read('Środki powierzone','A2:J'):[]),
+      sources?.movements || (hasTransfers?read('Ruchy zewnętrzne R2 TEST'):[]),
+      sources?.handoffs || (hasTransfers?read('Środki powierzone','A2:L'):[]),
       sources?.notices || (bankRows.length?read('Rejestr wiadomości Erste TEST','A2:P'):[]),
       sources?.cashAlerts || (bankRows.length?read('Alerty bankomatowe TEST','A2:D'):[])]);
     const posted=new Map();
@@ -1129,6 +1181,10 @@
         typeof delivered!=='number' || delivered<=0 || received!==delivered || balance!==0 || posted.has(bankKey))continue;
       posted.set(bankKey,{status:'SETTLED_ENTRUSTED_CASH',target:'Środki powierzone!G'+(index+2),
         caption:'Przekazanie środków powierzonych · poza budżetem',amountCents:Math.round(delivered*100)});
+    }
+    for(const pair of entrustedBankPairs(handoffs,external)){
+      for(const key of pair.outgoing)if(!posted.has(key))posted.set(key,{status:'SETTLED_ENTRUSTED_TRANSFER',
+        target:pair.target,amountCents:pair.cents,caption:'Przekazanie środków powierzonych · poza budżetem'});
     }
     for(const [alert,,,cents,,status,bankKey] of links){
       const entry=posted.get('mortgage-mail|'+alert);
@@ -1941,7 +1997,7 @@
   }
   async function readPhoneQueue(positionScope) {
     const ranges=[queueRange('1:1'),queueRange('A2:D'),trLedgerRange,
-      ...["'Rejestr wiadomości Erste TEST'!A2:P","'Ruchy zewnętrzne R2 TEST'!A2:G","'Automat konta R2 DEV'!A2:G","'Środki powierzone'!A2:J"].map(encodeURIComponent)];
+      ...["'Rejestr wiadomości Erste TEST'!A2:P","'Ruchy zewnętrzne R2 TEST'!A2:G","'Automat konta R2 DEV'!A2:G","'Środki powierzone'!A2:L"].map(encodeURIComponent)];
     ranges.push(encodeURIComponent("'Automat karty DEV'!A9:G"),encodeURIComponent("'Alerty bankomatowe TEST'!A2:D"));
     const failedManual=assignments().filter(job=>job.method==='krSaveDEV' && job.phase==='error');
     if(failedManual.length)ranges.push(encodeURIComponent("'Konta ręczne DEV'!A3:A"));
@@ -1992,6 +2048,7 @@
     includeExternalDebitExceptions(data,sources,notices.values||[],byKey);
     mergeExternalMailDebits(data,sources,byKey);
     mergeR2SplitReceipts(data,sources);
+    mergeEntrustedBankRows(data,entrustedBankPairs(sources.handoffs,sources.movements));
     const rows = data.rows.filter(r => !r.bridgeArchived);
     const [refundHistory]=await Promise.all([
       credits?.some(c=>!c.decision) ? readRefundHistory(data,sources.bookings) : null,
@@ -2027,7 +2084,7 @@
   function pendingIncome(state) {
     return (state.data.income?.rows || []).filter(row => {
       const command = state.incomeCommands.get(row.key);
-      return !row.tradeTransfer && !row.settledRedemption && !row.decision && !incomeReceiptActive(command);
+      return !row.entrustedBank && !row.tradeTransfer && !row.settledRedemption && !row.decision && !incomeReceiptActive(command);
     });
   }
   const formMethods = {
@@ -2256,6 +2313,7 @@
       row.decision||null,!!row.bridgeArchived,!!row.postedEvidence,!!row.bridgeBlocked,!!row.targetNeedsReview],targets]);
   }
   function submitAssignment(method,req,row,data,editorDraft){
+    if (row.postedEvidence?.status==='SETTLED_ENTRUSTED_TRANSFER') throw Error('Przelew jest już rozliczony jako przekazanie środków powierzonych.');
     if (row.postedEvidence?.status==='SETTLED_CASH_WITHDRAWAL') throw Error('Wypłata jest już ujęta jako gotówka.');
     if (row.bridgeBlocked==='TRADE_REPUBLIC_TRANSFER') throw Error('To zasilenie Trade Republic.');
     const prev=storedAssignment(req.key);
@@ -3134,7 +3192,7 @@
         if(!data){pendingTab.textContent='Do przypisania';historyTab.textContent='Zapisane';list.append(make('p','Oczekiwanie na odczyt wpływów. Odśwież po następnym cyklu.'));return;}
         const unreflected=row=>!row.decision && incomeReceiptActive(state.incomeCommands.get(row.key));
         const pending=pendingIncome(state);
-        const saved=data.rows.filter(row=>row.tradeTransfer||row.settledRedemption||row.decision||unreflected(row));
+        const saved=data.rows.filter(row=>row.entrustedBank||row.tradeTransfer||row.settledRedemption||row.decision||unreflected(row));
         pendingTab.textContent='Do przypisania · '+pending.length;historyTab.textContent='Zapisane · '+saved.length;
         pendingTab.setAttribute('aria-pressed',String(!history));historyTab.setAttribute('aria-pressed',String(history));
         const visible=history?saved:pending;
@@ -3148,6 +3206,7 @@
           card.append(make('strong',row.merchant),make('b',new Intl.NumberFormat('pl-PL',{style:'currency',currency:row.currency||'PLN'}).format(row.amountCents/100)),make('small',row.date+' · '+row.account));
           if(row.fx){RevolutEUR.cardActions(revolutApi,card,row,state.data,fxSaved,onFxBusy);continue;}
           if(row.cardCredit){renderCardCredit(card,row);continue;}
+          if(row.entrustedBank){card.append(make('p','Środki powierzone · przekazano przelewem · poza budżetem'));continue;}
           if(row.tradeTransfer){card.append(make('p','Transfer z Trade Republic'));continue;}
           if(row.settledRedemption){card.append(make('p','Wykup obligacji · rozliczono'));continue;}
           if(unreflected(row) || (command && !command.result)){
