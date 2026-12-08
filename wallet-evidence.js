@@ -39,7 +39,7 @@ const WalletEvidence = (() => {
     return found.every(row=>JSON.stringify(row)===JSON.stringify(found[0])) ? found[0] : null;
   }
   function cardSourcesReady(sources) {
-    return ['messages','controls','refunds','repayments','trade'].every(key=>Array.isArray(sources[key]));
+    return ['messages','controls','refunds','repayments','trade','settlements'].every(key=>Array.isArray(sources[key]));
   }
   function bankId(value) {
     return typeof value==='string' ? value.replace(/^(?:bank-n26|api)\|/,'') : '';
@@ -58,12 +58,61 @@ const WalletEvidence = (() => {
     });
     return cents.every(v=>v===cents[0]) ? cents[0] : null;
   }
+  function booking(value) {
+    const key=bankId(value);
+    return /^[^|\s]+\|\d{4}-\d{2}-\d{2}\/\d+\/\d+$/.test(key)?key:'';
+  }
+  function confirmedBooking(records) {
+    if(!records || records[1]!=='POTWIERDZONE W API')return '';
+    return booking(records[2]);
+  }
+  function settlementProof(row,now) {
+    const debit=booking(row[0]),credit=booking(row[6]),recordedAt=instant(row[5]);
+    const debitDay=day(row[1]),creditDay=credit.split('|')[1]?.slice(0,10);
+    const cents=Math.round(row[2]*100);
+    if(row[3]!=='POSTED_TEST' || row[4]!=='R2 API + R1 API' || !debit || !credit ||
+       debit.split('|')[0]===credit.split('|')[0] || !Number.isFinite(row[2]) ||
+       !Number.isSafeInteger(cents) || cents<=0 || !Number.isFinite(recordedAt) || recordedAt>now ||
+       !/^\d{4}-\d{2}-\d{2}$/.test(debitDay) || debitDay>dateKey.format(now) || creditDay>dateKey.format(now))return null;
+    return {debit,credit,recordedAt,debitDay,creditDay,cents};
+  }
+  // A source debit is separate from proof that the issuer received the money. The distinct
+  // recipient booking and the original, later-dated source message establish one new credit.
+  function repayment(id,message,receipt,sources,now) {
+    const {repayments,settlements}=sources;
+    const matches=repayments.filter(p=>p[4]===id || p[3]==='MAIL:'+id);
+    if(!matches.length)return null;
+    const cents=message[6],date=day(message[2]);
+    const valid=matches.every(p=>(day(p[0])===date || day(p[5])===date) && Number.isFinite(p[1]) &&
+      Math.round(p[1]*100)===cents && ['Potwierdzona na karcie','Wysłana z R2'].includes(p[2]));
+    if(!valid)return {stage:'review'};
+    const debits=new Set(matches.map(p=>booking(p[3])).filter(Boolean));
+    const fromNotice=confirmedBooking(receipt);
+    if(fromNotice)debits.add(fromNotice);
+    if(debits.size>1)return {stage:'review'};
+    const [debit]=debits;
+    const settled=debit?settlements.filter(p=>booking(p[0])===debit):[];
+    if(!settled.length){
+      return {stage:matches.every(p=>p[2]==='Wysłana z R2')?'sent':'review'};
+    }
+    const proofs=settled.map(row=>settlementProof(row,now));
+    const first=proofs[0];
+    if(!first || !proofs.every(p=>p && p.credit===first.credit && p.cents===cents && p.debitDay>=date && p.creditDay>=date) ||
+       settlements.some(p=>booking(p[6])===first.credit && booking(p[0])!==debit) ||
+       repayments.some(p=>booking(p[3])===debit && p[4] && p[4]!==id))return {stage:'review'};
+    return {stage:'credited',credit:first.credit,recordedAt:Math.min(...proofs.map(p=>p.recordedAt))};
+  }
   function cardActivity(bank,sources,now) {
-    const {messages,controls,refunds,repayments,trade}=sources;
+    const {messages,controls,refunds,trade}=sources;
     if(!cardSourcesReady(sources))return null;
-    const holds=[],credits=[],sent=[],posted=[],seen=new Set(),bankRefs=new Map();
-    const byMessage=new Map(),byBank=new Map();
-    for(const message of messages){
+    const holds=[],credits=[],sent=[],posted=[],seen=new Set(),bankRefs=new Map(),cardCredits=new Map();
+    const byMessage=new Map(),byBank=new Map(),includedCredits=new Set();
+    for(const [i,message] of messages.entries()){
+      if(message[3]==='RACHUNEK' && message[4]==='CRDT' && message[5]==='R1' && message[7]==='PLN' &&
+         instant(message[1])<=bank.at){
+        const ref=confirmedBooking(sources.balances?.[i]);
+        if(ref)includedCredits.add(ref);
+      }
       if(!byMessage.has(message[0]))byMessage.set(message[0],[]);
       byMessage.get(message[0]).push(message);
     }
@@ -84,24 +133,35 @@ const WalletEvidence = (() => {
       if(bankRefs.has(ref) && bankRefs.get(ref)!==identity)bankRefs.set(ref,null);
       else bankRefs.set(ref,identity);
     }
-    for(const row of messages){
+    for(const [index,row] of messages.entries()){
       const [id,receipt,date,kind,direction,account,cents,currency]=row;
       const received=instant(receipt);
       if(!Number.isFinite(received)||received<=bank.at||received>now||currency!=='PLN')continue;
       if(kind==='RACHUNEK' && account==='R2' && direction==='DBIT'){
-        const matches=repayments.filter(p=>(p[4]===id || p[3]==='MAIL:'+id));
-        if(matches.length && mailId.test(id) && !seen.has(id) && matchingRow(messages,id) && Number.isSafeInteger(cents) &&
-           cents>0 && matches.every(p=>day(p[0])===day(date) && Number.isFinite(p[1]) &&
-             Math.round(p[1]*100)===cents && p[2]==='Wysłana z R2')){
-          sent.push({cents,received});seen.add(id);
+        if(!mailId.test(id) || !Number.isSafeInteger(cents) || cents<=0 || seen.has(id))continue;
+        const evidence=repayment(id,row,sources.balances?.[index],sources,now);
+        if(!evidence)continue;
+        seen.add(id);
+        if(!matchingRow(messages,id) || day(date)<dateKey.format(bank.at) || day(date)>dateKey.format(received) ||
+           evidence.stage==='review'){uncertain=true;continue;}
+        if(evidence.stage==='sent')sent.push({cents,received});
+        if(evidence.stage==='credited'){
+          // An older recipient receipt or an already published confirmed pair predates this baseline,
+          // even when the sender's notification was delivered late.
+          if(evidence.recordedAt<=bank.at || includedCredits.has(evidence.credit))continue;
+          const previous=cardCredits.get(evidence.credit);
+          if(previous && (previous.id!==id || previous.cents!==cents))uncertain=true;
+          else cardCredits.set(evidence.credit,{id,cents});
         }
         continue;
       }
       if(kind!=='KARTA'){
-        if(account==='R1' || kind==='GOTÓWKA')uncertain=true;
-        if(kind==='RACHUNEK' && account==='R1' && ['DBIT','CRDT'].includes(direction) &&
-           mailId.test(id) && matchingRow(messages,id) && !seen.has(id) && Number.isSafeInteger(cents) && cents>0){
-          posted.push((direction==='DBIT'?-1:1)*cents);seen.add(id);
+        if(account==='R1' || (kind==='GOTÓWKA' && !account)){
+          if(kind==='RACHUNEK' && ['DBIT','CRDT'].includes(direction) &&
+             mailId.test(id) && matchingRow(messages,id) && Number.isSafeInteger(cents) && cents>0){
+            if(!seen.has(id))posted.push({amount:(direction==='DBIT'?-1:1)*cents,ref:confirmedBooking(sources.balances?.[index])});
+            seen.add(id);
+          }else uncertain=true;
         }
         continue;
       }
@@ -146,19 +206,31 @@ const WalletEvidence = (() => {
         uncertain=true;
       }
     }
-    const after=holds.reduce((total,h)=>total-h.cents,Math.round(bank.available*100));
-    return {holds,credits,sent,posted,uncertain,estimate:!uncertain&&holds.length ? after/100:null};
+    const observedCredits=new Map();
+    for(const row of sources.settlements){
+      const p=settlementProof(row,now);
+      if(p && p.recordedAt>bank.at && p.creditDay>=dateKey.format(bank.at) &&
+         !includedCredits.has(p.credit) && !cardCredits.has(p.credit))observedCredits.set(p.credit,p.cents);
+    }
+    const credited=[...cardCredits.values()].map(p=>p.cents);
+    const otherPosted=posted.filter(p=>cardCredits.get(p.ref)?.cents!==p.amount && observedCredits.get(p.ref)!==p.amount).map(p=>p.amount);
+    if(otherPosted.length || observedCredits.size)uncertain=true;
+    const net=credited.reduce((total,c)=>total+c,0)-holds.reduce((total,h)=>total+h.cents,0);
+    const estimate=!uncertain && (holds.length || credited.length) ? (Math.round(bank.available*100)+net)/100:null;
+    return {holds,credits,sent,credited,unresolvedCredits:[...observedCredits.values()],posted:otherPosted,uncertain,estimate};
   }
   function cardRow(bank,sources,now) {
     const activity=cardActivity(bank,sources,now);
     const estimated=activity?.estimate!=null;
     const receiptTime=dateTime.format(bank.at);
-    const details=estimated ? ['Szacunek po blokadach z maili Erste','Potwierdzone dostępne: '+pln.format(bank.available)+', '+receiptTime]
+    const details=estimated ? [activity.credited.length?'Szacunek po operacjach na karcie':'Szacunek po blokadach z maili Erste','Potwierdzone dostępne: '+pln.format(bank.available)+', '+receiptTime]
       : [(bank.owner?'Dostępne, potwierdzone przez Ciebie w Erste, ':'Dostępne według Erste, ')+receiptTime];
     if(activity){
       if(sources.lastReadAt)details.push('Ostatni odczyt alertów: '+dateTime.format(sources.lastReadAt));
       if(activity.uncertain)details.push('Późniejsze operacje wymagają uzgodnienia');
       if(activity.holds.length)details.push('Blokady po odczycie: '+activity.holds.map(h=>'−'+pln.format(h.cents/100)).join(', '));
+      if(activity.credited.length)details.push('Spłaty potwierdzone po stronie karty: '+activity.credited.map(c=>'+'+pln.format(c/100)).join(', '));
+      if(activity.unresolvedCredits.length)details.push('Spłaty potwierdzone w API, do sprawdzenia względem ostatniego limitu: '+activity.unresolvedCredits.map(c=>'+'+pln.format(c/100)).join(', '));
       if(activity.credits.length)details.push('Alerty o zwrocie: '+activity.credits.map(h=>'+'+pln.format(h.cents/100)).join(', '));
       if(activity.posted.length)details.push('Ruchy na rachunku karty po odczycie: '+activity.posted.map(c=>(c<0?'−':'+')+pln.format(Math.abs(c)/100)).join(', '));
       if(activity.sent.length)details.push('Spłata wysłana po odczycie z konta głównego, oczekuje na potwierdzenie karty: '+activity.sent.map(h=>pln.format(h.cents/100)).join(', '));
