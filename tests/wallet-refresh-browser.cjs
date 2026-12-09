@@ -28,7 +28,7 @@ const bridge=`(() => {
   document.body.append(script);
 })();`;
 function windowBankData(state,serial){
-  if(state==='legacy')return [[],[],[],[],[],[],[],[],[]];
+  if(state==='legacy')return [[],[],[],[],[],[],[],[],[],[]];
   const id='eeeeeeeeeeeeeeee',mail='aaaaaaaaaaaaaaaa',paid='bbbbbbbbbbbbbbbb';
   const day=serial+1;
   const stamp=state==='newer'?'2032-02-29T23:13:01Z':'2032-02-29T23:05:01Z';
@@ -40,7 +40,7 @@ function windowBankData(state,serial){
     [[id,'2032-02-29T23:10:01Z',day,'KARTA','','',1050,'PLN'],
       [mail,'2032-02-29T23:12:00Z',day,'RACHUNEK','CRDT','R2',500,'PLN'],
       [paid,'2032-02-29T23:13:00Z',day,'RACHUNEK','DBIT','R2',1000,'PLN']],
-    [[],[9750],[8750]],[[id,'',day,1050,'R1','DO PRZYPISANIA']],[],[paidHistory],[],settled,state==='owner'?[
+    [[],[9750],[8750]],[[id,'',day,1050,'R1','DO PRZYPISANIA']],[],[paidHistory],[],settled,[],state==='owner'?[
       ['Potwierdzono (UTC)','Rachunek','Waluta','Dostępne środki','Źródło'],
       ['2032-02-29T23:14:00Z','R1','PLN',185.55,'Odczyt właściciela w Erste'],
       ['2032-02-29T23:14:00Z','R2','PLN',72.45,'Odczyt właściciela w Erste']]:[]

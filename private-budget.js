@@ -445,7 +445,7 @@
   }
   const walletEvidenceRanges=[
     "'Automat - status dostepu DEV'!H1:K2","'Rejestr wiadomości Erste TEST'!A2:L","'Rejestr wiadomości Erste TEST'!M2:P",
-    "'Kontrola alertów karty TEST'!A2:I","'Zwroty na kartę TEST'!A2:G","'Historia spłat karty TEST'!A2:F","'Trade Republic transfery TEST'!A2:J","'Spłaty karty DEV'!A2:G","'Zamknięcia rachunków'!H1:L"
+    "'Kontrola alertów karty TEST'!A2:I","'Zwroty na kartę TEST'!A2:G","'Historia spłat karty TEST'!A2:F","'Trade Republic transfery TEST'!A2:J","'Spłaty karty DEV'!A2:G","'Oszczednosci transfery DEV'!A2:H","'Zamknięcia rachunków'!H1:L"
   ];
   let walletProof;
   async function readWalletEvidence() {
@@ -458,8 +458,8 @@
         [ranges[index]]=await walletRanges([walletEvidenceRanges[index]]).catch(()=>[]);
       }
     }
-    const [checkpoint,messages,balances,controls,refunds,repayments,trade,settlements,owner]=ranges;
-    const common={checkpoint,controls,refunds,repayments,trade,settlements,owner};
+    const [checkpoint,messages,balances,controls,refunds,repayments,trade,settlements,savings,owner]=ranges;
+    const common={checkpoint,controls,refunds,repayments,trade,settlements,savings,owner};
     if(!messages || !balances)return {...common,messages,balances};
     const verified=WalletEvidence.canonicalNotices(messages.map((row,i)=>[...Array.from({length:12},(_,k)=>row[k]),...(balances[i]||[])]));
     return {...common,messages:verified.rows,balances:verified.rows.map(r=>r.slice(12)),conflictAccounts:verified.accounts};
