@@ -281,6 +281,29 @@ const WalletEvidence = (() => {
       mailId.test(r[0]) && instant(r[1])>latest.at && instant(r[1])<=now && day(r[2])>=mainDay(latest));
     return {...latest,later};
   }
+  function incomingAfterReceipt(sources,receipt,account,now) {
+    if(!receipt || !Array.isArray(sources.savings) || !Array.isArray(sources.messages))return [];
+    const entries=new Map(),conflicts=new Set(),found=[];
+    for(const row of sources.savings){
+      const id=[row[0],row[6]].find(value=>mailId.test(String(value||'')));
+      if(!id)continue;
+      const signature=JSON.stringify(Array.from({length:8},(_,i)=>row[i]??''));
+      if(entries.has(id) && entries.get(id).signature!==signature)conflicts.add(id);
+      else entries.set(id,{row,signature});
+    }
+    for(const [id,{row}] of entries){
+      if(conflicts.has(id) || row[7])continue;
+      const source=String(row[2]||'').split(' ')[0],target=String(row[3]||'').split(' ')[0];
+      if(target!==account || !['R2','R4'].includes(source) || source===target || !Number.isFinite(row[4]))continue;
+      const delta=Math.round(row[4]*100),cents=Math.abs(delta);
+      if(!Number.isSafeInteger(cents) || !cents || (target==='R4'?delta<0:delta>0))continue;
+      const debit=matchingRow(sources.messages,id),at=debit && instant(debit[1]);
+      if(!debit || debit[3]!=='RACHUNEK' || debit[4]!=='DBIT' || debit[5]!==source || debit[6]!==cents || debit[7]!=='PLN' ||
+          day(debit[2])!==day(row[1]) || !Number.isFinite(at) || at<=receipt.at || at>now || day(debit[2])<mainDay(receipt))continue;
+      found.push({id,cents,at});
+    }
+    return found;
+  }
   function apply(accounts,execution,bank,sources,now,receipt=mainReceipt(sources.messages,sources.balances,now),savingsReceipt=mainReceipt(sources.messages,sources.balances,now,null,null,'R4')) {
     const result=accounts.slice();
     const main=execution.filter(r=>r[0]==='konto wspólne');
@@ -293,7 +316,7 @@ const WalletEvidence = (() => {
     const mainMatch=r=>!r.currency || r.currency==='PLN';
     const isMain=r=>mainMatch(r) && /^Konto główne(?:\s+·|$)/i.test(r.name);
     const isCard=r=>mainMatch(r) && /^Karta kredytowa(?:\s+[·–-]|$)/i.test(r.name);
-    function applyAccount(matches,accountName,base,receipt){
+    function applyAccount(matches,accountName,base,receipt,account){
       const old=result.find(matches);
       if(!receipt && base==null)return;
       const parts=[old?.name||accountName];
@@ -304,7 +327,19 @@ const WalletEvidence = (() => {
         if(current || base==null){
           amount=bankAmount;
           parts.push((receipt.owner?'Saldo potwierdzone przez Ciebie w Erste, ':'Saldo po operacji z alertu Erste, ')+dateTime.format(receipt.at));
-          if(base!=null && Math.round(base*100)!==receipt.cents)parts.push('Saldo w budżecie: '+pln.format(base)+' (różnica do uzgodnienia)');
+          const incoming=incomingAfterReceipt(sources,receipt,account,now);
+          const incomingCents=incoming.reduce((sum,item)=>sum+item.cents,0);
+          if(base!=null && Math.round(base*100)!==receipt.cents){
+            // Explain only the exact, proven transit amount. Keep the older bank balance and time;
+            // a debit on a different account is never evidence of this account's newer bank balance.
+            if(incomingCents>0 && Math.round(base*100)===receipt.cents+incomingCents){
+              const notice=incoming.length===1 ? 'odebrano alert o własnym przelewie ' : 'odebrano alerty o przelewach własnych na łączną kwotę ';
+              parts.push('Po tym odczycie '+notice+pln.format(incomingCents/100)+' na to konto. Oczekiwanie na potwierdzenie wpływu');
+              parts.push('Saldo według budżetu po tym przelewie wynosi '+pln.format(base));
+            }else{
+              parts.push('Saldo w budżecie: '+pln.format(base)+' (różnica do uzgodnienia)');
+            }
+          }
         }else{
           parts.push('Saldo według budżetu po późniejszej operacji');
           parts.push((receipt.owner?'Ostatnie saldo potwierdzone przez Ciebie w Erste: ':'Ostatnie saldo z alertu Erste: ')+pln.format(bankAmount)+', '+dateTime.format(receipt.at));
@@ -312,11 +347,11 @@ const WalletEvidence = (() => {
       }
       replace(matches,{...old,name:parts.join(' · '),amount});
     }
-    applyAccount(isMain,'Konto główne',main.length===1&&Number.isFinite(main[0][1])?main[0][1]:null,receipt);
+    applyAccount(isMain,'Konto główne',main.length===1&&Number.isFinite(main[0][1])?main[0][1]:null,receipt,'R2');
     if(savingsReceipt){
       const isSavings=r=>mainMatch(r) && /^Konto oszczędnościowe(?:\s+·|$)/i.test(r.name);
       const base=result.find(isSavings)?.amount;
-      applyAccount(isSavings,'Konto oszczędnościowe',Number.isFinite(base)?base:null,savingsReceipt);
+      applyAccount(isSavings,'Konto oszczędnościowe',Number.isFinite(base)?base:null,savingsReceipt,'R4');
     }
     if(bank)replace(isCard,cardRow(bank,sources,now));
     else{
