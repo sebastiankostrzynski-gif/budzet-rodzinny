@@ -28,7 +28,7 @@ const bridge=`(() => {
   document.body.append(script);
 })();`;
 function windowBankData(state,serial){
-  if(state==='legacy')return [[],[],[],[],[],[],[],[],[],[]];
+  if(state==='legacy')return [[],[],[],[],[],[],[],[],[],[],[]];
   const id='eeeeeeeeeeeeeeee',mail='aaaaaaaaaaaaaaaa',paid='bbbbbbbbbbbbbbbb';
   const day=serial+1;
   const stamp=state==='newer'?'2032-02-29T23:13:01Z':'2032-02-29T23:05:01Z';
@@ -40,12 +40,18 @@ function windowBankData(state,serial){
     [[id,'2032-02-29T23:10:01Z',day,'KARTA','','',1050,'PLN'],
       [mail,'2032-02-29T23:12:00Z',day,'RACHUNEK','CRDT','R2',500,'PLN'],
       [paid,'2032-02-29T23:13:00Z',day,'RACHUNEK','DBIT','R2',1000,'PLN']],
-    [[],[9750],[8750]],[[id,'',day,1050,'R1','DO PRZYPISANIA']],[],[paidHistory],[],settled,[],state==='owner'?[
+    [[],[9750],[8750]],[[id,'',day,1050,'R1','DO PRZYPISANIA']],[],[paidHistory],[],settled,[],[],state==='owner'?[
       ['Potwierdzono (UTC)','Rachunek','Waluta','Dostępne środki','Źródło'],
       ['2032-02-29T23:14:00Z','R1','PLN',185.55,'Odczyt właściciela w Erste'],
       ['2032-02-29T23:14:00Z','R2','PLN',72.45,'Odczyt właściciela w Erste']]:[]
   ];
 }
+const walletSourceRanges=[
+  "'Automat - status dostepu DEV'!H1:K2","'Rejestr wiadomości Erste TEST'!A2:L","'Rejestr wiadomości Erste TEST'!M2:P",
+  "'Kontrola alertów karty TEST'!A2:I","'Zwroty na kartę TEST'!A2:G","'Historia spłat karty TEST'!A2:F",
+  "'Trade Republic transfery TEST'!A2:J","'Spłaty karty DEV'!A2:G","'Oszczednosci transfery DEV'!A2:H",
+  "'Transfery Select TEST'!A1:J","'Zamknięcia rachunków'!H1:L"
+];
 (async()=>{
   const browser=await chromium.launch({executablePath:process.env.CHROMIUM,args:['--no-sandbox']});
   try{
@@ -66,9 +72,13 @@ function windowBankData(state,serial){
         const ranges=url.searchParams.getAll('ranges');
         if(ranges[0]?.includes('status dostepu')){
           if(bankState==='partialEvidence' && ranges.length>1)return route.fulfill({status:503,json:{}});
-
+          if(bankState==='missingSelect' && ranges.includes("'Transfery Select TEST'!A1:J"))return route.fulfill({status:400,json:{error:'Missing Select register'}});
           const sources=windowBankData(bankState,serial);
-          return route.fulfill({json:{valueRanges:sources.slice(0,ranges.length).map(values=>({values}))}});
+          return route.fulfill({json:{valueRanges:ranges.map(range=>{
+            const index=walletSourceRanges.indexOf(range);
+            assert(index>=0,'A wallet source must have a matching fixture');
+            return {values:sources[index]};
+          })}});
         }
         if(ranges[0]?.includes("Zamknięcia rachunków'!H1:L"))return route.fulfill({json:{valueRanges:[{values:[]}]}});
         if(url.searchParams.has('fields'))return route.fulfill({json:{sheets:[{data:[{rowData:[{values:[{
@@ -105,6 +115,10 @@ function windowBankData(state,serial){
     assert.match(await amount('Karta kredytowa'),/114,50/);
     assert.match(await row('Karta kredytowa').innerText(),/Potwierdzone dostępne: 125,00/);
     assert.match(await row('Karta kredytowa').innerText(),/oczekuje na potwierdzenie karty: 10,00/);
+    bankState='missingSelect';
+    await refresh.click();await status.filter({hasText:/^Odczyt z /}).waitFor();
+    assert.match(await amount('Konto główne'),/87,50/);
+    assert.match(await amount('Karta kredytowa'),/114,50/);
     bankState='partialEvidence';
     await refresh.click();
     await row('Karta kredytowa').locator('small').filter({hasText:'Ostatni odczyt alertów'}).waitFor();
