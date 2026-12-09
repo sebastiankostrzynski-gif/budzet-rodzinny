@@ -238,12 +238,12 @@ const WalletEvidence = (() => {
     return {name:'Karta kredytowa · '+details.join(' · '),amount:estimated?activity.estimate:bank.available,bankAt:bank.at};
   }
   function mainDay(receipt) { return receipt.owner?dateKey.format(receipt.at):day(receipt.row[2]); }
-  function mainReceipt(messages,balances,now,owner,previous) {
+  function mainReceipt(messages,balances,now,owner,previous,account='R2') {
     if(!Array.isArray(messages)||!Array.isArray(balances)){
       return owner && (!previous || owner.at>previous.at) ? owner : previous||null;
     }
     const found=messages.map((row,index)=>({row,cents:balances[index]?.[0],at:instant(row[1])}))
-      .filter(({row,cents,at})=>row[3]==='RACHUNEK' && row[5]==='R2' && row[7]==='PLN' &&
+      .filter(({row,cents,at})=>row[3]==='RACHUNEK' && row[5]===account && row[7]==='PLN' &&
         ['CRDT','DBIT'].includes(row[4]) && mailId.test(row[0]) && Number.isSafeInteger(cents) && at<=now);
     if(owner)found.push(owner);
     if(previous)found.push(previous);
@@ -253,11 +253,11 @@ const WalletEvidence = (() => {
     if(!eligible.length)return null;
     const latest=eligible.reduce((a,b)=>mainDay(a)===mainDay(b) ? (a.at>=b.at?a:b) : (mainDay(a)>mainDay(b)?a:b));
     if(found.some(f=>f.at===latest.at && f.cents!==latest.cents))return null;
-    const later=(previous?.at===latest.at && previous.later) || messages.some(r=>r[3]==='RACHUNEK' && r[5]==='R2' && r[7]==='PLN' &&
+    const later=(previous?.at===latest.at && previous.later) || messages.some(r=>r[3]==='RACHUNEK' && r[5]===account && r[7]==='PLN' &&
       mailId.test(r[0]) && instant(r[1])>latest.at && instant(r[1])<=now && day(r[2])>=mainDay(latest));
     return {...latest,later};
   }
-  function apply(accounts,execution,bank,sources,now,receipt=mainReceipt(sources.messages,sources.balances,now)) {
+  function apply(accounts,execution,bank,sources,now,receipt=mainReceipt(sources.messages,sources.balances,now),savingsReceipt=mainReceipt(sources.messages,sources.balances,now,null,null,'R4')) {
     const result=accounts.slice();
     const main=execution.filter(r=>r[0]==='konto wspólne');
     function replace(matches,row) {
@@ -269,24 +269,30 @@ const WalletEvidence = (() => {
     const mainMatch=r=>!r.currency || r.currency==='PLN';
     const isMain=r=>mainMatch(r) && /^Konto główne(?:\s+·|$)/i.test(r.name);
     const isCard=r=>mainMatch(r) && /^Karta kredytowa(?:\s+[·–-]|$)/i.test(r.name);
-    const base=main.length===1&&Number.isFinite(main[0][1])?main[0][1]:null;
-    const old=result.find(isMain);
-    if(base!=null || receipt){
-      const parts=[old?.name||'Konto główne'];
+    function applyAccount(matches,accountName,base,receipt){
+      const old=result.find(matches);
+      if(!receipt && base==null)return;
+      const parts=[old?.name||accountName];
       let amount=base;
       if(receipt){
         const bankAmount=receipt.cents/100;
         const current=!receipt.later;
         if(current || base==null){
           amount=bankAmount;
-          parts.push((receipt.owner?'Saldo potwierdzone przez Ciebie w Erste, ':'Saldo według Erste, ')+dateTime.format(receipt.at));
+          parts.push((receipt.owner?'Saldo potwierdzone przez Ciebie w Erste, ':'Saldo po operacji z alertu Erste, ')+dateTime.format(receipt.at));
           if(base!=null && Math.round(base*100)!==receipt.cents)parts.push('Saldo w budżecie: '+pln.format(base)+' (różnica do uzgodnienia)');
         }else{
           parts.push('Saldo według budżetu po późniejszej operacji');
           parts.push((receipt.owner?'Ostatnie saldo potwierdzone przez Ciebie w Erste: ':'Ostatnie saldo z alertu Erste: ')+pln.format(bankAmount)+', '+dateTime.format(receipt.at));
         }
       }
-      replace(isMain,{...old,name:parts.join(' · '),amount});
+      replace(matches,{...old,name:parts.join(' · '),amount});
+    }
+    applyAccount(isMain,'Konto główne',main.length===1&&Number.isFinite(main[0][1])?main[0][1]:null,receipt);
+    if(savingsReceipt){
+      const isSavings=r=>mainMatch(r) && /^Konto oszczędnościowe(?:\s+·|$)/i.test(r.name);
+      const base=result.find(isSavings)?.amount;
+      applyAccount(isSavings,'Konto oszczędnościowe',Number.isFinite(base)?base:null,savingsReceipt);
     }
     if(bank)replace(isCard,cardRow(bank,sources,now));
     else{

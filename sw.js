@@ -1,4 +1,4 @@
-const SHELL_CACHE = 'budzet-rodzinny-shell-r2-settlement-v1';
+const SHELL_CACHE = 'budzet-rodzinny-shell-phone-audit-v1';
 const RUNTIME_CACHE = 'budzet-rodzinny-runtime-v8';
 
 const APP_SHELL = [
@@ -26,7 +26,7 @@ self.addEventListener('install', event => {
   event.waitUntil((async () => {
     const cache = await caches.open(SHELL_CACHE);
 
-    // index.html jest jedynym krytycznym plikiem. Ikony/manifest nie mogą
+    // Kod aplikacji musi być kompletny. Ikony/manifest nie mogą
     // zablokować instalacji nowej wersji, gdy chwilowo zwrócą błąd CDN/GitHub.
     const criticalUrl = new URL('./index.html', self.registration.scope).href;
     const criticalResponse = await fetch(
@@ -41,7 +41,7 @@ self.addEventListener('install', event => {
     const authResponse = await fetch(authUrl, {cache:'no-store'});
     if (!authResponse.ok) throw new Error('Nie udało się pobrać modułu logowania.');
     await cache.put(authUrl,authResponse);
-    await Promise.all(['new-loans.js','budget-plan.js','budget-picker.js','finance-ui.css','income-reconciliation.js','internal-transfers.js','wallet-evidence.js','revolut-eur.js'].map(async name=>{
+    await Promise.all(['new-loans.js','budget-plan.js','budget-picker.js','finance-ui.css','phone-client.js','income-reconciliation.js','internal-transfers.js','wallet-evidence.js','revolut-eur.js'].map(async name=>{
       const url=new URL(name,self.registration.scope);
       const asset=await fetch(url,{cache:'no-store'});
       if(!asset.ok)throw Error('Nie udało się przygotować aplikacji.');
@@ -61,7 +61,7 @@ self.addEventListener('install', event => {
     await cache.put(criticalUrl, themedShell.clone());
     await cache.put(self.registration.scope, themedShell);
 
-    const optionalPaths = APP_SHELL.filter(path => !['./index.html','./','./new-loans.js','./budget-plan.js','./budget-picker.js','./finance-ui.css','./income-reconciliation.js','./internal-transfers.js','./revolut-eur.js'].includes(path));
+    const optionalPaths = APP_SHELL.filter(path => !['./index.html','./','./new-loans.js','./budget-plan.js','./budget-picker.js','./finance-ui.css','./income-reconciliation.js', './internal-transfers.js','./wallet-evidence.js','./revolut-eur.js'].includes(path));
     await Promise.all(
       optionalPaths.map(async path => {
         try {
@@ -79,6 +79,10 @@ self.addEventListener('install', event => {
     );
   })());
   self.skipWaiting();
+});
+
+self.addEventListener('message', event => {
+  if (event.data==='budget-shell-version' && event.ports[0])event.ports[0].postMessage(SHELL_CACHE);
 });
 
 self.addEventListener('activate', event => {

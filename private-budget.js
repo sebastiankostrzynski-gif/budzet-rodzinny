@@ -3,7 +3,16 @@
   const endpoint = 'https://script.googleapis.com/v1/scripts/AKfycbxJ3Y1YJVX-PdJ0Nn68KuHCBFmX0t2Nl8xbubKF4WflS-7uXlilJKxCDpHsc5jL9RGsTA:run';
   const clientId = '346154367588-kd2si4cjh6hgelh9jhujbiph73e67l5m.apps.googleusercontent.com';
   const testFileId = '1ZgQJZ6_7BzwhBtRZMAP5UdVuPi0ynDYPmkDZNU3PWMo';
-  if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').then(r=>r.update()).catch(()=>{});
+  const clientView=BudgetPhoneClient.start({
+    isOwner:()=>window.budgetViewerRole==='owner' && gate.hidden && Boolean(token) && Date.now()<expires,
+    canReload:()=>Boolean(document.querySelector('#app #budget-refresh')) && !document.querySelector('dialog[open]') &&
+      !Array.from(document.querySelectorAll('iframe')).some(frame=>frame.getBoundingClientRect().height>10) &&
+      !document.activeElement?.matches('input,textarea,select,[contenteditable=true]') &&
+      !assignments().some(j=>j.phase!=='confirmed' && j.phase!=='error'),
+    append:row=>queueSheets(encodeURIComponent("'Stan aplikacji iPhone'!A:R")+':append?valueInputOption=RAW&insertDataOption=INSERT_ROWS',
+      {method:'POST',body:JSON.stringify({values:[row]})})
+  });
+  window.budgetPhoneWallet=clientView.wallet;
   const gate = document.getElementById('budget-login');
   const status = gate.querySelector('[role=status]');
   const button = gate.querySelector('button');
@@ -629,6 +638,8 @@
       const ownerMain=WalletEvidence.ownerReceipt(sources.owner,'R2',Date.now());
       const main=WalletEvidence.mainReceipt(sources.messages,sources.balances,Date.now(),ownerMain,walletProof.main);
       if(main)walletProof.main=main;
+      const savings=WalletEvidence.mainReceipt(sources.messages,sources.balances,Date.now(),null,walletProof.savings,'R4');
+      if(savings)walletProof.savings=savings;
       // A partial Sheets failure can still supply a bank checkpoint. Preserve previously verified
       // movements for this session and recompute them against the newest available checkpoint.
       let activity=sources;
@@ -636,7 +647,7 @@
       else if(walletProof.activity)activity=walletProof.activity;
       const accounts=data.source==='workbook'?data.accounts:mergeWalletEuroBalances(execution,data.accounts);
       const sourceRows=data.source==='workbook' ? [['konto wspólne',accounts.find(row=>/^Konto główne(?: ·|$)/.test(row.name))?.amount]] : execution;
-      return {...data,walletVerified:true,accounts:WalletEvidence.apply(accounts,sourceRows,walletProof.bank,activity,Date.now(),walletProof.main)};
+      return {...data,walletVerified:true,accounts:WalletEvidence.apply(accounts,sourceRows,walletProof.bank,activity,Date.now(),main,savings)};
     }
     if (method==='getBudgetEntries' && args[0]==='Wpływy') {
       const [,year,month]=args;
@@ -1123,6 +1134,14 @@
       return new Date((value - 25569) * 86400000).toISOString().slice(0,10);
     return /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : '';
   }
+  function operationMonths(data) {
+    return new Set([...data.existingRows.map(row=>row.month),...(data.bridge?.unavailableBudgetMonths||[])]);
+  }
+  function unavailableBudget(data,row) {
+    const month=row.date?.slice(0,7);
+    if(!data.bridge?.unavailableBudgetMonths?.includes(month))return '';
+    return 'Brak budżetu za '+month+'. Operacja czeka na udostępnienie budżetu za ten miesiąc.';
+  }
   function ikzeAddress(target) {
     const parts = /^test-target\|(\d+)\|(\d+)\|(\d{4}-\d{2})$/.exec(target.key);
     if (!parts || target.month !== parts[3]) return '';
@@ -1154,7 +1173,7 @@
       if (bank) index(bankOwners,bank,n[0]);
     }
     for (const m of movements) if (m[4]) index(bankOwners,bankKey(m[4]),m[0]);
-    const months = new Set(data.existingRows.map(t=>t.month));
+    const months = operationMonths(data);
     for (const n of notices) {
       const [id,,,type,dir,account,cents,currency] = n, date = r2Day(n[2]);
       if (!/^[a-f0-9]{16}$/.test(id) || type!=='RACHUNEK' || dir!=='DBIT' || account!=='R2' ||
@@ -1850,7 +1869,7 @@
   // amount alone cannot distinguish a shop purchase from a transfer or refund.
   function mergeCurrentCardPurchases(data,sources,purchases,controls,credits,transfers,commands){
     if(!Array.isArray(controls)||!Array.isArray(credits))return;
-    const months=new Set(data.existingRows.map(r=>r.month));
+    const months=operationMonths(data);
     const bankKey=id=>id&&'bank-n26|'+String(id).replace(/^bank-n26\|/,'');
     const candidates=purchases.filter(p=>p.source==='ALERTY24_EMAIL' && p.accountLabel==='R1' &&
       p.originGroup==='cardCandidates' && p.direction==='DBIT' && p.currency==='PLN' &&
@@ -1889,7 +1908,7 @@
     }
   }
   function includeExternalDebitExceptions(data,sources,notices,commands){
-    const months=new Set(data.existingRows.map(t=>t.month));
+    const months=operationMonths(data);
     const known=new Set(data.rows.map(row=>row.key));
     for(const entry of data.bridge?.exceptions||[]){
       if(entry.source!=='API'||entry.reason!=='TECHNICZNA_OPERACJA_DO_SPRAWDZENIA'||entry.account!=='R2'||
@@ -1910,7 +1929,7 @@
     }
   }
   function mergeExternalMailDebits(data,sources,commands){
-    const months=new Set(data.existingRows.map(t=>t.month));
+    const months=operationMonths(data);
     const cash=new Set(sources.cashAlerts.map(r=>r[0]));
     const posted=new Map(sources.bookings.map(b=>[b[0],b]));
     const bankKey=id=>id && 'bank-n26|'+String(id).replace(/^bank-n26\|/,'');
@@ -1979,7 +1998,7 @@
     }
   }
   function mergeR2SplitReceipts(data,sources){
-    const months=new Set(data.existingRows.map(t=>t.month));
+    const months=operationMonths(data);
     for(const [key,day,label,status,amount,target,source] of sources.bookings){
       const date=r2Day(day), cents=Math.round(amount*100);
       if(!['R2_SPLIT_V1','R2_RECURRING_MAIL_V1'].includes(source)||status!=='POSTED_TEST_R2'||!target||!Number.isSafeInteger(cents)||!months.has(date.slice(0,7)))continue;
@@ -2514,7 +2533,14 @@
       data.existingRows=data.existingRows.map(row=>({...row,picker:expenseCatalog(row)}));
     return data;
   }
+  let phoneReadNumber=0;
+  function olderQueue(next,old){
+    if(!old)return false;
+    const a=Date.parse(next.stamp),b=Date.parse(old.stamp);
+    return !Number.isFinite(a) || a<b || (a===b && next.readNumber<old.readNumber);
+  }
   async function readPhoneQueue(positionScope) {
+    const readNumber=++phoneReadNumber;
     const ranges=[queueRange('1:1'),queueRange('A2:D'),trLedgerRange,
       ...["'Rejestr wiadomości Erste TEST'!A2:P","'Ruchy zewnętrzne R2 TEST'!A2:G","'Automat konta R2 DEV'!A2:G","'Środki powierzone'!A2:L"].map(encodeURIComponent)];
     ranges.push(encodeURIComponent("'Automat karty DEV'!A9:I"),encodeURIComponent("'Alerty bankomatowe TEST'!A2:D"),
@@ -2539,7 +2565,7 @@
     if(failedManual.length && manualLedger)confirmPostedManual(failedManual,manualLedger.values||[]);
     const transfers=tradeLedgerEntries(trLedger.values);
     const [tag, stamp, parts, ...chunks] = snapshot.values[0];
-    if (tag !== 'QUEUE_V1' || !Number.isInteger(+parts) || +parts < 1 || chunks.length < +parts)
+    if (tag !== 'QUEUE_V1' || !Number.isFinite(Date.parse(stamp)) || !Number.isInteger(+parts) || +parts < 1 || chunks.length < +parts)
       throw Error('Niepełny odczyt kolejki.');
     const bytes = Uint8Array.from(atob(chunks.slice(0,+parts).join('')), c => c.charCodeAt(0));
     const data = await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).json();
@@ -2562,7 +2588,7 @@
       const technical=new Set((data.bridge?.technical || []).map(r=>String(r.key).replace(/^(bank-n26|external-mail)\|/,'')));
       const salaryMarkers=salary && new Set((salary.values || []).flat().flatMap(cell=>String(cell).match(/PAY_[\w-]+=/g) || []));
       data.income.rows=mergeMailIncome(data.income,{notices:notices.values || [],movements:sourceMovements,
-        receipts:incomeLedger.values || [],months:new Set(data.existingRows.map(t=>t.month)),technical,salaryMarkers},incomeCommands,r2Day);
+        receipts:incomeLedger.values || [],months:operationMonths(data),technical,salaryMarkers},incomeCommands,r2Day);
       for(const row of data.income.rows) if(identifyTradeTransfer(row,transfers,true)) row.tradeTransfer=true;
       await markSettledRedemptions(data.income.rows);
       data.income.rows = [...fxRows.filter(r=>r.type==='Wpływ'),
@@ -2601,7 +2627,7 @@
         localStorage.removeItem(assignmentPrefix+row.key);
     }
     observeCardDecisions(rows);
-    return {data,rows,pending,byKey,incomeCommands,refundHistory,stamp,transfers,transferEvidence,fxRows,sources,fxReadFailed:!revolut};
+    return {readNumber,data,rows,pending,byKey,incomeCommands,refundHistory,stamp,transfers,transferEvidence,fxRows,sources,fxReadFailed:!revolut};
   }
   function applyPublishedTargets(manual, published) {
     if (!Array.isArray(published.existingRows) || !Array.isArray(published.expenseSheets))
@@ -3294,11 +3320,16 @@
 
   // Read the balance, control formula and posting registers together. A phone
   // publication can predate a receipt or contain an alert not yet counted in R2.
+  function settlementPeriod() {
+    const current=new Intl.DateTimeFormat('sv-SE',{year:'numeric',month:'2-digit',timeZone:'Europe/Warsaw'}).format(new Date());
+    return current;
+  }
   async function settlementFromRegisters(state,candidates) {
-    const budget='Wykonanie 2026', salary='T1 Wynagrodzenia', moves='Ruchy zewnętrzne R2 TEST';
+    const month=settlementPeriod(),budget='Wykonanie '+month.slice(0,4), salary='T1 Wynagrodzenia', moves='Ruchy zewnętrzne R2 TEST';
+    const column=String.fromCharCode(65+Number(month.slice(5)));
     const bookings='Automat konta R2 DEV', income='Księgowania wpływów TEST V4', cash='Alerty bankomatowe TEST';
     const query=new URLSearchParams({fields:'sheets(properties(title),data(startRow,rowData(values(effectiveValue,userEnteredValue/formulaValue))))'});
-    for(const [name,range] of [[budget,'U28'],[budget,'U47'],[salary,'M3:M6'],[moves,'A2:G'],[bookings,'A2:A'],[income,'A2:A'],[cash,'A2:A']])
+    for(const [name,range] of [[budget,'U28'],[budget,'U47'],[salary,column+'3:'+column+'6'],[moves,'A2:G'],[bookings,'A2:A'],[income,'A2:A'],[cash,'A2:A']])
       query.append('ranges',"'"+name+"'!"+range);
     const result=await portfolioRequest('?'+query);
     const grid=(title,row)=>result.sheets?.find(sh=>sh.properties?.title===title)?.data?.find(g=>g.startRow===row-1);
@@ -3311,9 +3342,9 @@
     const period=r2Day(value(salaryRows[0]?.values?.[0])).slice(0,7);
     const payroll=salaryRows[3]?.values?.[0];
     const formula=String(cell(budget,28)?.userEnteredValue?.formulaValue||'').replace(/\$/g,'');
-    if(!period || !Number.isFinite(value(cell(budget,28))) ||
+    if(period!==month || !Number.isFinite(value(cell(budget,28))) ||
        !/^=U44-\(O47-'Automat karty DEV'!B7\)$/i.test(String(control.userEnteredValue?.formulaValue||'').replace(/\$/g,'')) ||
-       !["'Ruchy zewnętrzne R2 TEST'!A2:A","'T1 Wynagrodzenia'!M3","'T1 Wynagrodzenia'!M6",'POSTED_TEST_R2','-cents',';0;cents'].every(
+       !["'Ruchy zewnętrzne R2 TEST'!A2:A","'T1 Wynagrodzenia'!"+column+'3',"'T1 Wynagrodzenia'!"+column+'6','POSTED_TEST_R2','-cents',';0;cents'].every(
          term=>formula.replace(/,/g,';').includes(term)))return readings;
     if(![moves,bookings,income,cash].every(name=>grid(name,2)))return readings;
     const rows=name=>(grid(name,2).rowData||[]).map(r=>(r.values||[]).map(value));
@@ -3367,21 +3398,24 @@
     const title = panel.querySelector('.u47-title');
     const time = panel.querySelector('time');
     const button = panel.querySelector('button');
-    let dirty=false;
-    async function read() {
+    let dirty=false,nextSnapshot;
+    async function read(event) {
+      if(event?.detail?.snapshot)nextSnapshot=event.detail.snapshot;
       if (button.disabled){dirty=true;return;}
+      const supplied=nextSnapshot;nextSnapshot=null;
       dirty=false;
       button.disabled = true;
       panel.setAttribute('aria-busy','true');
       button.textContent = 'Odświeżanie…';
       try {
-        let resolution;
+        let resolution,queue=supplied;
         try{
-          const queue=await phoneQueue(), candidates=settlementCandidates(queue);
+          queue ||= await phoneQueue();
+          const candidates=settlementCandidates(queue);
           if(candidates.length)resolution=await settlementFromRegisters(queue,candidates);
         }catch{/* The raw control remains available if evidence cannot be read. */}
         if(!resolution){
-          const range=encodeURIComponent("'Wykonanie 2026'!U47");
+          const range=encodeURIComponent("'Wykonanie "+settlementPeriod().slice(0,4)+"'!U47");
           const result=await queueSheets(range+'?valueRenderOption=UNFORMATTED_VALUE');
           resolution={value:result.values?.[0]?.[0],items:[]};
         }
@@ -3391,6 +3425,7 @@
         const pending=resolution.items.reduce((sum,item)=>sum+item.cents,0);
         const residual=cents-pending;
         const state=residual!==0?'difference':resolution.items.length?'pending':'ok';
+        Object.assign(panel.dataset,{raw:cents,explained:pending,residual});
         if(state!==panel.dataset.state)panel.open=state!=='ok';
         panel.dataset.state=state;
         const format=n=>(n/100).toLocaleString('pl-PL',{style:'currency',currency:'PLN',useGrouping:true});
@@ -3416,6 +3451,7 @@
         button.disabled = false;
         button.textContent = 'Odśwież';
         panel.setAttribute('aria-busy','false');
+        panel.dispatchEvent(new Event('budget-control-rendered',{bubbles:true}));
         if(dirty && panel.isConnected)read();
       }
     }
@@ -3541,12 +3577,19 @@
         const seq=++generation;
         const read=event.detail?.snapshot?Promise.resolve(event.detail.snapshot):phoneQueue();
         read.then(next=>{
-          if(seq!==generation || !root.contains(progressNote))return;
+          if(seq!==generation || !root.contains(progressNote) || olderQueue(next,state))return;
           state=next;render(true);followPosting(next);refreshExpenseCount(next);
         }).catch(()=>{});
       }
       window.addEventListener('budget-assignment-saved',onConfirmed);
       let income=false;
+      function reportView(){
+        if(!root.isConnected || root.hidden)return;
+        const panel=root.querySelector('.u47-control');
+        const number=el=>{const m=el.textContent?.match(/ · (\d+)$/);return m?Number(m[1]):null;};
+        clientView.queue(income?'PRZYPISZ_WPŁYWY':'PRZYPISZ_WYDATKI',state?.stamp,number(pendingTab),number(historyTab),panel);
+      }
+      root.addEventListener('budget-control-rendered',reportView);
       function switchMode(next) {
         if(saving || next===income)return;
         income=next;history=false;head.textContent=income?'Przypisz wpływy':'Przypisz wydatki';
@@ -3661,6 +3704,7 @@
       }
       function render(keepEditors=false) {
         if (!state || !root.isConnected) return;
+        queueMicrotask(reportView);
         const editors=keepEditors && !income && !history
           ? new Map(Array.from(list.querySelectorAll('[data-expense-key]'),card=>[card.dataset.expenseKey,card])) : new Map();
         const incomeEditors=keepEditors && income && !history
@@ -3703,11 +3747,14 @@
         const pickerMonths=new Map();
         const ordered=visible.slice().sort((a,b)=>b.date.localeCompare(a.date));
         for (const row of history?ordered:focusExpense(ordered)) {
-          if(editors.has(row.key)){list.append(editors.get(row.key));continue;}
+          const unavailable=!history && unavailableBudget(state.data,row);
+          const version=JSON.stringify([row.date,row.amountCents,row.description,row.currency,row.accountLabel,row.assignmentEpoch,row.transferReview,unavailable]);
+          if(!unavailable && editors.get(row.key)?.dataset.rowVersion===version){list.append(editors.get(row.key));continue;}
           const card=make('article'), command=state.byKey.get(row.key);
-          if(!history)card.dataset.expenseKey=row.key;
+          if(!history){card.dataset.expenseKey=row.key;card.dataset.rowVersion=version;}
           card.className='phone-expense';
           card.append(make('strong',row.description), make('b',new Intl.NumberFormat('pl-PL',{style:'currency',currency:row.currency||'PLN',useGrouping:true}).format(row.amountCents/100)), make('small',[row.date,row.accountLabel||row.account||row.sourceLabel].filter(Boolean).join(' · ')));
+          if(unavailable){card.append(make('p',unavailable));list.append(card);continue;}
           if(row.fx){
             RevolutEUR.cardActions(revolutApi,card,row,state.data,fxSaved,onFxBusy);
             list.append(card);
@@ -3925,11 +3972,13 @@
           list.append(make('p','Trwa uzgadnianie potwierdzenia bankowego z mailem. Kwota pojawi się do przypisania osobno, jeśli bank potwierdzi odrębny wpływ.'));
         for(const row of visible) {
           const editorKey=row.fx && !history && JSON.stringify([row.key,row.date,row.eur,row.amountCents,row.commission]);
-          if(editorKey && editors.has(editorKey)){list.append(editors.get(editorKey));continue;}
+          const unavailable=!history && unavailableBudget(state.data,row);
+          if(!unavailable && editorKey && editors.has(editorKey)){list.append(editors.get(editorKey));continue;}
           const card=make('article'), command=state.incomeCommands.get(row.key);
           if(editorKey)card.dataset.fxIncome=editorKey;
           card.className='phone-expense';list.append(card);
           card.append(make('strong',row.merchant),make('b',new Intl.NumberFormat('pl-PL',{style:'currency',currency:row.currency||'PLN'}).format(row.amountCents/100)),make('small',row.date+' · '+row.account));
+          if(unavailable){card.append(make('p',unavailable));continue;}
           if(row.fx){RevolutEUR.cardActions(revolutApi,card,row,state.data,fxSaved,onFxBusy);continue;}
           if(row.cardCredit){renderCardCredit(card,row);continue;}
           if(row.internalTransfer){card.append(make('p',row.internalTransfer));continue;}
@@ -3991,7 +4040,7 @@
           const nextDelay=Math.min(60000,delay*2);
           try{
             const fresh=await phoneQueue();
-            if(seq!==generation || !root.isConnected)return;
+            if(seq!==generation || !root.isConnected || olderQueue(fresh,state))return;
             const posted=fresh.rows.some(row=>row.postedEvidence &&
               snapshot.byKey.has(row.key) && !snapshot.rows.find(old=>old.key===row.key)?.postedEvidence);
             if(posted){
@@ -4003,11 +4052,16 @@
           } catch {if(seq===generation)followPosting(snapshot,nextDelay);}
         },delay);
       }
+      function stampText(stamp){
+        const age=Date.now()-Date.parse(stamp);
+        const date=new Date(stamp).toLocaleString('pl-PL');
+        return age>15*60000?'Publikacja kolejki opóźniona. Ostatnia z '+date:'Stan kolejki z '+date;
+      }
       async function reload(message) {
         const seq=++generation;status.textContent='Pobieranie kolejki…';
         try {
-          const next=await phoneQueue();if(seq!==generation||!root.isConnected)return;
-          state=next;render();followPosting(next);window.budgetDiagnosticMark('queue-current');status.textContent=message||'Stan kolejki z '+new Date(state.stamp).toLocaleString('pl-PL');
+          const next=await phoneQueue();if(seq!==generation||!root.isConnected || olderQueue(next,state))return;
+          state=next;render();followPosting(next);window.budgetDiagnosticMark('queue-current');status.textContent=message||stampText(state.stamp);
           refreshExpenseCount(next);
         }catch(e){
           if(seq!==generation || !root.isConnected)return;
@@ -4017,9 +4071,13 @@
       }
       const onQueueRead=event=>{
         if(!root.isConnected){window.removeEventListener('budget-queue-read',onQueueRead);return;}
-        if(state && event.detail!==state && !saving && !fxWrites && Date.parse(event.detail.stamp)>=Date.parse(state.stamp)){
-          state=event.detail;render(true);
-        }
+        const next=event.detail;
+        if(!next || state===next || saving || fxWrites || olderQueue(next,state))return;
+        state=next;
+        render(true);
+        followPosting(next);
+        status.textContent=stampText(next.stamp);
+        root.querySelector('.u47-control')?.dispatchEvent(new CustomEvent('refresh-settlement',{detail:{snapshot:next}}));
       };
       window.addEventListener('budget-queue-read',onQueueRead);
       refresh.onclick=()=>{if(!saving){reload();root.querySelector('.u47-control')?.dispatchEvent(new Event('refresh-settlement'));}};pendingTab.onclick=()=>{history=false;render();};historyTab.onclick=()=>{history=true;render();};
@@ -4045,6 +4103,7 @@
     if (partial) tab.title += ' · część danych jest niedostępna';
     tab.setAttribute('aria-label', 'Przypisz. ' + tab.title);
   }
+  let lastCountSnapshot,countSession;
   let countBusy = false;
   let lastCountRead = 0;
   let countGeneration = 0;
@@ -4053,12 +4112,16 @@
     const fromView = Array.isArray(publishedSnapshot?.pending);
     if (!badge || window.budgetViewerRole !== 'owner' || !gate.hidden ||
         document.hidden || (!fromView && (countBusy || Date.now() - lastCountRead < 4000))) return;
+    if(!fromView)clientView.opened();
     const generation = ++countGeneration;
     if (!fromView) countBusy = true;
     lastCountRead = Date.now();
     try {
       const snapshot = fromView ? publishedSnapshot : await phoneQueue();
       if (generation !== countGeneration) return;
+      if(countSession!==token){countSession=token;lastCountSnapshot=null;}
+      if(olderQueue(snapshot,lastCountSnapshot))return;
+      lastCountSnapshot={stamp:snapshot.stamp,readNumber:snapshot.readNumber};
       showExpenseCount(snapshot);
       window.dispatchEvent(new CustomEvent('budget-queue-read',{detail:snapshot}));
     } catch (_) {
@@ -4076,6 +4139,7 @@
     mountDiagnostics();
     gate.hidden=true;
     document.documentElement.classList.remove('budget-locked');
+    requestAnimationFrame(clientView.opened);
     if(!started) {
       started=true;
       const artwork = document.createElement('link');
@@ -4088,6 +4152,7 @@
       installAssignmentView();
       prepareTestNavigation();
       document.addEventListener('visibilitychange',refreshExpenseCount);
+      window.addEventListener('online',refreshExpenseCount);
       window.addEventListener('focus',refreshExpenseCount);
       window.addEventListener('pageshow',refreshExpenseCount);
       setInterval(refreshExpenseCount,60000);

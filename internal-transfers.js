@@ -147,7 +147,7 @@ const BudgetTransfers=(()=>{
     return legs.filter(leg=>![...leg.ids].some(id=>conflicts.has(id)||ambiguous.has(bank(id)||mail(id))));
   }
   function project(data,legs,includeHistory=true){
-    const months=new Set((data.existingRows||[]).map(x=>x.month));
+    const months=new Set([...(data.existingRows||[]).map(x=>x.month),...(data.bridge?.unavailableBudgetMonths||[])]);
     for(const leg of legs){
       const income=leg.direction==='CRDT',rows=income?data.income?.rows:data.rows;
       if(!rows)continue;
