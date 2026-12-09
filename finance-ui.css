@@ -62,6 +62,8 @@ button,input,select,textarea{font-family:inherit}
 .u47-control>summary::after{content:'';width:7px;height:7px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(45deg)}
 .u47-control[open]>summary::after{transform:rotate(225deg)}
 .assignment-wrap .u47-control[data-state=difference]{background:#664423;color:#fffaf0}
+.assignment-wrap .u47-control[data-state=pending]{background:#e8f0ed;color:#244c3c}
+.u47-explanation p{margin:5px 0;font:500 14px/1.45 system-ui}
 .assignment-wrap .u47-control[data-state=unknown]{background:#fbefdf;color:#664423}
 .assignment-wrap .u47-control[data-state=ok] .u47-footer{border-color:#cbd9cf}
 .assignment-wrap .assignment-progress{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 12px;margin:6px 0;color:var(--finance-muted);font-size:13px}
