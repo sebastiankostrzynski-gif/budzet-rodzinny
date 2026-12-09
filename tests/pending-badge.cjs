@@ -28,10 +28,11 @@ function fixture(readQueue = async () => snapshot()) {
     document: {hidden: false, getElementById: () => badge},
     window: {budgetViewerRole: 'owner', dispatchEvent: e => events.push(e.detail)},
     CustomEvent: class { constructor(type, {detail}) { this.type = type; this.detail = detail; } },
-    gate: {hidden: true}, storedAssignment: key => jobs.get(key), phoneQueue: readQueue
+    clientView:{opened(){}},token: "session", gate: {hidden: true}, storedAssignment: key => jobs.get(key), phoneQueue: readQueue
   });
   vm.runInContext(read('income-reconciliation.js'), context);
   vm.runInContext(section('  function pendingIncome(', '  const formMethods'), context);
+  vm.runInContext(section('  function olderQueue(','  async function readPhoneQueue('),context);
   vm.runInContext(controller, context);
   return {badge, jobs, events, refresh: context.refreshExpenseCount};
 }
@@ -70,6 +71,29 @@ function fixture(readQueue = async () => snapshot()) {
     assert.equal(race.badge.textContent, '1', 'later completion cannot replace the newer result');
     assert(!race.events.includes(older), 'do not send an obsolete snapshot back to the open queue');
   }
+  const guarded=fixture();
+  const newer={...snapshot([{key:'arrived'}]),readNumber:5};
+  await guarded.refresh(newer);
+  await guarded.refresh({...snapshot(),readNumber:6,stamp:new Date(Date.parse(stamp)-60000).toISOString()});
+  await guarded.refresh({...snapshot(),readNumber:4});
+  assert.equal(guarded.badge.textContent,'1','older publication and older direct-register read cannot replace the newest data');
+  const paint=[],control=[];
+  const shell=vm.createContext({
+    root:{isConnected:true,querySelector:()=>({dispatchEvent:event=>control.push(event.detail.snapshot)})},
+    window:{addEventListener:(_,fn)=>shell.listener=fn},status:{},stampText:String,
+    saving:false,fxWrites:0,state:null,render:keep=>paint.push([shell.state,keep]),followPosting:()=>{},
+    CustomEvent:class{constructor(type,options){this.detail=options.detail;}}
+  });
+  vm.runInContext(section('  function olderQueue(','  async function readPhoneQueue('),shell);
+  vm.runInContext(section('      const onQueueRead=event=>','      refresh.onclick'),shell);
+  shell.listener({detail:newer});
+  assert.equal(shell.state,newer,'a successful background poll recovers an already-open empty screen after its own read failed');
+  assert.equal(control[0],newer,'settlement panel receives the same snapshot used by the open queue');
+  shell.listener({detail:{...snapshot(),readNumber:4}});
+  assert.equal(paint.length,1);
+  shell.listener({detail:{...snapshot(),readNumber:6}});
+  assert.equal(paint.length,2,'a newer direct read of source ledgers refreshes history even if publication has the same timestamp');
+
   for (const unavailable of ['fx', 'card', 'network']) {
     const current = snapshot();
     current.fxReadFailed = unavailable === 'fx';

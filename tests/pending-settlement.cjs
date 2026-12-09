@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const source = fs.readFileSync(require.resolve('../private-budget.js'), 'utf8');
 const parts = (a,b) => source.slice(source.indexOf(a), source.indexOf(b,source.indexOf(a)));
-const ctx = vm.createContext({URLSearchParams, console, storedAssignment: () => null});
+const ctx = vm.createContext({Date:class extends Date { constructor(...args){super(...(args.length?args:['2026-12-09T08:00:00Z']));} }, URLSearchParams, Event, console, storedAssignment: () => null});
 for (const [a,b] of [
   ['  function r2Day(', '  function ikzeAddress('],
   ['  function uniqueR2Movements(', '  // The signed bank packet'],
@@ -21,7 +21,7 @@ const makeNotice=m=>[m[0],'',day,'RACHUNEK',m[2],'R2',m[3],'PLN','','','','Przyk
 const row=m=>({key:'external-mail|'+m[0],date:day,currency:'PLN',amountCents:m[3],accountLabel:'R2',description:'Przykład'});
 function makeState(movements,notices) {
   const sources={movements:ctx.uniqueR2Movements(movements),notices,bookings:[],cashAlerts:[]};
-  const data={rows:[row(m1),row(m2)],income:{rows:[{...row(m3),account:'R2',incomeAliases:['external-mail|'+m3[0]]}]},existingRows:[{month:'2026-12'}]};
+  const data={bridge:{period:{to:day}},rows:[row(m1),row(m2)],income:{rows:[{...row(m3),account:'R2',incomeAliases:['external-mail|'+m3[0]]}]},existingRows:[{month:'2026-12'}]};
   ctx.mergeExternalMailDebits(data,sources,new Map());
   return {data,sources,pending:data.rows.filter(r=>!r.bridgeBlocked&&!r.decision&&!r.postedEvidence),incomeCommands:new Map(),transferEvidence:{partial:false}};
 }
@@ -61,6 +61,21 @@ function grid(raw,movements,receipts=[],pay='',controlFormula="=U44-(O47-'Automa
   assert.equal((await read(-50,conflict)).items.length,2);
   const future=[...m2];future[1]='2027-01-09';
   assert.equal((await read(-50,[m1,future,m3])).items.length,2,'other months never offset this control');
+  const january={date:'2027-01-02'},missing={rows:[],existingRows:[{month:'2026-12'}],bridge:{unavailableBudgetMonths:['2027-01']}};
+  const nextMove=[...m1];nextMove[1]=january.date;
+  const nextNotice=makeNotice(nextMove);nextNotice[2]=january.date;
+  ctx.mergeExternalMailDebits(missing,{movements:[nextMove],notices:[nextNotice],bookings:[],cashAlerts:[]},new Map());
+  assert.equal(missing.rows.length,1,'verified expense remains visible until a new-year budget is available');
+  assert.match(ctx.unavailableBudget(missing,missing.rows[0]),/2027-01/);
+  assert.equal(ctx.unavailableBudget(missing,{date:day}),'');
+  const OtherYear=vm.runInContext('Date',ctx);
+  ctx.Date=class extends OtherYear {constructor(...a){super(...(a.length?a:['2027-01-01T10:00:00Z']));}};
+  assert.equal(ctx.settlementPeriod(state),'2027-01','stale December queue cannot show last year’s U47 as a January control');
+  let ranges;
+  ctx.portfolioRequest=async path=>{ranges=new URLSearchParams(path.slice(1)).getAll('ranges');throw Error('missing annual sheet');};
+  await assert.rejects(()=>ctx.settlementFromRegisters(state,candidates));
+  assert(ranges.includes("'Wykonanie 2027'!U47") && ranges.includes("'T1 Wynagrodzenia'!B3:B6"));
+  ctx.Date=OtherYear;
   // Drive the actual expandable panel through its open, refresh and offline paths.
   class Node {
     constructor(){this.dataset={};this.nodes=new Map();this.children=[];this.isConnected=true;}
@@ -69,6 +84,7 @@ function grid(raw,movements,receipts=[],pay='',controlFormula="=U44-(O47-'Automa
     replaceChildren(){this.children=[];}
     setAttribute(){}
     addEventListener(){}
+    dispatchEvent(){}
   }
   ctx.window={budgetViewerRole:'owner'};
   ctx.document={createElement:()=>new Node()};

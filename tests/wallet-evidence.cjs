@@ -107,3 +107,15 @@ const oldPosting=[...settled];oldPosting[5]='2030-04-18T11:10:00Z';
 assert.equal(render({...paidSource,settlements:[oldPosting]}).amount,392.47);
 assert.equal(render(recipientMail,{...checkpoint,at:Date.parse(receivedAt),available:435.79}).amount,435.79);
 console.log('PASS: card repayment credited once on verified recipient evidence, before/after checkpoint timing, amount mismatch, duplicated and unrelated labels');
+
+// A credit-only R2 receipt carries the R2 bank balance. R4 changes only on its own evidence.
+const before=[{name:'Konto główne',amount:3},{name:'Konto oszczędnościowe',amount:120}];
+const accountCredit=[credit,after,day,'RACHUNEK','CRDT','R2',750,'PLN'];
+const accountDebit=[debit,after,day,'RACHUNEK','DBIT','R4',750,'PLN'];
+const accountView=(messages,balances)=>W.apply(before,[],null,{...sources,messages,balances},now);
+const oneSide=accountView([accountCredit],[[1050]]);
+assert.equal(oneSide[0].amount,10.5);assert.match(oneSide[0].name,/Saldo po operacji z alertu Erste/);
+assert.equal(oneSide[1].amount,120);
+const bothSides=accountView([accountDebit,accountCredit,accountDebit],[[11250],[1050],[11250]]);
+assert.deepEqual(bothSides.map(x=>x.amount),[10.5,112.5]);
+assert.match(bothSides[1].name,/Saldo po operacji z alertu Erste/);
