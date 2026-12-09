@@ -119,3 +119,13 @@ assert.equal(oneSide[1].amount,120);
 const bothSides=accountView([accountDebit,accountCredit,accountDebit],[[11250],[1050],[11250]]);
 assert.deepEqual(bothSides.map(x=>x.amount),[10.5,112.5]);
 assert.match(bothSides[1].name,/Saldo po operacji z alertu Erste/);
+
+const complete=[...payment,'sender','account','title','test transfer',1050,'POTWIERDZONE W API','bank-reference',payment[0]];
+const duplicate=W.canonicalNotices([complete,[...complete]]);
+assert.equal(duplicate.rows.length,1);assert.equal(duplicate.accounts.size,0);
+const changed=[...complete];changed[8]='another sender';
+const dispute=W.canonicalNotices([complete,changed]);
+assert.equal(dispute.rows.length,0);assert(dispute.conflicts.has(payment[0]));
+assert(dispute.aliases.has('bank-n26|bank-reference'));assert(dispute.accounts.has('R2'));
+const independent=[...complete];independent[0]='1234567890abcdef';
+assert.equal(W.canonicalNotices([complete,independent]).rows.length,2);

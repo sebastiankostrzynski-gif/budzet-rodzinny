@@ -5939,7 +5939,7 @@ function openBalances_() {
         }else{
           partial=true;
           const old=lastKnown.get(key);
-          accounts.push(old?{...old.row,name:old.row.name+' · Ostatni odczyt '+old.readTime}:{...row,amount:null});
+          accounts.push(old && !row.sourceConflict?{...old.row,name:old.row.name+' · Ostatni odczyt '+old.readTime}:{...row,amount:null});
         }
       }
       if(data.source==='workbook'){

@@ -3,7 +3,7 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const vm=require('node:vm');
 const crypto=require('node:crypto');
-const ctx=vm.createContext({TextEncoder,crypto:crypto.webcrypto,btoa,atob,URLSearchParams,
+const ctx=vm.createContext({WalletEvidence:require('../wallet-evidence.js'),TextEncoder,crypto:crypto.webcrypto,btoa,atob,URLSearchParams,
   walletTransferAccounts:{extra:'Rachunek dodatkowy',alior:'Alior',millennium:'Millennium',select:'Select'},
   token:'session',shareRead:(_,fn)=>fn()});
 const source=fs.readFileSync('private-budget.js','utf8');

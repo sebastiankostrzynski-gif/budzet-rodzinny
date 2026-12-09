@@ -68,6 +68,10 @@ function grid(raw,movements,receipts=[],pay='',controlFormula="=U44-(O47-'Automa
   assert.equal(missing.rows.length,1,'verified expense remains visible until a new-year budget is available');
   assert.match(ctx.unavailableBudget(missing,missing.rows[0]),/2027-01/);
   assert.equal(ctx.unavailableBudget(missing,{date:day}),'');
+  const filter=parts('    const pending = rows.filter(', '    for(const row of rows){');
+  const held={date:january.date,bridgeBlocked:'BUDGET_PERIOD_UNAVAILABLE'};
+  const visible=vm.runInNewContext(filter+';pending',{rows:[held,{...held,bridgeBlocked:'SOURCE_CONFLICT'},{...held,decision:{}}],byKey:new Map()});
+  assert.equal(visible.length,1);assert.equal(visible[0],held,'published unavailable-month row stays pending without a category selector');
   const OtherYear=vm.runInContext('Date',ctx);
   ctx.Date=class extends OtherYear {constructor(...a){super(...(a.length?a:['2027-01-01T10:00:00Z']));}};
   assert.equal(ctx.settlementPeriod(state),'2027-01','stale December queue cannot show last year’s U47 as a January control');

@@ -8,7 +8,7 @@ function section(start, end) {
   return code.slice(a,b);
 }
 const tables = new Map();
-const ctx = vm.createContext({
+const ctx = vm.createContext({WalletEvidence:require('../wallet-evidence.js'),
   queueSheets: async path => ({values:tables.get(decodeURIComponent(path).split("'")[1]) || []}),
   incomeReceiptActive: c => Boolean(c)
 });
