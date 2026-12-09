@@ -1809,8 +1809,20 @@
   }
   // The importer can publish the authenticated classification before its derived
   // movement row. Preserve the same receipt and bank aliases throughout that interval.
+  // Retries can leave the very same source row twice. Conflicting rows for one ID
+  // must still reach the link checks and block assignment.
+  function uniqueR2Movements(rows) {
+    const signatures=new Set();
+    return rows.filter(row=>{
+      if(!/^[a-f0-9]{16}$/.test(row[0]))return true;
+      const signature=JSON.stringify(Array.from({length:7},(_,i)=>row[i]??''));
+      if(signatures.has(signature))return false;
+      signatures.add(signature);
+      return true;
+    });
+  }
   function classifiedMailDebits(movements,notices,decisions){
-    const result=movements.slice();
+    const result=movements.map(row=>row.slice());
     const bankOwners=new Map();
     for(const n of notices)if(n[13]==='POTWIERDZONE W API' && n[14])
       bankOwners.set(n[14],(bankOwners.get(n[14])||0)+1);
@@ -2540,6 +2552,7 @@
     groupExpenseTargets(data);
     if(failedCards.length)confirmCardAssignments(failedCards,core.valueRanges[cardReceiptIndex]?.values||[]);
     const {byKey,incomeCommands}=assignmentCommands(commands.values || []);
+    const sourceMovements=uniqueR2Movements(movements.values||[]);
     const revolut=await RevolutEUR.records(revolutApi,data.income?.categories).catch(()=>null);
     const fxRows = revolut?.items || [];
     if (!data.income && (credits?.length || fxRows.some(r=>r.type==='Wpływ'))) data.income={rows:[],categories:[]};
@@ -2548,14 +2561,14 @@
       data.income.revolutPositions=revolut?.incomePositions || [];
       const technical=new Set((data.bridge?.technical || []).map(r=>String(r.key).replace(/^(bank-n26|external-mail)\|/,'')));
       const salaryMarkers=salary && new Set((salary.values || []).flat().flatMap(cell=>String(cell).match(/PAY_[\w-]+=/g) || []));
-      data.income.rows=mergeMailIncome(data.income,{notices:notices.values || [],movements:movements.values || [],
+      data.income.rows=mergeMailIncome(data.income,{notices:notices.values || [],movements:sourceMovements,
         receipts:incomeLedger.values || [],months:new Set(data.existingRows.map(t=>t.month)),technical,salaryMarkers},incomeCommands,r2Day);
       for(const row of data.income.rows) if(identifyTradeTransfer(row,transfers,true)) row.tradeTransfer=true;
       await markSettledRedemptions(data.income.rows);
       data.income.rows = [...fxRows.filter(r=>r.type==='Wpływ'),
         ...mergeCardCredits(reconcileIncomeRows(data.income.rows, incomeCommands),credits || [])];
     }
-    const sources={cashAlerts:cashAlerts.values||[],notices:notices.values||[],movements:movements.values||[],bookings:bookings.values||[],handoffs:handoffs.values||[],cardBookings:cardBookings.values||[]};
+    const sources={cashAlerts:cashAlerts.values||[],notices:notices.values||[],movements:sourceMovements,bookings:bookings.values||[],handoffs:handoffs.values||[],cardBookings:cardBookings.values||[]};
     sources.movements=classifiedMailDebits(sources.movements,sources.notices,transferRanges[5]?.values||[]);
     for(const job of assignments())
       if(matchesBookedR2Assignment(job,data.existingRows,sources.bookings))localStorage.removeItem(assignmentPrefix+job.request.key);
@@ -3270,6 +3283,76 @@
     try {return await task;} finally {if(correctionReads.get(key)===task)correctionReads.delete(key);}
   };
 
+  function settlementCandidates(state) {
+    if(!state?.sources || !state.transferEvidence || state.transferEvidence.partial)return [];
+    const debits=pendingExpenses(state).filter(row=>row.mailDebit && row.accountLabel==='R2');
+    const credits=pendingIncome(state).filter(row=>row.incomeAliases?.length && row.account==='R2');
+    return [...debits,...credits].filter(row=>(row.currency||'PLN')==='PLN' && !row.decision && !row.postedEvidence &&
+      !row.internalTransfer && !row.tradeTransfer && !row.entrustedBank && !row.ownCardTransfer && !row.ikzeMail &&
+      !row.cardCredit && !row.fx && !row.targetNeedsReview && !row.bridgeArchived && !row.bridgeBlocked);
+  }
+
+  // Read the balance, control formula and posting registers together. A phone
+  // publication can predate a receipt or contain an alert not yet counted in R2.
+  async function settlementFromRegisters(state,candidates) {
+    const budget='Wykonanie 2026', salary='T1 Wynagrodzenia', moves='Ruchy zewnętrzne R2 TEST';
+    const bookings='Automat konta R2 DEV', income='Księgowania wpływów TEST V4', cash='Alerty bankomatowe TEST';
+    const query=new URLSearchParams({fields:'sheets(properties(title),data(startRow,rowData(values(effectiveValue,userEnteredValue/formulaValue))))'});
+    for(const [name,range] of [[budget,'U28'],[budget,'U47'],[salary,'M3:M6'],[moves,'A2:G'],[bookings,'A2:A'],[income,'A2:A'],[cash,'A2:A']])
+      query.append('ranges',"'"+name+"'!"+range);
+    const result=await portfolioRequest('?'+query);
+    const grid=(title,row)=>result.sheets?.find(sh=>sh.properties?.title===title)?.data?.find(g=>g.startRow===row-1);
+    const cell=(title,row)=>grid(title,row)?.rowData?.[0]?.values?.[0];
+    const value=c=>c?.effectiveValue?.numberValue??c?.effectiveValue?.stringValue;
+    const control=cell(budget,47), raw=value(control);
+    if(!Number.isFinite(raw))throw Error('Brak odczytu rozliczenia.');
+    const readings={value:raw,items:[]};
+    const salaryRows=grid(salary,3)?.rowData||[];
+    const period=r2Day(value(salaryRows[0]?.values?.[0])).slice(0,7);
+    const payroll=salaryRows[3]?.values?.[0];
+    const formula=String(cell(budget,28)?.userEnteredValue?.formulaValue||'').replace(/\$/g,'');
+    if(!period || !Number.isFinite(value(cell(budget,28))) ||
+       !/^=U44-\(O47-'Automat karty DEV'!B7\)$/i.test(String(control.userEnteredValue?.formulaValue||'').replace(/\$/g,'')) ||
+       !["'Ruchy zewnętrzne R2 TEST'!A2:A","'T1 Wynagrodzenia'!M3","'T1 Wynagrodzenia'!M6",'POSTED_TEST_R2','-cents',';0;cents'].every(
+         term=>formula.replace(/,/g,';').includes(term)))return readings;
+    if(![moves,bookings,income,cash].every(name=>grid(name,2)))return readings;
+    const rows=name=>(grid(name,2).rowData||[]).map(r=>(r.values||[]).map(value));
+    const recorded=new Set([...rows(bookings),...rows(income)].map(r=>r[0]));
+    const atms=new Set(rows(cash).map(r=>r[0]));
+    const movements=uniqueR2Movements(rows(moves));
+    const notices=state.sources.notices;
+    const bankId=v=>String(v||'').replace(/^bank-n26\|/,'');
+    for(const m of movements){
+      const [id,date,direction,cents,bank,mailMarker,bankMarker]=m;
+      if(!/^[a-f0-9]{16}$/.test(id) || typeof date!=='string' || date.slice(0,7)!==period ||
+          !['CRDT','DBIT'].includes(direction) || !Number.isSafeInteger(cents) || cents<=0 || atms.has(id) ||
+          movements.some(other=>other!==m && (other[0]===id || (bank && bankId(other[4])===bankId(bank)))))continue;
+      const matches=notices.filter(n=>n[0]===id);
+      if(matches.length!==1)continue;
+      const n=matches[0];
+      if(r2Day(n[2])!==date || n[3]!=='RACHUNEK' || n[4]!==direction || n[5]!=='R2' ||
+          n[6]!==cents || n[7]!=='PLN' || n[15]!==id)continue;
+      const proof=n[13]==='POTWIERDZONE W API'?bankId(n[14]):'';
+      if(proof && bank && proof!==bankId(bank))continue;
+      const api=bankId(bank)||proof;
+      if(api && notices.some(other=>other!==n && other[13]==='POTWIERDZONE W API' && bankId(other[14])===api))continue;
+      const aliases=['external-mail|'+id,...(api?[api,'bank-n26|'+api]:[])];
+      if(aliases.some(key=>recorded.has(key)))continue;
+      const queue=candidates.filter(r=>aliases.includes(r.key) || r.incomeAliases?.some(key=>aliases.includes(key)));
+      if(queue.length!==1)continue;
+      const row=queue[0], debit=direction==='DBIT';
+      if(row.date!==date || row.amountCents!==cents || (debit?!row.mailDebit:!row.incomeAliases?.length))continue;
+      if(!debit){
+        // U28 adds an external credit only while neither salary marker is present.
+        const content=payroll?.userEnteredValue?.formulaValue||'';
+        if(!payroll || !Number.isFinite(value(payroll)) || !mailMarker ||
+          content.includes(mailMarker) || (bankMarker && content.includes(bankMarker)))continue;
+      }
+      readings.items.push({label:row.description||row.merchant||n[11],cents:debit?-cents:cents});
+    }
+    return readings;
+  }
+
   function mountSettlementControl(root) {
     // showBudget checks getViewerRole on the server before installing this view.
     if (window.budgetViewerRole !== 'owner') return;
@@ -3277,7 +3360,7 @@
     panel.className = 'u47-control';
     panel.dataset.state = 'loading';
     panel.innerHTML = `<summary><span class="u47-title">Sprawdzanie rozliczenia…</span></summary>
-      <div class="u47-result"><strong>—</strong></div>
+      <div class="u47-result"><strong>—</strong></div><div class="u47-explanation"></div>
       <div class="u47-footer"><time></time><button type="button" aria-label="Odśwież kontrolę rozliczenia">Odśwież</button></div>`;
     root.append(panel);
     const amount = panel.querySelector('strong');
@@ -3292,17 +3375,35 @@
       panel.setAttribute('aria-busy','true');
       button.textContent = 'Odświeżanie…';
       try {
-        const range = encodeURIComponent("'Wykonanie 2026'!U47");
-        const result = await queueSheets(range + '?valueRenderOption=UNFORMATTED_VALUE');
-        const value = result.values?.[0]?.[0];
-        if (!Number.isFinite(value)) throw Error('Brak kwoty');
-        if (!panel.isConnected) return;
-        const cents = Math.sign(value) * Math.round(Math.abs(value) * 100);
-        const state = cents === 0 ? 'ok' : 'difference';
-        if(state!==panel.dataset.state)panel.open=state==='difference';
-        panel.dataset.state = state;
-        amount.textContent = new Intl.NumberFormat('pl-PL', {style:'currency',currency:'PLN',useGrouping:true}).format((cents || 0) / 100);
-        title.textContent = cents === 0 ? '✓ Rozliczenie zgodne' : 'Różnica do wyjaśnienia';
+        let resolution;
+        try{
+          const queue=await phoneQueue(), candidates=settlementCandidates(queue);
+          if(candidates.length)resolution=await settlementFromRegisters(queue,candidates);
+        }catch{/* The raw control remains available if evidence cannot be read. */}
+        if(!resolution){
+          const range=encodeURIComponent("'Wykonanie 2026'!U47");
+          const result=await queueSheets(range+'?valueRenderOption=UNFORMATTED_VALUE');
+          resolution={value:result.values?.[0]?.[0],items:[]};
+        }
+        if(!Number.isFinite(resolution.value))throw Error('Brak kwoty');
+        if(!panel.isConnected)return;
+        const cents=Math.sign(resolution.value)*Math.round(Math.abs(resolution.value)*100);
+        const pending=resolution.items.reduce((sum,item)=>sum+item.cents,0);
+        const residual=cents-pending;
+        const state=residual!==0?'difference':resolution.items.length?'pending':'ok';
+        if(state!==panel.dataset.state)panel.open=state!=='ok';
+        panel.dataset.state=state;
+        const format=n=>(n/100).toLocaleString('pl-PL',{style:'currency',currency:'PLN',useGrouping:true});
+        amount.textContent=format(state==='pending'?Math.abs(pending):residual);
+        title.textContent=state==='difference'?'Różnica do wyjaśnienia':state==='pending'?'Oczekujące na przypisanie':'✓ Rozliczenie zgodne';
+        const explanation=panel.querySelector('.u47-explanation');
+        explanation.replaceChildren();
+        if(resolution.items.length){
+          const line=text=>{const p=document.createElement('p');p.textContent=text;explanation.append(p);};
+          line('Różnica przed przypisaniem: '+format(cents));
+          for(const item of resolution.items)line((item.cents<0?'Wydatek':'Wpływ')+' · '+String(item.label||'R2').replace(/^(Wydatek|Wpływ) z maila:\s*/i,'')+' · '+format(item.cents));
+          line('Po uwzględnieniu tych operacji: '+format(residual));
+        }
         const now = new Date();
         time.dateTime = now.toISOString();
         time.textContent = 'Odczyt ' + now.toLocaleString('pl-PL', {day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
