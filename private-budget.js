@@ -3719,6 +3719,19 @@
         };
         return panel;
       }
+      function renderCardReviews(){
+        const reviews=state.data.bridge?.openCardReviews||[];
+        if(income || history || !reviews.length)return;
+        const panel=make('details');
+        panel.open=true;
+        panel.append(make('summary','Płatności kartą do uzgodnienia · '+reviews.length));
+        for(const row of reviews){
+          const amount=new Intl.NumberFormat('pl-PL',{style:'currency',currency:'PLN'}).format(row.amountCents/100);
+          panel.append(make('p',row.date+' · '+amount+' · '+row.reason));
+        }
+        panel.append(make('small','Aplikacja sprawdza te wcześniejsze autoryzacje w kolejnych odczytach banku.'));
+        list.append(panel);
+      }
       function render(keepEditors=false) {
         if (!state || !root.isConnected) return;
         queueMicrotask(reportView);
@@ -3727,6 +3740,7 @@
         const incomeEditors=keepEditors && income && !history
           ? new Map(Array.from(list.querySelectorAll('[data-fx-income]'),card=>[card.dataset.fxIncome,card])) : new Map();
         list.replaceChildren();
+        renderCardReviews();
         if(state.noticeConflicts)list.append(make('p','Sprzeczne kopie alertów bankowych wymagają uzgodnienia: '+state.noticeConflicts+'.'));
         if(state.transferEvidence?.partial)list.append(make('p','Historia przelewów własnych jest częściowa. Wybierz „Odśwież”, aby pobrać najnowsze potwierdzenia.'));
         if(state.fxReadFailed)list.append(make('p','Nie udało się odczytać operacji w EUR. Wybierz „Odśwież”.'));
