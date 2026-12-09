@@ -91,3 +91,23 @@ T.project(across,T.compile({ownAccounts:[yearAPI],notices:[yearNotice]}));
 assert.equal(across.rows.length,1);assert.equal(across.rows[0].date,'2030-12-31');assert.equal(across.rows[0].key,'external-mail|'+mail);
 assert(!across.rows.some(r=>r.date.startsWith('2031-01')),'Later booking must not create another January transfer');
 console.log('PASS: Select mail/API order, return trip, one effect per side, preserved decisions, and rejection of amount-only or conflicting identities');
+
+(async()=>{
+  const client=fs.readFileSync(require.resolve('../private-budget.js'),'utf8');
+  const section=(start,end)=>client.slice(client.indexOf(start),client.indexOf(end,client.indexOf(start)));
+  vm.runInContext(section('  async function verifiedInternalLegs(', '  async function readInternalLegs('),context);
+  vm.runInContext(section('  function transferWritePaused(', '  async function stopReservedAssignment('),context);
+  context.walletTransferAccounts={};
+  const available=[{values:[]},{values:[]},{values:[]},{values:[['published']]}];
+  let publication={ownAccounts:[],ownAccountRevision:'',ownAccountReviews:[{scope:'BALANCE_MODEL',reason:'BRAK_PLANU_ROCZNEGO'}]};
+  context.readTransferPublication=async()=>publication;
+  const deferred=await context.verifiedInternalLegs(available,[],[],{});
+  assert.equal(deferred.partial,false,'A missing new-year balance model must preserve valid earlier-period assignments');
+  assert.equal(deferred.ownAccountRevision,'','A deferred projection cannot authorize a U47 offset');
+  assert.equal(context.transferWritePaused({transferEvidence:deferred},'external-mail|'+mail),false);
+  publication={...publication,ownAccountReviews:[...publication.ownAccountReviews,{reason:'CONFLICTING_BANK_ID'}]};
+  const conflicted=await context.verifiedInternalLegs(available,[],[],{});
+  assert.equal(conflicted.partial,true,'A contradictory transaction source still pauses ambiguous assignment');
+  assert.equal(context.transferWritePaused({transferEvidence:conflicted},'external-mail|'+mail),true);
+  console.log('PASS: deferred annual balance projection preserves earlier assignments and keeps conflicting source protection');
+})().catch(error=>{console.error(error);process.exitCode=1;});
