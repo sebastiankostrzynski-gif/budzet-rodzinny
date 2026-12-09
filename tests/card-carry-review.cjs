@@ -1,0 +1,10 @@
+const assert=require('node:assert/strict'),vm=require('node:vm'),fs=require('node:fs');
+const source=fs.readFileSync('private-budget.js','utf8');
+const range=source.slice(source.indexOf('      function renderCardReviews()'),source.indexOf('      function render(keepEditors='));
+const make=(tag,text)=>({tag,text,children:[],append(el){this.children.push(el);}});
+const state={data:{bridge:{openCardReviews:[{date:'2030-12-30',amountCents:1349,reason:'POZA MIGAWKĄ'}]}}};
+const list=make('section'),ctx={state,list,make,income:false,history:false};vm.runInNewContext(range,ctx);ctx.renderCardReviews();
+const panel=list.children[0];assert(panel.open);assert.equal(panel.tag,'details');assert.match(panel.children[0].text,/do uzgodnienia · 1/);
+assert.match(panel.children[1].text,/2030-12-30 · 13,49.*POZA MIGAWKĄ/);assert(!panel.children.some(x=>x.tag==='button'));
+ctx.income=true;ctx.renderCardReviews();assert.equal(list.children.length,1);ctx.income=false;ctx.history=true;ctx.renderCardReviews();assert.equal(list.children.length,1);
+console.log('PASS: carried card uncertainty is visible independently of assignable count with no financial action.');
