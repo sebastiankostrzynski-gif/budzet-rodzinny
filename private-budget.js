@@ -1545,7 +1545,7 @@
         publication=transferPublication?.session===token?transferPublication:bridge;
       }
     }
-    if(publication?.ownAccountReviews?.length)partial=true;
+    if(publication?.ownAccountReviews?.some(review=>review.scope!=='BALANCE_MODEL'))partial=true;
     const ordinary=new Set();
     // Only explicitly matched card purchases can bypass an unavailable bank packet.
     // Dedicated card and funding registers still have to be readable for this exception.
