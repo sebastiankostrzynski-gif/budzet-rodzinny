@@ -7,6 +7,30 @@ const WalletEvidence = (() => {
     day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit',timeZone:'Europe/Warsaw'
   });
   const dateKey = new Intl.DateTimeFormat('sv-SE', {timeZone:'Europe/Warsaw'});
+  function canonicalNotices(raw) {
+    const groups=new Map(),rows=[],conflicts=new Set(),aliases=new Set(),accounts=new Map();
+    for(const row of raw){
+      const id=row[0];
+      if(!id)continue;
+      if(!groups.has(id))groups.set(id,[]);
+      groups.get(id).push(row);
+    }
+    for(const [id,items] of groups){
+      const signature=r=>JSON.stringify(Array.from({length:16},(_,i)=>r[i]??''));
+      const first=signature(items[0]);
+      if(items.every(r=>signature(r)===first)){rows.push(items[0]);continue;}
+      conflicts.add(id);
+      for(const key of [id,'external-mail|'+id,'alerty24-queue|'+id])aliases.add(key);
+      for(const r of items){
+        if(r[13]==='POTWIERDZONE W API' && r[14]){
+          const key=String(r[14]).replace(/^bank-n26\|/,'');aliases.add(key);aliases.add('bank-n26|'+key);
+        }
+        const account=r[3]==='KARTA'?'R1':r[5],at=instant(r[1]);
+        if(account)accounts.set(account,Math.max(accounts.get(account)||0,Number.isFinite(at)?at:Infinity));
+      }
+    }
+    return {rows,conflicts,aliases,accounts};
+  }
   function instant(value) {
     return typeof value === 'string' && /T.*(?:Z|[+-]\d\d:\d\d)$/.test(value) ? Date.parse(value) : NaN;
   }
@@ -301,6 +325,6 @@ const WalletEvidence = (() => {
     }
     return result;
   }
-  return {checkpoint,ownerReceipt,mainReceipt,cardSourcesReady,apply};
+  return {canonicalNotices,checkpoint,ownerReceipt,mainReceipt,cardSourcesReady,apply};
 })();
 if(typeof module!=='undefined'&&module.exports)module.exports=WalletEvidence;

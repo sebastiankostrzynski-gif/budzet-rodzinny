@@ -444,7 +444,7 @@
     return data.valueRanges.map(part=>part.values||[]);
   }
   const walletEvidenceRanges=[
-    "'Automat - status dostepu DEV'!H1:K2","'Rejestr wiadomości Erste TEST'!A2:H","'Rejestr wiadomości Erste TEST'!M2:O",
+    "'Automat - status dostepu DEV'!H1:K2","'Rejestr wiadomości Erste TEST'!A2:L","'Rejestr wiadomości Erste TEST'!M2:P",
     "'Kontrola alertów karty TEST'!A2:I","'Zwroty na kartę TEST'!A2:G","'Historia spłat karty TEST'!A2:F","'Trade Republic transfery TEST'!A2:J","'Spłaty karty DEV'!A2:G","'Zamknięcia rachunków'!H1:L"
   ];
   let walletProof;
@@ -459,7 +459,10 @@
       }
     }
     const [checkpoint,messages,balances,controls,refunds,repayments,trade,settlements,owner]=ranges;
-    return {checkpoint,messages,balances,controls,refunds,repayments,trade,settlements,owner};
+    const common={checkpoint,controls,refunds,repayments,trade,settlements,owner};
+    if(!messages || !balances)return {...common,messages,balances};
+    const verified=WalletEvidence.canonicalNotices(messages.map((row,i)=>[...Array.from({length:12},(_,k)=>row[k]),...(balances[i]||[])]));
+    return {...common,messages:verified.rows,balances:verified.rows.map(r=>r.slice(12)),conflictAccounts:verified.accounts};
   }
   async function walletTradeBalances(deposits) {
     const query=new URLSearchParams({ranges:deposits+'I37',
@@ -637,9 +640,9 @@
       if(bank && (!walletProof.bank || bank.at>walletProof.bank.at))walletProof.bank=bank;
       const ownerMain=WalletEvidence.ownerReceipt(sources.owner,'R2',Date.now());
       const main=WalletEvidence.mainReceipt(sources.messages,sources.balances,Date.now(),ownerMain,walletProof.main);
-      if(main)walletProof.main=main;
+      if(main && !sources.conflictAccounts?.has('R2'))walletProof.main=main;
       const savings=WalletEvidence.mainReceipt(sources.messages,sources.balances,Date.now(),null,walletProof.savings,'R4');
-      if(savings)walletProof.savings=savings;
+      if(savings && !sources.conflictAccounts?.has('R4'))walletProof.savings=savings;
       // A partial Sheets failure can still supply a bank checkpoint. Preserve previously verified
       // movements for this session and recompute them against the newest available checkpoint.
       let activity=sources;
@@ -647,7 +650,14 @@
       else if(walletProof.activity)activity=walletProof.activity;
       const accounts=data.source==='workbook'?data.accounts:mergeWalletEuroBalances(execution,data.accounts);
       const sourceRows=data.source==='workbook' ? [['konto wspólne',accounts.find(row=>/^Konto główne(?: ·|$)/.test(row.name))?.amount]] : execution;
-      return {...data,walletVerified:true,accounts:WalletEvidence.apply(accounts,sourceRows,walletProof.bank,activity,Date.now(),main,savings)};
+      const displayed=WalletEvidence.apply(accounts,sourceRows,walletProof.bank,activity,Date.now(),main,savings);
+      for(const [id,at] of activity.conflictAccounts||[]){
+        const code={R1:['Karta kredytowa',walletProof.bank],R2:['Konto główne',main],R4:['Konto oszczędnościowe',savings]}[id];
+        if(!code || (code[1] && code[1].at>at))continue;
+        const row=displayed.find(r=>r.name.split(' · ')[0]===code[0]);
+        if(row)Object.assign(row,{name:code[0]+' · Sprzeczne dane alertu bankowego. Saldo wymaga uzgodnienia.',amount:null,sourceConflict:true});
+      }
+      return {...data,walletVerified:true,accounts:displayed};
     }
     if (method==='getBudgetEntries' && args[0]==='Wpływy') {
       const [,year,month]=args;
@@ -1324,7 +1334,7 @@
     const [ledger,links,external,handoffs,notices,cashAlerts]=await Promise.all([sources?.bookings || read('Automat konta R2 DEV'),read('Przelewy hipoteczne TEST'),
       sources?.movements || (hasTransfers?read('Ruchy zewnętrzne R2 TEST'):[]),
       sources?.handoffs || (hasTransfers?read('Środki powierzone','A2:L'):[]),
-      sources?.notices || (bankRows.length?read('Rejestr wiadomości Erste TEST','A2:P'):[]),
+      sources?.notices || (bankRows.length?read('Rejestr wiadomości Erste TEST','A2:P').then(rows=>WalletEvidence.canonicalNotices(rows).rows):[]),
       sources?.cashAlerts || (bankRows.length?read('Alerty bankomatowe TEST','A2:D'):[])]);
     const posted=new Map();
     for(const [key,,,status,amount,target,source] of ledger){
@@ -1541,7 +1551,9 @@
   }
   async function readInternalLegs(){
     const ranges=await readTransferRanges([...internalRanges,"'Rejestr wiadomości Erste TEST'!A2:P","'Trade Republic transfery TEST'!A2:K"]);
-    return verifiedInternalLegs(ranges,ranges[4]?.values||[],tradeLedgerEntries(ranges[5]?.values));
+    const verified=WalletEvidence.canonicalNotices(ranges[4]?.values||[]);
+    const result=await verifiedInternalLegs(ranges,verified.rows,tradeLedgerEntries(ranges[5]?.values));
+    return {...result,conflictedKeys:verified.aliases};
   }
   function transferWritePaused(state,key){
     return state.transferEvidence?.partial && !state.transferEvidence.ordinary.has(key);
@@ -1551,6 +1563,7 @@
     if(await ownTransferReserved(key,side))return ownTransferCaption;
     const direction=side==='outgoing'?'DBIT':'CRDT';
     const evidence=await readInternalLegs();
+    if(evidence.conflictedKeys?.has(key))throw Error('Sprzeczne kopie alertu. Zapis czeka na uzgodnienie operacji.');
     const leg=evidence.legs.find(leg=>leg.direction===direction&&leg.ids.has(key));
     if(leg)return leg.caption;
     if(transferWritePaused({transferEvidence:evidence},key))throw Error('Trwa sprawdzanie rejestru przelewów. Odśwież listę przed zapisem.');
@@ -2578,6 +2591,8 @@
     groupExpenseTargets(data);
     if(failedCards.length)confirmCardAssignments(failedCards,core.valueRanges[cardReceiptIndex]?.values||[]);
     const {byKey,incomeCommands}=assignmentCommands(commands.values || []);
+    const noticeProof=WalletEvidence.canonicalNotices(notices.values||[]);
+    notices.values=noticeProof.rows;
     const sourceMovements=uniqueR2Movements(movements.values||[]);
     const revolut=await RevolutEUR.records(revolutApi,data.income?.categories).catch(()=>null);
     const fxRows = revolut?.items || [];
@@ -2613,7 +2628,9 @@
       reconcileExpenseRows(rows,transfers,sources)
     ]);
     rows.push(...fxRows.filter(r=>r.type==='Wydatek'));
-    const pending = rows.filter(r => !r.decision && !r.postedEvidence && !r.bridgeBlocked &&
+    for(const row of rows)if(noticeProof.aliases.has(row.key) && !row.decision && !row.postedEvidence)row.bridgeBlocked='SOURCE_CONFLICT';
+    for(const row of data.income?.rows||[])if(noticeProof.aliases.has(row.key) && !row.decision)row.incomeLinkPending=true;
+    const pending = rows.filter(r => !r.decision && !r.postedEvidence && (!r.bridgeBlocked || r.bridgeBlocked==='BUDGET_PERIOD_UNAVAILABLE') &&
       (!byKey.has(r.key) || byKey.get(r.key).result?.startsWith('Błąd')));
     for(const row of rows){
       for(const alias of row.ikzeAliases||[]){
@@ -2627,7 +2644,7 @@
         localStorage.removeItem(assignmentPrefix+row.key);
     }
     observeCardDecisions(rows);
-    return {readNumber,data,rows,pending,byKey,incomeCommands,refundHistory,stamp,transfers,transferEvidence,fxRows,sources,fxReadFailed:!revolut};
+    return {readNumber,noticeConflicts:noticeProof.conflicts.size,data,rows,pending,byKey,incomeCommands,refundHistory,stamp,transfers,transferEvidence,fxRows,sources,fxReadFailed:!revolut};
   }
   function applyPublishedTargets(manual, published) {
     if (!Array.isArray(published.existingRows) || !Array.isArray(published.expenseSheets))
@@ -3710,6 +3727,7 @@
         const incomeEditors=keepEditors && income && !history
           ? new Map(Array.from(list.querySelectorAll('[data-fx-income]'),card=>[card.dataset.fxIncome,card])) : new Map();
         list.replaceChildren();
+        if(state.noticeConflicts)list.append(make('p','Sprzeczne kopie alertów bankowych wymagają uzgodnienia: '+state.noticeConflicts+'.'));
         if(state.transferEvidence?.partial)list.append(make('p','Historia przelewów własnych jest częściowa. Wybierz „Odśwież”, aby pobrać najnowsze potwierdzenia.'));
         if(state.fxReadFailed)list.append(make('p','Nie udało się odczytać operacji w EUR. Wybierz „Odśwież”.'));
         if(history && state.fxRows?.some(r=>r.type.includes('→'))){
@@ -3763,6 +3781,7 @@
           if(history) {
             if(row.internalTransfer){card.append(make('p',row.internalTransfer));list.append(card);continue;}
             if(row.bridgeBlocked==='SETTLED_OWN_TRANSFER'){card.append(make('p',ownTransferCaption));list.append(card);continue;}
+            if(row.bridgeBlocked==='SOURCE_CONFLICT'){card.append(make('p','Sprzeczne kopie tego alertu bankowego. Przypisanie czeka na uzgodnienie.'));list.append(card);continue;}
             if(row.bridgeBlocked==='R2_LINK_REVIEW'){card.append(make('p','Trwa uzgadnianie przelewu z potwierdzeniem bankowym.'));list.append(card);continue;}
             if(row.bridgeBlocked==='IKZE_REVIEW'){card.append(make('p','Sprawdź zgodność alertu IKZE z rejestrem R2 i wcześniejszym przypisaniem.'));list.append(card);continue;}
             if(row.bridgeBlocked==='TRADE_REPUBLIC_TRANSFER'){card.append(make('p','Zasilenie Trade Republic'));list.append(card);continue;}

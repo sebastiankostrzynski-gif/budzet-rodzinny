@@ -8,7 +8,7 @@ function between(from, to) {
   return source.slice(source.indexOf(from), source.indexOf(to, source.indexOf(from)));
 }
 const ledger = new Map();
-const context = vm.createContext({
+const context = vm.createContext({WalletEvidence:require('../wallet-evidence.js'),
   queueSheets: async path => ({values: ledger.get(decodeURIComponent(path).split("'")[1]) || []})
 });
 vm.runInContext(fs.readFileSync('income-reconciliation.js', 'utf8'), context);
