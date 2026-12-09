@@ -281,8 +281,52 @@ const WalletEvidence = (() => {
       mailId.test(r[0]) && instant(r[1])>latest.at && instant(r[1])<=now && day(r[2])>=mainDay(latest));
     return {...latest,later};
   }
+  function selectState(rows,now) {
+    const [headers=[],values=[],checkpoint=[]]=rows||[];
+    if(headers[0]!=='SELECT_BALANCE_PROJECTION_V1' || !/^\d{4}-\d{2}$/.test(values[0]) ||
+      !Number.isFinite(instant(values[7])) || instant(values[7])>now)return null;
+    let proof;
+    try{proof=JSON.parse(values[6]);}catch{return null;}
+    if(proof?.schema!==headers[0] || proof.month!==values[0] || !proof.revision || !Array.isArray(proof.reviews) ||
+      proof.reviews.length || !Number.isSafeInteger(proof.model?.r3Cents) || Math.round(values[1]*100)!==proof.model.r3Cents ||
+      !Number.isSafeInteger(proof.pending?.ownCents) || values[5]!==proof.pending.ownCents)return null;
+    let bank=null;
+    if(checkpoint[0]==='R3_BANK_API_V1' && Number.isFinite(checkpoint[2]) && Number.isFinite(checkpoint[3]) &&
+      Number.isFinite(instant(checkpoint[1])) && instant(checkpoint[1])<=now && checkpoint[6]){
+      const at=instant(checkpoint[1]);
+      bank={at,cents:Math.round(checkpoint[3]*100),bookedCents:Math.round(checkpoint[2]*100),bank:true,
+        row:['',checkpoint[1],dateKey.format(at),'RACHUNEK','','R3']};
+    }
+    return {proof,bank,legs:rows.slice(4),at:instant(values[7])};
+  }
+  function selectIncoming(sources,receipt,account,now) {
+    const state=selectState(sources.select,now);
+    if(!state || !Array.isArray(sources.messages) || !Array.isArray(state.proof.pending.proofs))return [];
+    const pending=new Set(state.proof.pending.proofs),groups=new Map();
+    for(const row of state.legs){
+      const [key,date,from,direction,cents,id,,,proof]=row;
+      const to=row[7];
+      if(!pending.has(key) || proof!=='ERSTE_OWN_R2_R3_V1' || direction!=='DBIT' || to!==account ||
+        !['R2','R3'].includes(from) || from===to || !Number.isSafeInteger(cents) || cents<=0 || !mailId.test(id))continue;
+      const message=matchingRow(sources.messages,id),at=message && instant(message[1]);
+      if(!message || message[3]!=='RACHUNEK' || message[4]!=='DBIT' || message[5]!==from || message[6]!==cents ||
+        message[7]!=='PLN' || !message[9] || day(message[2])!==day(date) || !Number.isFinite(at) || at>now ||
+        receipt && (at<=receipt.at || day(date)<mainDay(receipt)))continue;
+      const group=[date,from,to,cents,message[10]].join('|');
+      if(!groups.has(group))groups.set(group,{ids:new Set(),cents:0,at,from,to,date:day(date),amountCents:cents,identityHash:message[10]});
+      const g=groups.get(group);if(!g.ids.has(id)){g.ids.add(id);g.cents+=cents;g.at=Math.max(g.at,at);}
+    }
+    return [...groups.values()].map(g=>{
+      const missing=state.proof.pending.groups?.filter(p=>p.from===g.from && p.to===g.to && p.date===g.date &&
+        p.amountCents===g.amountCents && p.identityHash===g.identityHash);
+      const maximum=missing?.length===1 && Number.isSafeInteger(missing[0].missingCreditCount) ?
+        g.amountCents*Math.max(0,missing[0].missingCreditCount) : state.proof.pending.groups ? 0 : g.cents;
+      return {id:[...g.ids].join(','),cents:Math.min(g.cents,maximum),at:g.at};
+    }).filter(g=>g.cents>0);
+  }
   function incomingAfterReceipt(sources,receipt,account,now) {
-    if(!receipt || !Array.isArray(sources.savings) || !Array.isArray(sources.messages))return [];
+    const select=selectIncoming(sources,receipt,account,now);
+    if(!receipt || !Array.isArray(sources.savings) || !Array.isArray(sources.messages))return select;
     const entries=new Map(),conflicts=new Set(),found=[];
     for(const row of sources.savings){
       const id=[row[0],row[6]].find(value=>mailId.test(String(value||'')));
@@ -302,9 +346,34 @@ const WalletEvidence = (() => {
           day(debit[2])!==day(row[1]) || !Number.isFinite(at) || at<=receipt.at || at>now || day(debit[2])<mainDay(receipt))continue;
       found.push({id,cents,at});
     }
-    return found;
+    return found.concat(select);
   }
-  function apply(accounts,execution,bank,sources,now,receipt=mainReceipt(sources.messages,sources.balances,now),savingsReceipt=mainReceipt(sources.messages,sources.balances,now,null,null,'R4')) {
+  function unresolvedIncoming(sources,receipt,account,now) {
+    if(account!=='R2' || !receipt?.row || receipt.owner || !Array.isArray(sources.messages) || !Array.isArray(sources.balances))return [];
+    const seen=new Set(),pending=[],select=selectState(sources.select,now);
+    for(const [index,row] of sources.messages.entries()){
+      const [id,received,date,kind,direction,recipient,cents,currency]=row;
+      const at=instant(received),proof=sources.balances[index];
+      // This is a positive, authenticated-but-unclassified receipt state. An absent ledger
+      // alone never proves that a credit is still outstanding or identifies its source account.
+      if(!mailId.test(id) || seen.has(id) || !matchingRow(sources.messages,id) ||
+         kind!=='RACHUNEK' || direction!=='CRDT' || recipient!==account || currency!=='PLN' ||
+         !Number.isSafeInteger(cents) || cents<=0 || !Number.isFinite(at) || at>now || at>receipt.at ||
+         day(date)!==mainDay(receipt) || day(date)>dateKey.format(at) || row[9] ||
+         row[11]!=='Przelew przychodzący' || row[13]!=='OCZEKUJE NA POTWIERDZENIE API' || row[14] || row[15] ||
+         !Number.isSafeInteger(row[12]) || !proof || proof[0]!==row[12] || proof[1]!==row[13] || proof[2] || proof[3])continue;
+      // Dedicated identity proofs can precede the raw notice status update.
+      const savingsPair=(Array.isArray(sources.savings)?sources.savings:[]).some(r=>r[7]===id && day(r[1])===day(date) &&
+        String(r[2]||'').split(' ')[0]==='R4' && String(r[3]||'').split(' ')[0]===account &&
+        Number.isFinite(r[4]) && Math.round(r[4]*100)===-cents);
+      const selectPair=select?.legs.some(r=>r[8]==='ERSTE_OWN_R2_R3_V1' && r[5]===id && r[2]===account &&
+        r[3]==='CRDT' && r[4]===cents && day(r[1])===day(date));
+      if(savingsPair || selectPair)continue;
+      seen.add(id);pending.push({id,cents,at});
+    }
+    return pending;
+  }
+  function apply(accounts,execution,bank,sources,now,receipt=mainReceipt(sources.messages,sources.balances,now),savingsReceipt=mainReceipt(sources.messages,sources.balances,now,null,null,'R4'),selectReceipt) {
     const result=accounts.slice();
     const main=execution.filter(r=>r[0]==='konto wspólne');
     function replace(matches,row) {
@@ -326,9 +395,12 @@ const WalletEvidence = (() => {
         const current=!receipt.later;
         if(current || base==null){
           amount=bankAmount;
-          parts.push((receipt.owner?'Saldo potwierdzone przez Ciebie w Erste, ':'Saldo po operacji z alertu Erste, ')+dateTime.format(receipt.at));
+          parts.push((receipt.bank?'Dostępne środki według Erste, ':receipt.owner?'Saldo potwierdzone przez Ciebie w Erste, ':'Saldo po operacji z alertu Erste, ')+dateTime.format(receipt.at));
+          if(receipt.bank)parts.push('Saldo księgowe wynosi '+pln.format(receipt.bookedCents/100));
           const incoming=incomingAfterReceipt(sources,receipt,account,now);
           const incomingCents=incoming.reduce((sum,item)=>sum+item.cents,0);
+          if(incomingCents>0 && base!=null && Math.round(base*100)===receipt.cents)
+            parts.push('Po tym odczycie wysłano na to konto własny przelew '+pln.format(incomingCents/100)+'. Oczekiwanie na potwierdzenie wpływu');
           if(base!=null && Math.round(base*100)!==receipt.cents){
             // Explain only the exact, proven transit amount. Keep the older bank balance and time;
             // a debit on a different account is never evidence of this account's newer bank balance.
@@ -337,7 +409,11 @@ const WalletEvidence = (() => {
               parts.push('Po tym odczycie '+notice+pln.format(incomingCents/100)+' na to konto. Oczekiwanie na potwierdzenie wpływu');
               parts.push('Saldo według budżetu po tym przelewie wynosi '+pln.format(base));
             }else{
-              parts.push('Saldo w budżecie: '+pln.format(base)+' (różnica do uzgodnienia)');
+              const unclassified=unresolvedIncoming(sources,receipt,account,now);
+              if(unclassified.length){
+                parts.push('Saldo w budżecie: '+pln.format(base)+'; różnica względem alertu: '+pln.format((receipt.cents-Math.round(base*100))/100)+' do uzgodnienia');
+                for(const credit of unclassified)parts.push('Wpływ '+pln.format(credit.cents/100)+' potwierdzony alertem '+dateTime.format(credit.at)+' oczekuje na identyfikację');
+              }else parts.push('Saldo w budżecie: '+pln.format(base)+' (różnica do uzgodnienia)');
             }
           }
         }else{
@@ -353,6 +429,20 @@ const WalletEvidence = (() => {
       const base=result.find(isSavings)?.amount;
       applyAccount(isSavings,'Konto oszczędnościowe',Number.isFinite(base)?base:null,savingsReceipt,'R4');
     }
+    const select=selectState(sources.select,now),isSelect=r=>mainMatch(r) && /^Select(?:\s+·|$)/i.test(r.name);
+    const selectBase=result.find(isSelect)?.amount;
+    if(selectReceipt===undefined)selectReceipt=mainReceipt(sources.messages,sources.balances,now,select?.bank,null,'R3');
+    applyAccount(isSelect,'Select',Number.isFinite(selectBase)?selectBase:null,selectReceipt,'R3');
+    if(!selectReceipt){
+      const row=result.find(isSelect);
+      if(row){
+        const details=['Select','Saldo według budżetu'];
+        if(select?.proof.opening)details.push('Saldo otwarcia z budżetu na '+select.proof.opening.day+'. Oczekiwanie na bankowe potwierdzenie');
+        const pending=selectIncoming(sources,null,'R3',now).reduce((sum,r)=>sum+r.cents,0);
+        if(pending)details.push('Wysłano na to konto własny przelew '+pln.format(pending/100)+'. Oczekiwanie na potwierdzenie wpływu');
+        replace(isSelect,{...row,name:details.join(' · ')});
+      }
+    }
     if(bank)replace(isCard,cardRow(bank,sources,now));
     else{
       const card=result.find(isCard);
@@ -360,6 +450,6 @@ const WalletEvidence = (() => {
     }
     return result;
   }
-  return {canonicalNotices,checkpoint,ownerReceipt,mainReceipt,cardSourcesReady,apply};
+  return {canonicalNotices,checkpoint,ownerReceipt,mainReceipt,cardSourcesReady,selectState,apply};
 })();
 if(typeof module!=='undefined'&&module.exports)module.exports=WalletEvidence;

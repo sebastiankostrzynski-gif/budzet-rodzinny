@@ -2,7 +2,7 @@
 const BudgetTransfers=(()=>{
   const mailId=/^[0-9a-f]{16}$/;
   const bankId=/^[^|\s]+\|(\d{4}-\d{2}-\d{2})\/\d+\/\d+$/;
-  const captions={R1:'karta kredytowa',R2:'konto główne',R4:'konto oszczędnościowe'};
+  const captions={R1:'karta kredytowa',R2:'konto główne',R3:'Select',R4:'konto oszczędnościowe'};
   const display=account=>captions[account]||account;
   function day(value){
     if(Number.isInteger(value)&&value>0&&value<100000)return new Date((value-25569)*86400000).toISOString().slice(0,10);
@@ -19,7 +19,7 @@ const BudgetTransfers=(()=>{
     }
     return ids;
   }
-  function compile({technical=[],notices=[],savings=[],repayments=[],history=[],trade=[],confirmations=[],knownAccounts=[]}){
+  function compile({technical=[],notices=[],savings=[],repayments=[],history=[],trade=[],confirmations=[],knownAccounts=[],ownAccounts=[]}){
     const bankAccounts=new Set(['R1','R2','R4']);
     const legs=[],byId=new Map(),conflicts=new Set();
     function add(account,direction,date,cents,from,to,keys,phase='settled'){
@@ -63,6 +63,50 @@ const BudgetTransfers=(()=>{
         const other=r.account==='R2'?'R1':'R2';
         add(other,other==='R1'?'CRDT':'DBIT',contra.match(bankId)[1],r.amountCents,from,to,[contra]);
       }
+    }
+    // The signed publisher authenticates each Select leg against the complete owned IBAN.
+    // Never infer its other side, or a mail/API alias, from the amount alone.
+    for(const r of ownAccounts){
+      if(r?.proof!=='ERSTE_OWN_R2_R3_V1' || r.transactionKind!=='OWN_ACCOUNT_TRANSFER' ||
+        r.createsExpense!==false || r.createsIncome!==false || r.currency!=='PLN' || r.feeCents || r.commissionCents ||
+        !['R2','R3'].includes(r.account) || !['R2','R3'].includes(r.manualAccount) || r.account===r.manualAccount ||
+        !['DBIT','CRDT'].includes(r.direction) || !day(r.date) || !Number.isSafeInteger(r.amountCents) || r.amountCents<=0)continue;
+      const sourceMail=mail(r.sourceGmailMessageId),originals=notices.filter(n=>n[0]===sourceMail);
+      const original=originals.length===1 && originals[0][3]==='RACHUNEK' && originals[0][4]===r.direction &&
+        originals[0][5]===r.account && originals[0][6]===r.amountCents && originals[0][7]==='PLN' &&
+        day(originals[0][2])===r.date ? originals[0] : null;
+      let keys;
+      if(r.source==='API' && bank(r.key)===r.key){
+        keys=[r.key];
+        if(original && !ambiguous.has(sourceMail))keys.push(sourceMail);
+      }else if(r.source==='MAIL' && sourceMail && original && r.key==='external-mail|'+sourceMail){
+        if(r.direction==='DBIT' && original[9])keys=[sourceMail];
+        else if(r.direction==='CRDT' && mail(r.sourceDebitMailId)){
+          const senders=ownAccounts.filter(s=>s.proof===r.proof && s.direction==='DBIT' && s.account===r.manualAccount &&
+            s.manualAccount===r.account && s.amountCents===r.amountCents && s.currency==='PLN' && s.sourceGmailMessageId===r.sourceDebitMailId &&
+            s.transactionKind==='OWN_ACCOUNT_TRANSFER' && s.createsExpense===false && s.createsIncome===false &&
+            !s.feeCents && !s.commissionCents && day(s.date) &&
+            ((s.source==='MAIL' && s.key==='external-mail|'+r.sourceDebitMailId) || (s.source==='API' && bank(s.key)===s.key)));
+          const senderBankKeys=new Set(senders.filter(s=>s.source==='API').map(s=>s.key));
+          const claims=new Set(ownAccounts.filter(s=>s.source==='MAIL' && s.direction==='CRDT' &&
+            s.proof===r.proof && s.sourceDebitMailId===r.sourceDebitMailId).map(s=>s.sourceGmailMessageId));
+          const mails=notices.filter(n=>n[0]===r.sourceDebitMailId);
+          const sender=senders.length && senderBankKeys.size<=1 && claims.size===1 && mails.length===1 ? mails[0] : null;
+          const shortSender=String(sender?.[16]||''),shortRecipient=String(original[16]||'');
+          const samePerson=sender?.[8] && sender[8]===original[8] ||
+            shortSender.length>2 && shortRecipient.length>2 &&
+            ['I|F|','F|I|'].includes(shortSender.slice(0,2)+shortRecipient.slice(0,2)) && shortSender.slice(2)===shortRecipient.slice(2);
+          if(sender?.[9] && sender[3]==='RACHUNEK' && sender[5]===r.manualAccount && sender[4]==='DBIT' &&
+            sender[6]===r.amountCents && sender[7]==='PLN' && samePerson &&
+            senders.every(s=>day(sender[2])===s.date) && !ambiguous.has(sourceMail) && !ambiguous.has(r.sourceDebitMailId) &&
+            sender[10] && sender[10]===original[10] && Number.isFinite(Date.parse(sender[1])) &&
+            Math.abs(Date.parse(sender[1])-Date.parse(original[1]))<=120000)keys=[sourceMail];
+          else continue;
+        }else continue;
+      }
+      else continue;
+      const from=r.direction==='DBIT'?r.account:r.manualAccount,to=r.direction==='DBIT'?r.manualAccount:r.account;
+      add(r.account,r.direction,r.date,r.amountCents,from,to,keys);
     }
     for(const [key,date,amount,status,,,credit] of repayments){
       if(status!=='POSTED_TEST'||!bank(key)||!Number.isFinite(amount))continue;

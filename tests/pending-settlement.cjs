@@ -80,6 +80,59 @@ function grid(raw,movements,receipts=[],pay='',controlFormula="=U44-(O47-'Automa
   await assert.rejects(()=>ctx.settlementFromRegisters(state,candidates));
   assert(ranges.includes("'Wykonanie 2027'!U47") && ranges.includes("'T1 Wynagrodzenia'!B3:B6"));
   ctx.Date=OtherYear;
+  const selectHeaders=['SELECT_BALANCE_PROJECTION_V1','R3 model PLN','R3 source UTC','R3 source kind',
+    'R2 own delta PLN','Own transit grosze','Proof JSON','Published UTC'];
+  const selectRevision='A'.repeat(43), ownKey='external-mail|dddddddddddddddd';
+  const ownLeg={account:'R2',direction:'DBIT',date:day,cents:8800,from:'R2',to:'R3',ids:new Set([ownKey])};
+  const ownState={...state,transferEvidence:{partial:false,ownAccountRevision:selectRevision,legs:[ownLeg]}};
+  const mainFormula="=OLD_MODEL()+'Transfery Select TEST'!E2", selectFormula="='Transfery Select TEST'!B2";
+  function selectProof(main=-8800,select=0,other=0,unclassified=0) {
+    return {schema:selectHeaders[0],revision:selectRevision,month:'2026-12',
+      opening:{day:'2026-11-30',cents:50000,source:'WORKBOOK_OPENING_UNCONFIRMED'},
+      model:{r2OwnDeltaCents:main,r3Cents:50000+select+other+unclassified,r3OwnDeltaCents:select,r3OtherDeltaCents:other},
+      pending:{ownCents:main+select,unclassifiedR3Cents:unclassified},reviews:[],bankConfirmed:false,proofs:[ownKey]};
+  }
+  function selectRows(proof) {
+    return [selectHeaders,[proof.month,proof.model.r3Cents/100,'2026-12-09T07:30:00Z','MODEL_OPENING',
+      proof.model.r2OwnDeltaCents/100,proof.pending.ownCents,JSON.stringify(proof),'2026-12-09T07:31:00Z']];
+  }
+  function explainSelect(proof=selectProof(),current=ownState,rows=selectRows(proof)) {
+    return ctx.selectTransitForSettlement(current,rows,'2026-12',mainFormula,selectFormula);
+  }
+  assert.equal(explainSelect().cents,-8800,'A documented debit explains only its own signed side');
+  for(const change of [
+    p=>p.revision='B'.repeat(43),p=>p.month='2027-01',p=>p.reviews=['conflicting source'],
+    p=>p.proofs=['external-mail|eeeeeeeeeeeeeeee'],p=>p.proofs.push(ownKey),
+    p=>p.model.r2OwnDeltaCents=-8700,p=>p.model.r3Cents=50100,p=>p.pending.ownCents=-8700,
+    p=>delete p.opening.cents
+  ]){
+    const proof=selectProof();change(proof);
+    assert.equal(explainSelect(proof),null,'An inconsistent projection must retain the unexplained residual');
+  }
+  assert.equal(explainSelect(selectProof(),{...ownState,transferEvidence:{...ownState.transferEvidence,partial:true}}),null);
+  assert.equal(explainSelect(selectProof(),{...ownState,transferEvidence:{...ownState.transferEvidence,legs:[]}}),null);
+  assert.equal(ctx.selectTransitForSettlement(ownState,selectRows(selectProof()),'2026-12','=UNRELATED()',selectFormula),null);
+  assert.equal(ctx.selectTransitForSettlement(ownState,selectRows(selectProof()),'2026-12',mainFormula,'=0'),null);
+  const alteredCell=selectRows(selectProof());alteredCell[1][5]=-8700;
+  assert.equal(explainSelect(selectProof(),ownState,alteredCell),null);
+  const delayed=selectRows(selectProof());delayed[1][7]='2026-12-10T07:31:00Z';
+  assert.equal(explainSelect(selectProof(),ownState,delayed),null);
+  const creditedState={...ownState,transferEvidence:{...ownState.transferEvidence,
+    legs:[{...ownLeg,account:'R3',direction:'CRDT'}]}};
+  assert.equal(explainSelect(selectProof(0,8800),creditedState).cents,8800,'A proved credit-first side has the opposite sign');
+  assert.equal(explainSelect(selectProof(-8800,8800)),null,'A settled pair has zero transit effect');
+  assert.equal(explainSelect(selectProof(-8800,0,0,1234)).cents,-8800,'An additional unclassified R3 change stays outside own transit');
+  const historical={...ownLeg,date:'2026-11-30',ids:new Set(['historical|2030-01-01/1/1'])};
+  assert.equal(explainSelect(selectProof(),{...ownState,transferEvidence:{...ownState.transferEvidence,
+    legs:[historical,ownLeg]}}).cents,-8800,'The closing balance already contains the earlier month');
+  function selectGrid(raw,proof=selectProof()) {
+    const result=grid(raw,moves);
+    const execution=result.sheets[0];
+    execution.data[0].rowData[0].values[0].userEnteredValue.formulaValue+="+'Transfery Select TEST'!E2";
+    execution.data.push(data(28,[[fcell(proof.model.r3Cents/100,selectFormula)]]));
+    result.sheets.push({properties:{title:'Transfery Select TEST'},data:[data(0,selectRows(proof).map(row=>row.map(vcell)))]});
+    return result;
+  }
   // Drive the actual expandable panel through its open, refresh and offline paths.
   class Node {
     constructor(){this.dataset={};this.nodes=new Map();this.children=[];this.isConnected=true;}
@@ -112,6 +165,37 @@ function grid(raw,movements,receipts=[],pay='',controlFormula="=U44-(O47-'Automa
   await panel.querySelector('button').onclick();
   assert.equal(panel.dataset.state,'unknown');
   assert.match(panel.querySelector('time').textContent,/^Ostatni odczyt/);
+  ctx.phoneQueue=async()=>ownState;
+  ctx.portfolioRequest=async()=>selectGrid(-115);
+  await panel.querySelector('button').onclick();
+  assert.equal(panel.dataset.raw,-11500);
+  assert.equal(panel.dataset.assignments,-2700);
+  assert.equal(panel.dataset.transfers,-8800);
+  assert.equal(panel.dataset.residual,0);
+  assert.equal(panel.dataset.state,'pending');
+  assert.equal(panel.querySelector('.u47-title').textContent,'Oczekujące rozliczenie operacji');
+  const ownOnly={...ownState,pending:[],data:{...ownState.data,rows:[],income:{rows:[]}}};
+  ctx.phoneQueue=async()=>ownOnly;
+  ctx.portfolioRequest=async()=>selectGrid(-88);
+  await panel.querySelector('button').onclick();
+  assert.equal(panel.dataset.assignments,0);
+  assert.equal(panel.dataset.transfers,-8800);
+  assert.equal(panel.dataset.residual,0);
+  assert.equal(panel.querySelector('.u47-title').textContent,'Oczekujące potwierdzenie transferu');
+  const once=JSON.stringify(panel.dataset);
+  await panel.querySelector('button').onclick();
+  assert.equal(JSON.stringify(panel.dataset),once,'A repeated control read has no additional effect');
+  ctx.phoneQueue=async()=>({...ownOnly,transferEvidence:creditedState.transferEvidence});
+  ctx.portfolioRequest=async()=>selectGrid(88,selectProof(0,8800));
+  await panel.querySelector('button').onclick();
+  assert.equal(panel.dataset.transfers,8800);
+  assert.equal(panel.dataset.residual,0);
+  ctx.phoneQueue=async()=>ownOnly;
+  ctx.portfolioRequest=async()=>selectGrid(-75.66,selectProof(-8800,0,0,1234));
+  await panel.querySelector('button').onclick();
+  assert.equal(panel.dataset.transfers,-8800);
+  assert.equal(panel.dataset.residual,1234);
+  assert.equal(panel.dataset.state,'difference');
   state.transferEvidence.partial=true;
   assert.equal(ctx.settlementCandidates(state).length,0);
   console.log('Verified source identity, duplicate/conflict handling, signed residuals, and posting races.');
