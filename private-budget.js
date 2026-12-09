@@ -1676,7 +1676,7 @@
       else if(!row.postedEvidence && !row.decision && row.accountLabel==='R1' && /^Trade Republic Berlin$/i.test(String(row.description||'').trim()))
         row.transferReview='Możliwe zasilenie własnego rachunku. Sprawdź potwierdzenie przed przypisaniem.';
     }
-    const unchecked=rows.filter(row=>row.accountLabel==='R2' && row.bridgeBlocked!=='TRADE_REPUBLIC_TRANSFER' && !row.decision && !row.postedEvidence && !row.targetNeedsReview);
+    const unchecked=rows.filter(row=>row.accountLabel==='R2' && row.bridgeBlocked!=='TRADE_REPUBLIC_TRANSFER' && !row.postedEvidence && !row.targetNeedsReview);
     if(unchecked.length){
       const evidence=await postedR2Payments(unchecked,sources,rows);
       for(const row of unchecked){
@@ -2578,6 +2578,8 @@
     if(failedCards.length)ranges.push(formSheet('A2:D'));
     const catalogIndex=ranges.length;
     if(!expenseCatalog || Date.now()-catalogReadAt>600000) ranges.push(encodeURIComponent("'Katalog kategorii wydatków'!A2:F"));
+    const postingCycleIndex=ranges.length;
+    ranges.push(encodeURIComponent("'Kontrola ciągłości'!A2:E2"));
     const [core, credits, salary,transferRanges] = await Promise.all([
       portfolioRequest('/values:batchGet?valueRenderOption=UNFORMATTED_VALUE&'+ranges.map(r=>'ranges='+r).join('&')),
       readCardCredits().catch(() => null),
@@ -2585,7 +2587,8 @@
       readTransferRanges([...internalRanges,"'Kontrola alertów karty TEST'!A2:I","'Klasyfikacja alertów R2 TEST'!A2:G"])
     ]);
     const [snapshot, commands, trLedger, notices, movements, bookings, handoffs, cardBookings, cashAlerts, incomeLedger, manualLedger]=core.valueRanges;
-    const catalogRows=core.valueRanges[catalogIndex]?.values;
+    const catalogRows=catalogIndex<postingCycleIndex?core.valueRanges[catalogIndex]?.values:null;
+    const postingCycle=core.valueRanges[postingCycleIndex]?.values?.[0] || [];
     if(catalogRows){expenseCatalog=BudgetPicker.catalogLookup(catalogRows);catalogReadAt=Date.now();}
     if(failedManual.length && manualLedger)confirmPostedManual(failedManual,manualLedger.values||[]);
     const transfers=tradeLedgerEntries(trLedger.values);
@@ -2656,7 +2659,7 @@
         localStorage.removeItem(assignmentPrefix+row.key);
     }
     observeCardDecisions(rows);
-    return {readNumber,noticeConflicts:noticeProof.conflicts.size,data,rows,pending,byKey,incomeCommands,refundHistory,stamp,transfers,transferEvidence,fxRows,sources,fxReadFailed:!revolut};
+    return {readNumber,noticeConflicts:noticeProof.conflicts.size,data,rows,pending,byKey,incomeCommands,refundHistory,stamp,transfers,transferEvidence,fxRows,sources,postingCycle,fxReadFailed:!revolut};
   }
   function applyPublishedTargets(manual, published) {
     if (!Array.isArray(published.existingRows) || !Array.isArray(published.expenseSheets))
@@ -3650,7 +3653,7 @@
           confirmationUntil=Date.now()+3500;
           clearTimeout(confirmationTimer);confirmationTimer=setTimeout(progress,3600);
         }
-        if(state && !income && !history && (phase==='error'||phase==='ready')){
+        if(state && !income && !history && phase){
           render(true);
         }else progress();
         if(state)showExpenseCount(state);
@@ -3826,7 +3829,8 @@
         if(income){progress();renderIncome(incomeEditors);return;}
         if(history)list.append(tradeFundingPanel());
         const pending = new Set(state.pending);
-        const saved = state.rows.filter(r=>!pending.has(r));
+        const processing = new Set(pendingPostings(state));
+        const saved = state.rows.filter(r=>!pending.has(r) && !processing.has(r));
         pendingTab.textContent='Do przypisania · '+pending.size;
         historyTab.textContent='Historia · '+saved.length;
         pendingTab.setAttribute('aria-pressed',String(!history));historyTab.setAttribute('aria-pressed',String(history));
@@ -3843,7 +3847,22 @@
           return BudgetPicker.fold(terms.filter(Boolean).join(' ')).includes(query.replace(/(\d),(\d)/g,'$1.$2'));
         }):pendingExpenses(state);
         progress();
-        if (!visible.length) list.append(make('p',history?(query?'Brak pasujących wydatków.':'Historia jest pusta.'):'Brak kolejnych wydatków do przypisania.'));
+        if(!history && processing.size){
+          list.append(make('h3','W trakcie księgowania · '+processing.size));
+          for(const row of processing){
+            const card=make('article');card.className='phone-expense';card.dataset.postingKey=row.key;
+            const decision=row.decision || state.byKey.get(row.key)?.request || storedAssignment(row.key)?.request || {};
+            card.append(make('strong',row.description),make('b',formatPLN(row.amountCents/100)),
+              make('small',[row.date,row.accountLabel||row.account].filter(Boolean).join(' · ')),
+              make('p',expensePostingMessage(state,row)));
+            const target=targets.get(decision.targetManualKey);
+            const selected=[decision.sheetName||target?.sheet,decision.budgetSection||target?.sectionName,
+              decision.description||target?.label].filter(Boolean).join(' → ');
+            if(selected)card.append(make('small',selected));
+            card.setAttribute('role','status');list.append(card);
+          }
+        }
+        if (!visible.length && (history || !processing.size)) list.append(make('p',history?(query?'Brak pasujących wydatków.':'Historia jest pusta.'):'Brak kolejnych wydatków do przypisania.'));
         const pickerMonths=new Map();
         const ordered=visible.slice().sort((a,b)=>b.date.localeCompare(a.date));
         for (const row of history?ordered:focusExpense(ordered)) {
@@ -4128,11 +4147,8 @@
       let postingTimer;
       function followPosting(snapshot,delay=5000) {
         clearTimeout(postingTimer);
-        const waiting=snapshot.rows.some(row=>{
-          const command=snapshot.byKey.get(row.key);
-          return command && !command.result?.startsWith('Błąd') && !row.postedEvidence &&
-            !row.bridgeBlocked && row.decision?.action!=='DEFER';
-        });
+        const awaiting=new Set(pendingPostings(snapshot).map(row=>row.key));
+        const waiting=awaiting.size>0;
         if(!waiting || !root.isConnected)return;
         const seq=generation;
         postingTimer=setTimeout(async()=>{
@@ -4142,8 +4158,8 @@
           try{
             const fresh=await phoneQueue();
             if(seq!==generation || !root.isConnected || olderQueue(fresh,state))return;
-            const posted=fresh.rows.some(row=>row.postedEvidence &&
-              snapshot.byKey.has(row.key) && !snapshot.rows.find(old=>old.key===row.key)?.postedEvidence);
+            const posted=fresh.rows.some(row=>row.postedEvidence && awaiting.has(row.key) &&
+              !snapshot.rows.find(old=>old.key===row.key)?.postedEvidence);
             if(posted){
               window.dispatchEvent(new CustomEvent('budget-assignment-saved',{detail:{snapshot:fresh}}));
               status.textContent='Koszt zaksięgowany.';
@@ -4190,6 +4206,28 @@
       const job = storedAssignment(row.key);
       return !job || job.phase === 'error';
     });
+  }
+  function pendingPostings(snapshot) {
+    return (snapshot.rows||[]).filter(row=>{
+      if(row.postedEvidence || row.bridgeArchived || row.fx || row.internalTransfer ||
+         row.tradeTransfer || row.ownCardTransfer || row.entrustedBank ||
+         ['TRADE_REPUBLIC_TRANSFER','SETTLED_OWN_TRANSFER','SETTLED_CASH_WITHDRAWAL'].includes(row.bridgeBlocked))return false;
+      const command=snapshot.byKey?.get(row.key),job=storedAssignment(row.key);
+      const decision=row.decision || command?.request || job?.request;
+      if(['DEFER','ALREADY_IN_BUDGET'].includes(decision?.action))return false;
+      if(['EXISTING_ROW','NEW_ROW','SECTION_ROW','MULTI_SPLIT'].includes(row.decision?.action))return true;
+      if(command && !/^Błąd/i.test(command.result||''))return true;
+      return !!job && job.phase!=='error' && ['ASSIGN_V1','ebQueueReviseDev','pkDecideDevV1'].includes(job.method);
+    });
+  }
+  function expensePostingMessage(snapshot,row) {
+    if(row.bridgeBlocked || row.targetNeedsReview)return 'Kategoria zapisana. Księgowanie wymaga sprawdzenia.';
+    const cycle=snapshot.postingCycle||[],since=Date.parse(row.decision?.at || row.postingSince || '');
+    if(cycle[3]==='BŁĄD' && (!Number.isFinite(since) || Date.parse(cycle[1])>=since))
+      return 'Automatyczne księgowanie zgłosiło błąd. Wybrana kategoria została zachowana.';
+    if(Number.isFinite(since) && Date.now()-since>15*60000)
+      return 'Kategoria zapisana. Księgowanie jest opóźnione; aplikacja ponowi je automatycznie.';
+    return 'Kategoria zapisana. Trwa księgowanie.';
   }
   function showExpenseCount(snapshot) {
     const badge = document.getElementById('pending-count');
