@@ -4,7 +4,7 @@ const http=require('node:http');
 const {chromium,devices}=require('playwright');
 
 (async()=>{
-  const build='phone-audit-v6', prior='previous-release';
+  const build='phone-audit-v7', prior='phone-audit-v6';
   let version=prior, browser;
   const server=http.createServer((request,response)=>{
     const file=new URL(request.url,'http://fixture').pathname.replace(/^\/app\/?/,'')||'index.html';
@@ -35,18 +35,20 @@ const {chromium,devices}=require('playwright');
     await page.evaluate(()=>{window.editing=true;document.querySelector('#view').textContent='unsaved';window.changed=new Promise(resolve=>navigator.serviceWorker.addEventListener('controllerchange',resolve,{once:true}));});
     version=build;
     await page.evaluate(async()=>(await navigator.serviceWorker.ready).update());
-    await page.waitForFunction(async()=>{const keys=await caches.keys();return keys.includes('budzet-rodzinny-shell-phone-audit-v6') && !keys.includes('budzet-rodzinny-shell-previous-release');});
+    await page.waitForFunction(async({build,prior})=>{const keys=await caches.keys();return keys.includes('budzet-rodzinny-shell-'+build) && !keys.includes('budzet-rodzinny-shell-'+prior);},{build,prior});
     await page.evaluate(()=>window.changed?.then(()=>true));
     assert.equal(await shell(),'budzet-rodzinny-shell-'+build);
     assert.equal(await page.locator('#view').innerText(),'unsaved','worker activated without discarding the editor');
     const navigation=page.waitForNavigation();
     await page.evaluate(()=>{window.editing=false;window.dispatchEvent(new Event('focus'));});
     await navigation;
-    const cached=await page.evaluate(async()=>{
-      const cache=await caches.open('budzet-rodzinny-shell-phone-audit-v6');
-      return await (await cache.match('phone-client.js')).text();
-    });
-    assert.equal(cached,fs.readFileSync('phone-client.js','utf8'));
+    for(const name of ['phone-client.js','private-budget.js']){
+      const cached=await page.evaluate(async({name,build})=>{
+        const cache=await caches.open('budzet-rodzinny-shell-'+build);
+        return await (await cache.match(name)).text();
+      },{name,build});
+      assert.equal(cached,fs.readFileSync(name,'utf8'));
+    }
     await context.setOffline(true);
     await page.reload();
     assert.equal(await shell(),'budzet-rodzinny-shell-'+build);

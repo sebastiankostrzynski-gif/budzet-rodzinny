@@ -3,7 +3,10 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const source = fs.readFileSync(require.resolve('../private-budget.js'), 'utf8');
 const parts = (a,b) => source.slice(source.indexOf(a), source.indexOf(b,source.indexOf(a)));
-const ctx = vm.createContext({Date:class extends Date { constructor(...args){super(...(args.length?args:['2026-12-09T08:00:00Z']));} }, URLSearchParams, Event, console, storedAssignment: () => null});
+const ctx = vm.createContext({Date:class extends Date {
+  constructor(...args){super(...(args.length?args:['2026-12-09T08:00:00Z']));}
+  static now(){return new this().getTime();}
+}, URLSearchParams, Event, console, storedAssignment: () => null});
 for (const [a,b] of [
   ['  function r2Day(', '  function ikzeAddress('],
   ['  function uniqueR2Movements(', '  // The signed bank packet'],
@@ -133,6 +136,16 @@ function grid(raw,movements,receipts=[],pay='',controlFormula="=U44-(O47-'Automa
     result.sheets.push({properties:{title:'Transfery Select TEST'},data:[data(0,selectRows(proof).map(row=>row.map(vcell)))]});
     return result;
   }
+  // Sheets omits the zero startRow in the A1:H2 response, including after a salary is posted.
+  const firstRow=selectGrid(-122);
+  delete firstRow.sheets.at(-1).data[0].startRow;
+  firstRow.sheets[1].data[0].rowData[3].values[0]=fcell(7,'=700/100+N("'+m3[5]+'")');
+  firstRow.sheets[4].data[0].rowData.push({values:[vcell('external-mail|'+m3[0])]});
+  ctx.portfolioRequest=async()=>firstRow;
+  const result=await ctx.settlementFromRegisters(ownState,candidates);
+  assert.deepEqual(Array.from(result.items,x=>x.cents),[-8800,-1100,-2300],
+    'The Select debit still counts once and the posted salary is absent from open items');
+  assert.equal(Math.round(result.value*100)-result.items.reduce((sum,item)=>sum+item.cents,0),0);
   // Drive the actual expandable panel through its open, refresh and offline paths.
   class Node {
     constructor(){this.dataset={};this.nodes=new Map();this.children=[];this.isConnected=true;}

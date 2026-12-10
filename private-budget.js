@@ -3411,7 +3411,7 @@
     for(const [name,range] of ranges)
       query.append('ranges',"'"+name+"'!"+range);
     const result=await portfolioRequest('?'+query);
-    const grid=(title,row)=>result.sheets?.find(sh=>sh.properties?.title===title)?.data?.find(g=>g.startRow===row-1);
+    const grid=(title,row)=>result.sheets?.find(sh=>sh.properties?.title===title)?.data?.find(g=>(g.startRow??0)===row-1);
     const cell=(title,row)=>grid(title,row)?.rowData?.[0]?.values?.[0];
     const value=c=>c?.effectiveValue?.numberValue??c?.effectiveValue?.stringValue;
     const control=cell(budget,47), raw=value(control);
