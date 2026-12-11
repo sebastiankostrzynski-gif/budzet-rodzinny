@@ -373,6 +373,27 @@ const WalletEvidence = (() => {
     }
     return pending;
   }
+  // A withdrawal by debit card may be reserved before a later statement of booked funds.
+  // BLIK account debits already carry a new account balance and never enter this sum.
+  function atmHolds(sources,receipt,now) {
+    if(receipt.bank || receipt.owner || !Array.isArray(sources.messages) ||
+      !Array.isArray(sources.cashAlerts) || !Array.isArray(sources.atmSettlements))return 0;
+    const settled=new Set(sources.atmSettlements.filter(r=>r[4]==='POTWIERDZONE W API' && r[6]).map(r=>r[5]));
+    const seen=new Set();
+    let total=0;
+    for(const [id,date,cents,account] of sources.cashAlerts){
+      if(account!=='R2' || settled.has(id) || !mailId.test(id))continue;
+      const r=matchingRow(sources.messages,id);
+      if(!r || r[3]!=='GOTÓWKA' || r[4] || r[5] || r[7]!=='PLN' ||
+        r[13]!=='ŚLAD W REJESTRZE' || r[14]!=='Alerty bankomatowe TEST')continue;
+      const at=instant(r[1]),age=now-at;
+      if(!Number.isFinite(at) || age<0 || age>7*86400000)continue;
+      if(day(date)!==day(r[2]) || !Number.isSafeInteger(cents) || cents<=0 || r[6]!==cents)return 0;
+      if(seen.has(id))continue;
+      seen.add(id);total+=cents;
+    }
+    return total;
+  }
   function apply(accounts,execution,bank,sources,now,receipt=mainReceipt(sources.messages,sources.balances,now),savingsReceipt=mainReceipt(sources.messages,sources.balances,now,null,null,'R4'),selectReceipt) {
     const result=accounts.slice();
     const main=execution.filter(r=>r[0]==='konto wspólne');
@@ -404,7 +425,11 @@ const WalletEvidence = (() => {
           if(base!=null && Math.round(base*100)!==receipt.cents){
             // Explain only the exact, proven transit amount. Keep the older bank balance and time;
             // a debit on a different account is never evidence of this account's newer bank balance.
-            if(incomingCents>0 && Math.round(base*100)===receipt.cents+incomingCents){
+            const holds=account==='R2' ? atmHolds(sources,receipt,now) : 0;
+            if(holds>0 && !incomingCents && receipt.cents-Math.round(base*100)===holds){
+              amount=base;
+              parts.push('Szacowane dostępne środki po wypłacie z bankomatu. Saldo z alertu '+pln.format(bankAmount)+', blokady '+pln.format(holds/100));
+            }else if(incomingCents>0 && Math.round(base*100)===receipt.cents+incomingCents){
               const notice=incoming.length===1 ? 'odebrano alert o własnym przelewie ' : 'odebrano alerty o przelewach własnych na łączną kwotę ';
               parts.push('Po tym odczycie '+notice+pln.format(incomingCents/100)+' na to konto. Oczekiwanie na potwierdzenie wpływu');
               parts.push('Saldo według budżetu po tym przelewie wynosi '+pln.format(base));
