@@ -19,7 +19,7 @@ const BudgetTransfers=(()=>{
     }
     return ids;
   }
-  function compile({technical=[],notices=[],savings=[],repayments=[],history=[],trade=[],confirmations=[],knownAccounts=[],ownAccounts=[]}){
+  function compile({technical=[],notices=[],savings=[],repayments=[],history=[],trade=[],confirmations=[],knownAccounts=[],ownAccounts=[],cashAlerts=[],movements=[]}){
     const bankAccounts=new Set(['R1','R2','R4']);
     const legs=[],byId=new Map(),conflicts=new Set();
     function add(account,direction,date,cents,from,to,keys,phase='settled'){
@@ -188,6 +188,57 @@ const BudgetTransfers=(()=>{
       if(leg&&mail(c.gmailMessageId)&&c.amountCents===leg.cents&&day(c.bookingDate)===leg.date)
         for(const id of aliases([c.gmailMessageId])){if(byId.has(id)&&byId.get(id)!==leg)conflicts.add(id);else{leg.ids.add(id);byId.set(id,leg);}}
     }
+    // A withdrawal moves money into the wallet. Only the verified alert register
+    // and its original notice establish that fact. A later booking is an alias.
+    const cashIds=new Set(cashAlerts.map(a=>a[0]).filter(id=>mailId.test(id)));
+    const settlements=technical.filter(t=>t?.transactionKind==='ATM_SETTLEMENT' && t.relatedCashEmailId);
+    for(const id of cashIds){
+      const originals=notices.filter(n=>n[0]===id), n=originals[0];
+      if(!n || ambiguous.has(id) || originals.some(row=>JSON.stringify(row)!==JSON.stringify(n)))continue;
+      const date=day(n[2]),cents=n[6],debit=n[4]==='DBIT' && n[5]==='R2';
+      if(!date || !Number.isSafeInteger(cents) || cents<=0 || n[7]!=='PLN' || (n[15] && n[15]!==id) ||
+         !(n[3]==='RACHUNEK' && debit || n[3]==='GOTÓWKA' && (debit || (!n[4] && !n[5]))) ||
+         !['ŚLAD W REJESTRZE','POTWIERDZONE W API','OCZEKUJE NA POTWIERDZENIE API'].includes(n[13]) ||
+         cashAlerts.some(a=>a[0]===id && (day(a[1])!==date || a[2]!==cents || a[3]!=='R2')))continue;
+      const receipts=settlements.filter(t=>t.relatedCashEmailId===id);
+      const moves=movements.filter(m=>m[0]===id);
+      const proofs=confirmations.filter(c=>c && mail(c.gmailMessageId)===id);
+      if(receipts.some(t=>t.source!=='API' || t.account!=='R2' || t.direction!=='DBIT' || t.currency!=='PLN' ||
+          t.amountCents!==cents || t.createsExpense!==false || t.createsIncome || t.feeCents || t.commissionCents) ||
+         moves.some(m=>day(m[1])!==date || m[2]!=='DBIT' || m[3]!==cents) ||
+         proofs.some(c=>c.amountCents!==cents))continue;
+      const keys=new Set([...receipts.map(t=>t.key),...moves.filter(m=>m[4]).map(m=>m[4]),...proofs.map(c=>c.key),
+        ...(n[13]==='POTWIERDZONE W API'?[n[14]]:[])].map(bank));
+      if(keys.size>1 || keys.has(''))continue;
+      const [key]=keys;
+      const ids=[id,key];
+      if(key){
+        const booked=key.match(bankId)[1],owner=linked.get(key);
+        if(booked<date || ambiguous.has(key) ||
+           receipts.concat(proofs).some(t=>t.bookingDate && day(t.bookingDate)!==booked) ||
+           movements.some(m=>bank(m[4])===key && m[0]!==id) ||
+           technical.some(t=>bank(t?.key)===key && !receipts.includes(t)))continue;
+        // The settlement notification has its own mail ID. Only the signed
+        // ATM_SETTLEMENT links that booking to an earlier authorization.
+        if(owner && owner!==id){
+          const noticesForBooking=notices.filter(r=>r[0]===owner);
+          const s=noticesForBooking[0];
+          if(!receipts.length || cashIds.has(owner) || noticesForBooking.length!==1 ||
+             s[3]!=='GOTÓWKA' || (s[4] && s[4]!=='DBIT') || (s[5] && s[5]!=='R2') ||
+             s[6]!==cents || s[7]!=='PLN' || day(s[2])!==booked ||
+             s[13]!=='POTWIERDZONE W API' || bank(s[14])!==key)continue;
+          ids.push(owner);
+        }
+      }
+      add('R2','DBIT',date,cents,'R2','Gotówka wspólna',ids);
+      const movement=byId.get('external-mail|'+id);
+      if(movement && movement.to==='Gotówka wspólna'){
+        const blik=/^Wypłata BLIK\b/i.test(n[11]||'') || receipts.some(t=>/wypłaty BLIK\b/i.test(t.reason||''));
+        const at=typeof n[1]==='string' && /T.*Z$/.test(n[1]) ? Date.parse(n[1]) : NaN;
+        const time=Number.isFinite(at) ? new Intl.DateTimeFormat('pl-PL',{timeZone:'Europe/Warsaw',hour:'2-digit',minute:'2-digit',second:'2-digit'}).format(at) : '';
+        movement.description=(blik?'Wypłata BLIK z bankomatu':'Wypłata z bankomatu')+(time?' · alert '+time:'');
+      }
+    }
     return legs.filter(leg=>![...leg.ids].some(id=>conflicts.has(id)||ambiguous.has(bank(id)||mail(id))));
   }
   function project(data,legs,includeHistory=true){
@@ -198,10 +249,13 @@ const BudgetTransfers=(()=>{
       const matches=rows.filter(r=>leg.ids.has(r.key));
       if(!matches.length&&(!includeHistory||!months.has(leg.date.slice(0,7))))continue;
       const dates=new Set([leg.date,...[...leg.ids].map(bank).filter(Boolean).map(id=>id.match(bankId)[1])]);
+      const cash=leg.to==='Gotówka wspólna';
       if(matches.some(r=>(r.accountLabel||r.account)!==leg.account||!dates.has(r.date)||r.amountCents!==leg.cents||
         (r.currency||'PLN')!=='PLN'||r.decision||r.incomeLedgerReceipt||r.entrustedBank||r.fx||r.cardCredit||r.ikzeMail||r.settledRedemption||r.incomeLinkPending||
-        r.targetNeedsReview||(r.bridgeBlocked&&!['TRADE_REPUBLIC_TRANSFER','SETTLED_INTERNAL_TRANSFER'].includes(r.bridgeBlocked))||
-        (r.postedEvidence&&r.postedEvidence.status!=='SETTLED_INTERNAL_TRANSFER')))continue;
+        r.targetNeedsReview||(r.bridgeBlocked&&!['TRADE_REPUBLIC_TRANSFER','SETTLED_INTERNAL_TRANSFER'].includes(r.bridgeBlocked)&&
+          !(cash&&r.bridgeBlocked==='SETTLED_CASH_WITHDRAWAL'))||
+        (r.postedEvidence&&r.postedEvidence.status!=='SETTLED_INTERNAL_TRANSFER'&&
+          !(cash&&r.postedEvidence.status==='SETTLED_CASH_WITHDRAWAL'))))continue;
       const preferred=[...leg.ids].find(id=>id.startsWith('bank-n26|'))||
         [...leg.ids].find(id=>id.startsWith(leg.account==='R1'?'alerty24-queue|':'external-mail|'));
       const key=matches[0]?.key||preferred;
@@ -209,6 +263,7 @@ const BudgetTransfers=(()=>{
       if(income){row.account=leg.account;row.merchant=row.merchant||display(leg.account);}
       else Object.assign(row,{accountLabel:leg.account,description:row.description||display(leg.account),sourceLabel:leg.account==='R1'?'Karta':'Bank',
         bridgeArchived:false,bridgeBlocked:'SETTLED_INTERNAL_TRANSFER',postedEvidence:{status:'SETTLED_INTERNAL_TRANSFER',caption:leg.caption,amountCents:leg.cents}});
+      if(cash)row.description=leg.description||'Wypłata z bankomatu';
       const next=rows.filter(r=>!leg.ids.has(r.key)).concat(row);
       if(income)data.income.rows=next;else data.rows=next;
     }

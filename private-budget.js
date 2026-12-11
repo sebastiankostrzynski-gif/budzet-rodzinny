@@ -445,7 +445,7 @@
   }
   const walletEvidenceRanges=[
     "'Automat - status dostepu DEV'!H1:K2","'Rejestr wiadomości Erste TEST'!A2:L","'Rejestr wiadomości Erste TEST'!M2:P",
-    "'Kontrola alertów karty TEST'!A2:I","'Zwroty na kartę TEST'!A2:G","'Historia spłat karty TEST'!A2:F","'Trade Republic transfery TEST'!A2:J","'Spłaty karty DEV'!A2:G","'Oszczednosci transfery DEV'!A2:H","'Transfery Select TEST'!A1:J","'Zamknięcia rachunków'!H1:L"
+    "'Kontrola alertów karty TEST'!A2:I","'Zwroty na kartę TEST'!A2:G","'Historia spłat karty TEST'!A2:F","'Trade Republic transfery TEST'!A2:J","'Spłaty karty DEV'!A2:G","'Oszczednosci transfery DEV'!A2:H","'Transfery Select TEST'!A1:J","'Alerty bankomatowe TEST'!A2:D","'Bankomaty do sprawdzenia TEST'!A2:J","'Zamknięcia rachunków'!H1:L"
   ];
   let walletProof;
   async function readWalletEvidence() {
@@ -454,7 +454,7 @@
     catch{
       try{
         // Earlier workbooks can still provide the original account evidence before Select is installed.
-        const previousRanges=walletEvidenceRanges.filter(range=>!range.startsWith("'Transfery Select TEST'!"));
+        const previousRanges=walletEvidenceRanges.filter(range=>!/^'(Transfery Select TEST|Alerty bankomatowe TEST|Bankomaty do sprawdzenia TEST)'!/.test(range));
         const previous=await walletRanges(previousRanges);
         ranges=walletEvidenceRanges.map(range=>previous[previousRanges.indexOf(range)]);
       }catch{
@@ -465,8 +465,8 @@
         }
       }
     }
-    const [checkpoint,messages,balances,controls,refunds,repayments,trade,settlements,savings,select,owner]=ranges;
-    const common={checkpoint,controls,refunds,repayments,trade,settlements,savings,select,owner};
+    const [checkpoint,messages,balances,controls,refunds,repayments,trade,settlements,savings,select,cashAlerts,atmSettlements,owner]=ranges;
+    const common={checkpoint,controls,refunds,repayments,trade,settlements,savings,select,cashAlerts,atmSettlements,owner};
     if(!messages || !balances)return {...common,messages,balances};
     const verified=WalletEvidence.canonicalNotices(messages.map((row,i)=>[...Array.from({length:12},(_,k)=>row[k]),...(balances[i]||[])]));
     return {...common,messages:verified.rows,balances:verified.rows.map(r=>r.slice(12)),conflictAccounts:verified.accounts};
@@ -1532,7 +1532,7 @@
     }catch{/* Recover independent registers when one range is temporarily unavailable. */}
     return Promise.all(ranges.map(range=>queueSheets(encodeURIComponent(range)+'?valueRenderOption=UNFORMATTED_VALUE').catch(()=>null)));
   }
-  async function verifiedInternalLegs(ranges,notices,trade,bridge){
+  async function verifiedInternalLegs(ranges,notices,trade,bridge,cashAlerts=[],movements=[]){
     const [savings,repayments,history,header]=ranges.map(range=>range?.values||[]);
     let publication,partial=ranges.some(range=>!range);
     try{publication=await readTransferPublication(header?.[0]);}
@@ -1557,14 +1557,14 @@
         ordinary.add('bank-n26|'+String(purchase.apiMatchedKey).replace(/^bank-n26\|/,''));
       }
     }
-    const legs=BudgetTransfers.compile({...publication,savings,repayments,history,notices,trade,knownAccounts:Object.values(walletTransferAccounts)});
+    const legs=BudgetTransfers.compile({...publication,savings,repayments,history,notices,trade,cashAlerts,movements,knownAccounts:Object.values(walletTransferAccounts)});
     return {legs,partial,ordinary,purchases:partial ? [] : publication?.purchases||[],
       ownAccounts:publication?.ownAccounts||[],ownAccountRevision:publication?.ownAccountRevision||''};
   }
   async function readInternalLegs(){
-    const ranges=await readTransferRanges([...internalRanges,"'Rejestr wiadomości Erste TEST'!A2:P","'Trade Republic transfery TEST'!A2:K"]);
+    const ranges=await readTransferRanges([...internalRanges,"'Rejestr wiadomości Erste TEST'!A2:P","'Trade Republic transfery TEST'!A2:K","'Alerty bankomatowe TEST'!A2:D","'Ruchy zewnętrzne R2 TEST'!A2:E"]);
     const verified=WalletEvidence.canonicalNotices(ranges[4]?.values||[]);
-    const result=await verifiedInternalLegs(ranges,verified.rows,tradeLedgerEntries(ranges[5]?.values));
+    const result=await verifiedInternalLegs(ranges,verified.rows,tradeLedgerEntries(ranges[5]?.values),undefined,ranges[6]?.values||[],ranges[7]?.values||[]);
     return {...result,conflictedKeys:verified.aliases};
   }
   function transferWritePaused(state,key){
@@ -2634,7 +2634,7 @@
     mergeR2SplitReceipts(data,sources);
     mergeEntrustedBankRows(data,entrustedBankPairs(sources.handoffs,sources.movements));
     projectOwnCardTransfers(data, await readOwnCardTransfers(sources.cardBookings, sources.movements));
-    const transferEvidence=await verifiedInternalLegs(transferRanges.slice(0,4),sources.notices,transfers,data.bridge);
+    const transferEvidence=await verifiedInternalLegs(transferRanges.slice(0,4),sources.notices,transfers,data.bridge,sources.cashAlerts,sources.movements);
     mergeCurrentCardPurchases(data,sources,transferEvidence.purchases,transferRanges[4]?.values,credits,transfers,byKey);
     BudgetTransfers.project(data,transferEvidence.legs);
     const rows = data.rows.filter(r => !r.bridgeArchived);
