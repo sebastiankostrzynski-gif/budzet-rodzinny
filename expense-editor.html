@@ -3,7 +3,7 @@
 <title>Wydatki do przypisania</title>
 <style>
 :root{font-family:system-ui,-apple-system,Segoe UI,sans-serif;color:#1c302b;background:#f4f7f5;--green:#217650;--line:#dce5df}*{box-sizing:border-box}body{margin:0}main{max-width:760px;margin:auto;padding:24px 18px 96px}header{display:flex;justify-content:space-between;align-items:center;gap:16px}h1{font-size:25px;line-height:1.2;margin:7px 0 12px}h2{font-size:18px;margin:0}h3{font-size:16px;margin:0}.eyebrow{font-size:12px;font-weight:700;letter-spacing:.08em;color:var(--green)}p{line-height:1.5;margin:8px 0}small,.muted{color:#586d62;font-size:13px;line-height:1.5}button,input,select{font:inherit}button{cursor:pointer;border:1px solid var(--line);background:white;border-radius:10px;padding:10px 14px;min-height:44px;color:inherit}button:disabled{cursor:default;opacity:.5}button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #99cbb0;outline-offset:2px}.primary{background:var(--green);color:white;border-color:var(--green);font-weight:650}.quiet{background:transparent;border-color:transparent;font-size:14px}.tabs{display:flex;gap:8px;margin:18px 0}.tabs button[aria-pressed=true]{background:#e0efe6;border-color:#8cbba0;color:#155a38}.search{margin-bottom:12px}input,select{width:100%;min-height:46px;padding:10px 12px;border:1px solid #b9cbbf;border-radius:9px;background:white;color:#1c302b}input[type=search]{background:#fff}label{display:block;font-size:14px;font-weight:550;margin-bottom:6px}.field{margin:15px 0}.field small{display:block;margin-top:5px}.transaction{background:#fff;border:1px solid var(--line);border-radius:14px;margin:10px 0;overflow:hidden}.summary{display:flex;align-items:center;gap:12px;padding:16px;width:100%;border:0;border-radius:0;text-align:left;background:transparent}.summary:disabled{opacity:1;cursor:default}.summary .info{flex:1;min-width:0}.merchant{display:block;font-size:16px;font-weight:650;overflow-wrap:anywhere}.money{white-space:nowrap;font-variant-numeric:tabular-nums;font-weight:700;font-size:18px}.meta{display:block;font-size:12px;color:#647769;margin-top:4px}.badge{display:inline-block;font-size:11px;line-height:1.3;padding:4px 7px;border-radius:6px;background:#edf4ef;color:#356244;margin-top:5px}.badge.pending{background:#fff5dc;color:#78591c}.editor{border-top:1px solid var(--line);padding:4px 18px 18px}.choice{display:flex;gap:8px}.choice button{flex:1}.choice button[aria-pressed=true]{background:#e5f1e9;border-color:var(--green)}.split{background:#f5f8f6;border:1px solid var(--line);border-radius:12px;padding:12px;margin:10px 0}.split-head{display:flex;align-items:center;justify-content:space-between}.split-grid{display:grid;grid-template-columns:1fr 150px;gap:10px}.split-grid .wide{grid-column:1/-1}.split .field{margin:8px 0}.split button{min-height:34px;padding:5px 7px}.balance{display:flex;justify-content:space-between;font-size:14px;padding:12px 0;border-top:1px solid var(--line);font-variant-numeric:tabular-nums}.balance.error{color:#a23e2c}.balance.good{color:#217650}.actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}.actions .primary{flex:1}.notice{padding:12px 14px;background:#eaf2ed;border-radius:10px;font-size:14px}.error-box{background:#fff0eb;color:#8f3223}.status{min-height:24px;margin:10px 0;font-size:13px}.empty{text-align:center;padding:40px 16px;background:#fff;border:1px solid var(--line);border-radius:14px}details{margin-top:22px;border-top:1px solid var(--line);padding-top:16px}details summary{cursor:pointer;font-weight:600;padding:6px 0}.technical-item{padding:10px 0;border-bottom:1px solid var(--line);font-size:14px}.saved-description{padding:0 16px 14px;font-size:14px}.current-note{margin-bottom:20px}.hidden,[hidden]{display:none!important}@media(max-width:460px){main{padding:18px 12px 80px}.editor{padding:4px 12px 14px}.split-grid{grid-template-columns:minmax(0,1fr) 115px}.money{font-size:17px}.summary{padding:14px 12px}.tabs button{padding:9px 10px;font-size:14px}header button{padding:8px 10px;font-size:13px}.choice button{font-size:13px;padding:8px}}
-.bank-access{margin:14px 0 4px;padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:#fff;font-size:14px}.bank-access[data-state="ACTIVE"]{border-color:#afd2bc;background:#eef7f0}.bank-access[data-state="EXPIRING"],.bank-access[data-state="EXPIRED"],.bank-access[data-state="NO_SESSION"]{border-color:#e7c887;background:#fff6e4}.bank-access[data-state="RATE_LIMITED"],.bank-access[data-state="STALE"],.bank-access[data-state="ERROR"]{border-color:#e1bdb0;background:#fff2ee}.bank-access strong{display:block}.bank-access p{margin:4px 0 0}.bank-access small{display:block;margin-top:5px}[hidden]{display:none!important}#openQueue,#backBudget{min-height:44px}#backBudget{margin-bottom:12px}.back-link{display:inline-flex;align-items:center;min-height:44px;margin-bottom:12px;color:#176541;font-weight:650;text-decoration:none}</style><link rel="stylesheet" href="./assignment-form.css"><script src="./assignment-form.js"></script><link rel="stylesheet" href="./finance-ui.css"><script src="./budget-picker.js"></script></head><body><main><section id="queueScreen"><header id="telQueue" tabindex="-1"><div><h1>Przypisz wydatki</h1></div><button id="reload" type="button">Odśwież listę</button></header>
+.bank-access{margin:14px 0 4px;padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:#fff;font-size:14px}.bank-access[data-state="ACTIVE"]{border-color:#afd2bc;background:#eef7f0}.bank-access[data-state="EXPIRING"],.bank-access[data-state="EXPIRED"],.bank-access[data-state="NO_SESSION"]{border-color:#e7c887;background:#fff6e4}.bank-access[data-state="RATE_LIMITED"],.bank-access[data-state="STALE"],.bank-access[data-state="ERROR"]{border-color:#e1bdb0;background:#fff2ee}.bank-access strong{display:block}.bank-access p{margin:4px 0 0}.bank-access small{display:block;margin-top:5px}[hidden]{display:none!important}#openQueue,#backBudget{min-height:44px}#backBudget{margin-bottom:12px}.back-link{display:inline-flex;align-items:center;min-height:44px;margin-bottom:12px;color:#176541;font-weight:650;text-decoration:none}</style><link rel="stylesheet" href="./assignment-form.css"><script src="./assignment-form.js"></script><link rel="stylesheet" href="./finance-ui.css"><script src="./split-validation.js"></script><script src="./budget-picker.js"></script></head><body><main><section id="queueScreen"><header id="telQueue" tabindex="-1"><div><h1>Przypisz wydatki</h1></div><button id="reload" type="button">Odśwież listę</button></header>
 
 
 <div id="status" class="status" role="status" aria-live="polite"></div>
@@ -192,8 +192,9 @@ function buildEditor(row){const box=element('div');box.className='editor';const 
   }
   if(dance&&d.mode==='NEW_ROW'){const sec=select([['','Wybierz sekcję'],...groups.map(x=>[x,x])],d.danceSection,'Sekcja nowej pozycji');sec.onchange=()=>{d.danceSection=sec.value;update();};box.append(field('Gdzie dodać nową pozycję?',sec));}
   let splitContainer, balance,save;
+  const hint=element('p');hint.className='notice error-box';hint.setAttribute('role','status');
   function error(){if(!d.sheet)return 'Wybierz kategorię.';if(dance&&d.mode==='NEW_ROW'&&!d.danceSection)return 'Wybierz sekcję.';if(d.mode==='EXISTING_ROW')return targets.some(x=>x.key===d.target)?'':'Wybierz istniejącą pozycję.';if(/^T12\b/.test(d.sheet)){if(!d.section)return 'Wybierz rodzaj zakupu.';if(d.section==='CLOTHES'){if(d.split)return validateSplit(d.parts,row.amountCents);if(!d.person)return 'Wybierz osobę.';}}return d.description.trim()?'':'Napisz krótko, co kupiono.';}
-  function update(){const msg=error();save.disabled=busy||!!msg;save.title=msg||'';if(balance){const sum=d.parts.reduce((s,x)=>s+(parseCents(x.amount)||0),0),left=row.amountCents-sum;balance.replaceChildren(element('span',left===0?'Cała kwota rozpisana':left>0?'Pozostało do podziału':'Przekroczono kwotę'),element('strong',money(Math.abs(left))));balance.className='balance '+(left===0?'good':'error');}}
+  function update(){const msg=error();save.disabled=busy||!!msg;save.title=msg||'';hint.hidden=!msg;if(hint.textContent!==msg)hint.textContent=msg;if(balance){const sum=d.parts.reduce((s,x)=>s+(parseCents(x.amount)||0),0),left=row.amountCents-sum;balance.replaceChildren(element('span',left===0?(msg?'Kwoty się zgadzają':'Cała kwota rozpisana'):left>0?'Pozostało do podziału':'Przekroczono kwotę'),element('strong',money(Math.abs(left))));balance.className='balance '+(left===0?(msg?'':'good'):'error');}}
   if(d.mode==='EXISTING_ROW'){
     const selected=targets.find(t=>t.key===d.target);
     const t=button(selected?cleanLabel(selected.label):'Wybierz pozycję',()=>{
@@ -222,7 +223,7 @@ function buildEditor(row){const box=element('div');box.className='editor';const 
   }
   if(chosenIkze)box.append(element('p','Wpłata trafi do oszczędności emerytalnych za miesiąc przelewu.'));
   else if(row.sourceLabel==='Bank')box.append(element('p','Po przypisaniu automat zapisze wydatek w wybranej kategorii.'));
-  const actions=element('div');actions.className='actions';save=button(row.decision?'Zapisz zmianę':'Zapisz przypisanie',()=>{const problem=error();if(problem){announce(problem,true);return;}const split=d.mode==='NEW_ROW'&&/^T12\b/.test(d.sheet)&&d.section==='CLOTHES'&&d.split;api('save',{revision:state.revision,key:row.key,action:d.mode,sheetName:d.sheet,targetManualKey:d.target||undefined,description:split?'Zakup podzielony':d.description.trim(),person:d.person||undefined,budgetSection:dance&&d.mode==='NEW_ROW'?d.danceSection:undefined,t12Section:d.section||undefined,splits:split?d.parts.map(x=>({person:x.person,description:x.description.trim(),amountCents:parseCents(x.amount)})):undefined});},'primary');actions.append(save,button('Później',()=>api('save',{revision:state.revision,key:row.key,action:'DEFER'}),'quiet'),button('Anuluj',()=>{opened=null;draft=null;render();},'quiet'));box.append(actions);update();return box;
+  const actions=element('div');actions.className='actions';save=button(row.decision?'Zapisz zmianę':'Zapisz przypisanie',()=>{const problem=error();if(problem){announce(problem,true);return;}const split=d.mode==='NEW_ROW'&&/^T12\b/.test(d.sheet)&&d.section==='CLOTHES'&&d.split;api('save',{revision:state.revision,key:row.key,action:d.mode,sheetName:d.sheet,targetManualKey:d.target||undefined,description:split?'Zakup podzielony':d.description.trim(),person:d.person||undefined,budgetSection:dance&&d.mode==='NEW_ROW'?d.danceSection:undefined,t12Section:d.section||undefined,splits:split?d.parts.map(x=>({person:x.person,description:x.description.trim(),amountCents:parseCents(x.amount)})):undefined});},'primary');actions.append(save,button('Później',()=>api('save',{revision:state.revision,key:row.key,action:'DEFER'}),'quiet'),button('Anuluj',()=>{opened=null;draft=null;render();},'quiet'));box.append(hint,actions);update();return box;
 }
 function render(){if(!state)return;$('rows').replaceChildren();backgroundNotice();const hidden=new Set(backgroundJobs().filter(j=>j.phase!=='error').map(j=>j.request.key));const list=state.rows.filter(r=>!r.bridgeArchived && !hidden.has(r.key)),pending=list.filter(r=>!r.decision&&!r.postedEvidence&&!r.bridgeBlocked),saved=list.filter(r=>r.decision||r.postedEvidence||r.bridgeBlocked);$('pendingTab').textContent='Do przypisania · '+pending.length;$('savedTab').textContent='Historia · '+saved.length;['pending','saved'].forEach(t=>$(t+'Tab').setAttribute('aria-pressed',tab===t));const q=$('search').value.trim().toLocaleLowerCase('pl');const shown=(tab==='pending'?pending:saved).filter(r=>(r.description+' '+money(r.amountCents)).toLocaleLowerCase('pl').includes(q)).sort((a,b)=>a.date.localeCompare(b.date));
   if(!shown.length){const empty=element('div',q?'Brak wyników wyszukiwania.':tab==='pending'?'Brak wydatków do przypisania w ostatnio pobranych danych.':'Nie ma jeszcze zapisanych decyzji.');empty.className='empty';$('rows').append(empty);}
@@ -282,28 +283,9 @@ $('reload').onclick=()=>api('list');$('pendingTab').onclick=()=>{tab='pending';o
   function needsExistingTargets(row){
     return !row.decision && row.accountLabel==='R2' && row.currency==='PLN' && row.key.startsWith('bank-n26|');
   }
-  function check(row){
-    if(needsExistingTargets(row) && parts.some(p=>p.mode!=='EXISTING_ROW'))return 'Wybierz istniejącą pozycję budżetu dla każdej części tego przelewu.';
-    if(parts.length<2||parts.length>20)return 'Dodaj od 2 do 20 części.';
-    let sum=0;
-    for(let i=0;i<parts.length;i++){
-      const p=parts[i],n=parseCents(p.amount);
-      if(!p.sheetName)return 'Wybierz kategorię w części '+(i+1)+'.';
-      if(n===null||n<=0)return 'Popraw kwotę w części '+(i+1)+'.';
-      if(p.mode==='EXISTING_ROW'&&!p.targetManualKey)return 'Wybierz pozycję budżetu w części '+(i+1)+'.';
-      if(p.mode==='NEW_ROW'){
-        if(!p.description.trim())return 'Opisz część '+(i+1)+'.';
-        if(/^T10\b/.test(p.sheetName)&&!p.t10Section)return 'Wybierz część Tańca Julki.';
-        if(/^T12\b/.test(p.sheetName)&&!p.t12Section)return 'Wybierz rodzaj ubrania lub prezentu.';
-        if(p.t12Section==='CLOTHES'&&!p.person)return 'Wybierz osobę dla ubrania.';
-      }
-      sum+=n;
-    }
-    return sum===row.amountCents?'':'Suma ma wynosić '+money(row.amountCents)+'.';
-  }
-  function control(label,choices,value,change){
+  function control(key,label,choices,value,change){
     const wrap=element('div'),caption=element('label',label),sel=element('select');
-    sel.setAttribute('aria-label',label);choices.forEach(([v,t])=>sel.add(new Option(t,v)));
+    sel.dataset.splitField=key;sel.setAttribute('aria-label',label);choices.forEach(([v,t])=>sel.add(new Option(t,v)));
     sel.value=value||'';sel.onchange=()=>change(sel.value);wrap.className='field';wrap.append(caption,sel);return wrap;
   }
   function view(row){
@@ -312,10 +294,12 @@ $('reload').onclick=()=>api('list');$('pendingTab').onclick=()=>{tab='pending';o
     box.append(lead);
     const items=element('div'),result=element('div');result.className='balance';result.setAttribute('aria-live','polite');
     const save=button('Zapisz podział',()=>{
-      const error=check(row);if(error){announce(error,true);return;}
+      if(busy || !validation.update(busy))return;
       const request={revision:state.revision,key:row.key,parts:parts.map(p=>({mode:p.mode,sheetName:p.sheetName,
-        targetManualKey:p.targetManualKey||undefined,description:(p.description||'').trim(),
-        t10Section:p.t10Section||undefined,t12Section:p.t12Section||undefined,person:p.person||undefined,
+        targetManualKey:p.mode==='EXISTING_ROW'?p.targetManualKey:undefined,description:p.mode==='NEW_ROW'?p.description.trim():'',
+        t10Section:p.mode==='NEW_ROW'&&/^T10\b/.test(p.sheetName)?p.t10Section:undefined,
+        t12Section:p.mode==='NEW_ROW'&&/^T12\b/.test(p.sheetName)?p.t12Section:undefined,
+        person:p.mode==='NEW_ROW'&&/^T12\b/.test(p.sheetName)&&p.t12Section==='CLOTHES'?p.person:undefined,
         amountCents:parseCents(p.amount)}))};
       if(!row.decision && row.accountLabel==='R1' && row.currency==='PLN' && /^alerty24-queue\|[a-f0-9]{16}$/.test(row.key) &&
          request.parts.every(p=>p.mode==='NEW_ROW' && p.sheetName==='T12 Ubrania i prezenty' && p.t12Section==='CLOTHES')){
@@ -347,7 +331,7 @@ $('reload').onclick=()=>api('list');$('pendingTab').onclick=()=>{tab='pending';o
           },needsExistingTargets(row)?null:(label,context)=>{p.mode='NEW_ROW';p.targetManualKey='';p.description=label;p.sheetName=context.sheet || p.sheetName;
             p.t12Section=context.clothingType || '';
             p.person=context.person || '';p.t10Section=t10.find(([val])=>val.replace(/:$/,'')===context.sectionName)?.[0] || '';refresh();});
-        });card.append(quick);
+        });quick.dataset.splitField='target';card.append(quick);
         const xtbTargets=row.currency==='PLN' && /\bXTB\b/i.test(row.description||'')
           ? state.existingRows.filter(target=>target.month===row.date.slice(0,7) && target.sheet==='T4 Finansowe' &&
               ['Kapitał na start dzieci – ETF Julka','Kapitał na start dzieci – ETF Olek'].includes(target.label)) : [];
@@ -356,23 +340,23 @@ $('reload').onclick=()=>api('list');$('pendingTab').onclick=()=>{tab='pending';o
         const savingsChoices=[...xtbTargets.map(target=>[target.key,'Oszczędności · '+target.label.split(' ').pop()]),
           ...ikze.map(o=>[o.target.key,o.caption])];
         const chosenSaving=p.mode==='EXISTING_ROW' && savingsTargets.some(target=>target.key===p.targetManualKey);
-        const category=control('Kategoria', [['','Wybierz kategorię'],...savingsChoices,...state.expenseSheets.map(x=>[x,clean(x)])],chosenSaving?p.targetManualKey:p.sheetName,v=>{
+        const category=control('sheet','Kategoria', [['','Wybierz kategorię'],...savingsChoices,...state.expenseSheets.map(x=>[x,clean(x)])],chosenSaving?p.targetManualKey:p.sheetName,v=>{
           const saving=savingsTargets.find(target=>target.key===v);
           p.sheetName=saving?saving.sheet:v;p.targetManualKey=saving?saving.key:'';
           if(saving)p.mode='EXISTING_ROW';
           p.t10Section='';p.t12Section='';p.person='';refresh();});card.append(category);
-        const mode=control('Gdzie zapisać?', [['EXISTING_ROW','Dodaj do istniejącej pozycji'],['NEW_ROW','Nowa pozycja']],p.mode,v=>{p.mode=v;refresh();});if(!chosenSaving && (!needsExistingTargets(row)||p.mode!=='EXISTING_ROW'))card.append(mode);
+        const mode=control('mode','Gdzie zapisać?', [['EXISTING_ROW','Dodaj do istniejącej pozycji'],['NEW_ROW','Nowa pozycja']],p.mode,v=>{p.mode=v;refresh();});if(!chosenSaving && (!needsExistingTargets(row)||p.mode!=='EXISTING_ROW'))card.append(mode);
         if(p.mode==='NEW_ROW'){
-          if(/^T10\b/.test(p.sheetName))card.append(control('Część Tańca Julki',[['','Wybierz część'],...t10],p.t10Section,v=>{p.t10Section=v;status();}));
+          if(/^T10\b/.test(p.sheetName))card.append(control('dance','Część Tańca Julki',[['','Wybierz część'],...t10],p.t10Section,v=>{p.t10Section=v;status();}));
           if(/^T12\b/.test(p.sheetName)){
-            card.append(control('Rodzaj zakupu',[['','Wybierz rodzaj'],...t12],p.t12Section,v=>{p.t12Section=v;refresh();}));
-            if(p.t12Section==='CLOTHES')card.append(control('Dla kogo?',[['','Wybierz osobę'],...['Seba','Ewa','Julka','Olek'].map(x=>[x,x])],p.person,v=>{p.person=v;status();}));
+            card.append(control('type','Rodzaj zakupu',[['','Wybierz rodzaj'],...t12],p.t12Section,v=>{p.t12Section=v;if(v!=='CLOTHES')p.person='';refresh();}));
+            if(p.t12Section==='CLOTHES')card.append(control('person','Dla kogo?',[['','Wybierz osobę'],...['Seba','Ewa','Julka','Olek'].map(x=>[x,x])],p.person,v=>{p.person=v;status();}));
           }
-          const description=input(p.description,'Co kupiono w części '+(i+1));description.maxLength=200;
+          const description=input(p.description,'Co kupiono w części '+(i+1));description.dataset.splitField='description';description.maxLength=200;
           description.placeholder='Np. żywność, chemia, ubranie';description.oninput=()=>{p.description=description.value;status();};
           card.append(field('Co kupiono?',description));
         }
-        const amount=input(p.amount,'Kwota części '+(i+1));amount.inputMode='decimal';amount.placeholder='0,00';
+        const amount=input(p.amount,'Kwota części '+(i+1));amount.dataset.splitField='amount';amount.inputMode='decimal';amount.placeholder='0,00';
         amount.oninput=()=>{p.amount=amount.value;p.auto=false;remain(row);
           const auto=items.querySelector('[data-pk-auto]');if(auto)auto.value=parts.at(-1).amount;status();};
         if(p.auto)amount.dataset.pkAuto='1';card.append(field('Kwota w zł',amount));
@@ -381,11 +365,11 @@ $('reload').onclick=()=>api('list');$('pendingTab').onclick=()=>{tab='pending';o
         items.append(card);
       });status();
     }
-    function status(){const sum=parts.reduce((n,p)=>n+(parseCents(p.amount)||0),0),left=row.amountCents-sum;
-      result.replaceChildren(element('span',left===0?'Cała kwota rozpisana':'Pozostało / nadwyżka'),element('strong',money(Math.abs(left))));
-      result.className='balance '+(left===0?'good':'error');save.disabled=!!check(row)||busy;}
+    const validation=SplitValidation.bind({items,result,save,parseCents,money,total:row.amountCents,
+      existingOnly:needsExistingTargets(row),getParts:()=>parts});
+    function status(){validation.update(busy);}
     box.append(items,button('+ Dodaj część',()=>{if(parts.length>=20)return;parts.at(-1).auto=false;
-      parts.push({mode:'EXISTING_ROW',sheetName:'',targetManualKey:'',description:'',amount:'',auto:true});remain(row);refresh();}),result);
+      parts.push({mode:'EXISTING_ROW',sheetName:'',targetManualKey:'',description:'',amount:'',auto:true});remain(row);refresh();}),result,validation.hints);
     const actions=element('div');actions.className='actions';actions.append(save);
     if(splitEntryKey===null)actions.append(button('Wróć',()=>{active=null;render();},'quiet'));
     box.append(actions);refresh();return box;

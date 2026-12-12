@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="pl">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Test podziału na trzy części</title>
+<style>
+body{font:16px/1.4 system-ui;margin:1rem auto;width:min(402px,100%);color:#19382d}
+iframe{width:100%;height:640px;border:0}
+</style>
+<h1>Test podziału wydatku</h1>
+<p>Dane przykładowe. Ten test nie wysyła wydatków do budżetu.</p>
+<p id="result" role="status">Sprawdzam formularz…</p>
+<iframe title="Test formularza"></iframe>
+<script>
+'use strict';
+const frame = document.querySelector('iframe'), result = document.querySelector('#result');
+const sheet = 'T12 Ubrania i prezenty', key = 'alerty24-queue|0123456789abcdef';
+const fixture = {
+  revision:1, existingRows:[], expenseSheets:[sheet],
+  rows:[{key, description:'Sklep testowy', accountLabel:'R1', sourceLabel:'Karta',
+    currency:'PLN', date:'2030-01-01', amountCents:10000}]
+};
+const writes = [];
+window.callBudgetForm = async (caller, method) => {
+  if (caller !== frame.contentWindow || method !== 'ebListSectionsDev') throw Error('Nieoczekiwane wywołanie');
+  return structuredClone(fixture);
+};
+window.expenseBackground = {
+  list:()=>[],
+  submit(caller, method, request){writes.push({method,request});}
+};
+function check(condition, message) {
+  if (!condition) throw Error(message);
+}
+frame.onload = async () => {
+  try {
+    const doc = frame.contentDocument;
+    const part = index => doc.querySelectorAll('.split')[index-1];
+    const field = (index,name) => part(index).querySelector('[data-split-field="'+name+'"]');
+    const change = (index,name,value) => {
+      const input = field(index,name);
+      input.value = value;
+      input.dispatchEvent(new frame.contentWindow.Event(input.tagName === 'SELECT' ? 'change' : 'input'));
+    };
+    const button = text => [...doc.querySelectorAll('button')].find(b=>b.textContent === text);
+    const save = button('Zapisz podział');
+    check(save?.disabled,'Początkowa blokada');
+    button('+ Dodaj część').click();
+    for (let i=1; i<=3; i++) {
+      change(i,'sheet',sheet);
+      change(i,'mode','NEW_ROW');
+      change(i,'description','Produkt '+i);
+    }
+    change(1,'amount','30,01');
+    change(2,'amount','50');
+    check(field(3,'amount').value === '19,99','Uzupełnienie trzeciej kwoty');
+    const hints = () => [...doc.querySelectorAll('.split-hints button')];
+    check(hints().length === 3,'Brak podpowiedzi dla każdej części');
+    for (let i=1; i<=2; i++) {
+      change(i,'type','CLOTHES');
+      change(i,'person',i===1?'Seba':'Ewa');
+    }
+    check(save.disabled && !doc.querySelector('.balance.good') && !writes.length,'Niepełny podział pomimo zgodnej sumy');
+    check(hints().length === 1 && hints()[0].textContent === 'Część 3 · Wybierz rodzaj zakupu','Brakujący rodzaj');
+    hints()[0].click();
+    check(doc.activeElement === field(3,'type'),'Przejście do pola rodzaju zakupu');
+    change(3,'type','CLOTHES');
+    check(save.disabled && hints()[0].textContent.includes('dla kogo'),'Wymagana osoba');
+    hints()[0].click();
+    check(doc.activeElement === field(3,'person'),'Przejście do wyboru osoby');
+    change(3,'person','Seba');
+    check(!save.disabled && !hints().length && !doc.querySelector('[aria-invalid=true]'),'Odblokowanie');
+    change(3,'type','OTHER_GIFTS');
+    check(!save.disabled && !field(3,'person'),'Prezent bez osoby');
+    change(3,'type','CLOTHES');
+    check(save.disabled && !field(3,'person').value,'Bez domyślnie przypisanej osoby');
+    change(3,'person','Seba');
+    change(3,'amount','19,98');
+    check(save.disabled && doc.querySelector('.balance').textContent.includes('0,01'),'Brak grosza');
+    change(3,'amount','20');
+    check(save.disabled && doc.querySelector('.balance').textContent.includes('Przekroczono'),'Nadwyżka');
+    change(3,'amount','19,99');
+    check(!save.disabled && !writes.length,'Odblokowanie po korekcie kwoty');
+    check(doc.documentElement.scrollWidth <= frame.clientWidth,'Przewijanie poziome');
+    save.click();
+    save.click();
+    for (let attempt=0; !writes.length && attempt<100; attempt++) await new Promise(r=>setTimeout(r,20));
+    check(writes.length === 1 && writes[0].method === 'ebQueueReviseDev','Jedno żądanie zapisu');
+    const request = writes[0].request;
+    check(request.key === key && request.operationId && request.splits.length === 3,'Dane zapisu');
+    check(request.splits.every((p,i) => p.amountCents === [3001,5000,1999][i] &&
+      p.person === ['Seba','Ewa','Seba'][i] && p.description === 'Produkt '+(i+1)),'Treść trzech pozycji');
+    result.textContent = 'OK · 3 części, wskazanie pól, kontrola groszy i jedno żądanie zapisu testowego.';
+    frame.hidden = true;
+  } catch (error) {
+    result.textContent = 'Błąd · ' + error.message;
+  }
+};
+frame.src = '../expense-editor.html#entryMode=split&entryKey=' + encodeURIComponent(key);
+</script>
+</html>
