@@ -138,3 +138,9 @@ button,input,select,textarea{font-family:inherit}
 .fx-book-amount {grid-column:1/-1}
 
 .expense-history-search{box-sizing:border-box;width:100%;margin:8px 0;padding:10px 12px;border:1px solid var(--finance-line);border-radius:10px;font:inherit}
+
+/* A balanced total can still have incomplete expense details. */
+.split [data-split-field][aria-invalid=true]{border-color:#ac6038;background-color:#fffaf3}
+.split-hints{display:grid;gap:6px}
+.split-hints button,.split-hints p{margin:0;min-height:44px;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 12px;background:#fff5e9;border:1px solid #e9c9a7;border-radius:10px;color:#79370f;text-align:left;font:600 14px/1.4 system-ui;overflow-wrap:anywhere}
+.split-hints button::after{content:'↑';font-size:18px}
