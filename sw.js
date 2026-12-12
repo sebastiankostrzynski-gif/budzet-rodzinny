@@ -1,4 +1,4 @@
-const SHELL_CACHE = 'budzet-rodzinny-shell-phone-audit-v9';
+const SHELL_CACHE = 'budzet-rodzinny-shell-phone-audit-v10';
 const RUNTIME_CACHE = 'budzet-rodzinny-runtime-v8';
 
 const APP_SHELL = [
@@ -14,6 +14,10 @@ const APP_SHELL = [
   './inflows.html', './income-reconciliation.js','./internal-transfers.js', './wallet-evidence.js', './revolut-eur.js',
   './queue-transport.js',
   './manifest.webmanifest',
+  './manifest-santa-2026.webmanifest',
+  './icons/wallet-santa-2026-192.png',
+  './icons/wallet-santa-2026-512.png',
+  './icons/wallet-santa-2026-180.png',
   './icons/wallet-192.png',
   './icons/wallet-512.png',
   './icons/wallet-180.png'

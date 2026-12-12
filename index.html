@@ -3,8 +3,35 @@
 <head>
 
   <meta charset="utf-8">
-  <link rel="manifest" href="./manifest.webmanifest">
-  <link rel="apple-touch-icon" href="./icons/wallet-180.png">
+  <link rel="manifest" href="./manifest-santa-2026.webmanifest">
+  <link rel="apple-touch-icon" sizes="180x180" href="./icons/wallet-santa-2026-180.png">
+  <script id="seasonal-wallet">
+    (() => {
+      // One holiday season, midnight in Warsaw. Also handle a cached or suspended page.
+      const start = Date.parse('2026-12-12T00:00:00+01:00');
+      const end = Date.parse('2027-01-07T00:00:00+01:00');
+      const manifest = document.querySelector('link[rel="manifest"]');
+      const icon = document.querySelector('link[rel="apple-touch-icon"]');
+      let timer;
+      function updateIcon() {
+        clearTimeout(timer);
+        const now = Date.now();
+        const suffix = now >= start && now < end ? '-santa-2026' : '';
+        const href = './icons/wallet' + suffix + '-180.png';
+        if (icon.getAttribute('href') !== href) {
+          icon.href = href;
+          manifest.href = './manifest' + suffix + '.webmanifest';
+        }
+        if (now < end) {
+          const next = now < start ? start : end;
+          timer = setTimeout(updateIcon, Math.min(next - now, 2147483647));
+        }
+      }
+      updateIcon();
+      window.addEventListener('pageshow', updateIcon);
+      document.addEventListener('visibilitychange', updateIcon);
+    })();
+  </script>
   <meta name="theme-color" content="#064631">
   <meta name="apple-mobile-web-app-title" content="Budżet 2026">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
