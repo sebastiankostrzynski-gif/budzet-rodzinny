@@ -540,7 +540,8 @@
     }
     return {readAt:new Date().toISOString(),source:'workbook',accounts:wallet};
   }
-
+  // Read-only emergency snapshot; never claim an unverified workbook value is a bank balance.
+  window.budgetReadWalletFallback=()=>readWorkbookWallet(new Date());
 
   const familyLoanRange=encodeURIComponent("'Zobowiązania dodatkowe'!A2:J");
   window.familyLoanApi={
