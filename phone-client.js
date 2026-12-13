@@ -1,7 +1,7 @@
 'use strict';
 
 const BudgetPhoneClient = (() => {
-  const build='phone-audit-v11';
+  const build='phone-audit-v12';
   const expectedShell='budzet-rodzinny-shell-'+build;
   function start({isOwner,canReload,append}) {
     const workers=navigator.serviceWorker;
