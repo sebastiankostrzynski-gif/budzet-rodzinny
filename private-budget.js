@@ -4314,6 +4314,16 @@
       if (!fromView) countBusy = false;
     }
   }
+  // Keep the first dashboard paint responsive: the full compressed bank queue is
+  // a background read, not a prerequisite for opening the main budget.
+  let expenseCountWarmupTimer;
+  function scheduleExpenseCountWarmup() {
+    clearTimeout(expenseCountWarmupTimer);
+    expenseCountWarmupTimer=setTimeout(()=>{
+      expenseCountWarmupTimer=null;
+      if(gate.hidden && !document.hidden)refreshExpenseCount();
+    },1500);
+  }
   function startBudgetApp() {
     mountDiagnostics();
     gate.hidden=true;
@@ -4357,7 +4367,7 @@
     }catch(_){}
     // The app renders this verified snapshot immediately and its existing startup
     // routine checks for a newer bank cycle in the background.
-    if(cached) { startBudgetApp(); refreshExpenseCount(); return; }
+    if(cached) { startBudgetApp(); scheduleExpenseCountWarmup(); return; }
     status.textContent='Pobieranie danych budżetu…';
     const fresh=await rpc('getBudgetDataFresh',[now.getFullYear(),now.getMonth()+1]);
     if(!fresh || !Array.isArray(fresh.categories) || Number(fresh.year)!==now.getFullYear() || Number(fresh.monthNumber)!==now.getMonth()+1)
@@ -4375,7 +4385,7 @@
     } catch (_) { /* Private mode can deny local storage. Current result still renders. */ }
     window.budgetStartupSnapshot = fresh.sync;
     startBudgetApp();
-    refreshExpenseCount();
+    scheduleExpenseCountWarmup();
   }
   function report(error){lock(error.message||'Nie udało się otworzyć budżetu. Spróbuj ponownie.');button.disabled=false;}
   async function chooseFile(){
