@@ -4117,17 +4117,19 @@
           if(row.decision)card.append(make('p',row.decision.sheetName+' · '+row.decision.description));
           const form=make('details');form.style.gridColumn='1 / -1';card.append(form);
           form.append(make('summary',row.decision?'Zmień przypisanie':'Przypisz wpływ'));
-          const category=make('select'),desc=make('input'),save=make('button','Zapisz przypisanie');
-          category.setAttribute('aria-label','Rodzaj wpływu');desc.setAttribute('aria-label','Opis wpływu');desc.placeholder='Czego dotyczy wpływ?';desc.maxLength=200;
-          category.add(new Option('Wybierz kategorię',''));
-          for(const name of data.categories.filter(name=>!name.endsWith('→ - Zwroty na kartę ujęte jako wpływ')))category.add(new Option(name.replace(/^T\d+\s+/,''),name));
-          category.value=row.decision?.sheetName||'';desc.value=row.decision?.description||'';
-          const validate=()=>save.disabled=saving||!category.value||!desc.value.trim();
-          category.onchange=validate;desc.oninput=validate;validate();form.append(category,desc,save);
+          const desc=make('input'),save=make('button','Zapisz przypisanie');
+          desc.setAttribute('aria-label','Opis wpływu');desc.placeholder='Czego dotyczy wpływ?';desc.maxLength=200;
+          const picker=IncomeCategorySearch.create(
+            data.categories.filter(name=>!name.endsWith('→ - Zwroty na kartę ujęte jako wpływ')),
+            row.decision?.sheetName||'',()=>validate()
+          );
+          desc.value=row.decision?.description||'';
+          const validate=()=>save.disabled=saving||!picker.value||!desc.value.trim();
+          desc.oninput=validate;validate();form.append(picker.element,desc,save);
           save.onclick=async()=>{
-            if(saving||!category.value||!desc.value.trim())return;
+            if(saving||!picker.value||!desc.value.trim())return;
             saving=true;save.disabled=true;
-            const req={key:row.key,account:row.account,date:row.date,amountCents:row.amountCents,previous:row.decision||null,sheetName:category.value,description:desc.value.trim()};
+            const req={key:row.key,account:row.account,date:row.date,amountCents:row.amountCents,previous:row.decision||null,sheetName:picker.value,description:desc.value.trim()};
             try {
               const reserved=await stopReservedAssignment(req.key,'incoming');
               if(reserved)throw Error(reserved);
