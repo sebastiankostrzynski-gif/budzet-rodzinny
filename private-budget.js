@@ -20,6 +20,30 @@
   const verifiedKey = 'budget-verified-test-file-v1';
   const cacheKey = 'budget-fresh-cache-test-v1';
   const sessionKey = 'budget-google-session-v1';
+  const accountHintKey = 'budget-google-account-hint-v1';
+  const sessionValid = () => !!token && Date.now() + 30000 < expires;
+  const accountHint = () => {
+    try {
+      const value=localStorage.getItem(accountHintKey)||'';
+      return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value) && value.length < 250 ? value : '';
+    } catch {return '';}
+  };
+  // Only remember the email verified by Google after successful owner/viewer validation.
+  // Never send the bearer token to GitHub Pages or use a guessed email as login_hint.
+  function rememberAccountHint() {
+    if(accountHint() || !sessionValid() || !['owner','viewer'].includes(window.budgetViewerRole))return;
+    const issued=token;
+    fetch('https://www.googleapis.com/oauth2/v3/userinfo',{
+      headers:{Authorization:'Bearer '+issued},cache:'no-store',credentials:'omit',redirect:'error'
+    }).then(async response=>{
+      if(!response.ok)return;
+      const identity=await response.json();
+      const email=String(identity.email||'');
+      if(identity.email_verified!==true || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ||
+         email.length>=250 || token!==issued || !sessionValid())return;
+      try{localStorage.setItem(accountHintKey,email);}catch(_){}
+    }).catch(()=>{});
+  }
   function clearSession() {
     for (const storage of [sessionStorage, localStorage]) {
       try { storage.removeItem(sessionKey); } catch (_) {}
@@ -55,7 +79,14 @@
   }
   function lock(message) {
     document.documentElement.classList.add('budget-locked');
-    gate.hidden = false; status.textContent = message; button.disabled = !client;
+    gate.hidden=false;status.textContent=message;
+    button.textContent=sessionValid()&&remembered()?'Ponów otwarcie budżetu':accountHint()?'Odnów dostęp Google':'Zaloguj przez Google';
+    button.disabled=!client;
+    const switchAccount=gate.querySelector('[data-switch-account]');
+    if(switchAccount) {
+      switchAccount.hidden=!client || (!accountHint() && !remembered());
+      switchAccount.disabled=!client;
+    }
   }
 
   // Opt-in, owner-only, local diagnostics. Never record arguments, URLs or responses.
@@ -149,9 +180,13 @@
     const res = await fetch(endpoint,{method:'POST',credentials:'omit',cache:'no-store',redirect:'error',
       headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
       body:JSON.stringify({function:method,parameters:args})});
-    if(res.status===401){token='';clearSession();lock('Sesja wygasła. Zaloguj się ponownie.');}
+    if(res.status===401){token='';expires=0;clearSession();lock('Sesja Google wygasła. Odnów dostęp.');}
     const data=await res.json();
-    if(!res.ok || data.error) throw Error(data.error?.details?.[0]?.errorMessage || data.error?.message || 'Błąd połączenia z budżetem.');
+    if(!res.ok || data.error) {
+      const error=Error(data.error?.details?.[0]?.errorMessage || data.error?.message || 'Błąd połączenia z budżetem.');
+      error.httpStatus=res.status;
+      throw error;
+    }
     if(!data.done || !data.response) throw Error('Google nie potwierdził wykonania operacji.');
     if (method==='getBudgetData' || method==='getBudgetDataFresh') {
       const snapshot=data.response.result;
@@ -4307,6 +4342,7 @@
     const role=await rpc('getViewerRole',[]);
     if(role!=='owner' && role!=='viewer') throw Error('To konto nie ma dostępu do tego wdrożenia.');
     window.budgetViewerRole = role;
+    rememberAccountHint();
     const now=new Date();
     let cached=null;
     try {
@@ -4341,7 +4377,7 @@
     startBudgetApp();
     refreshExpenseCount();
   }
-  function report(error){lock(error.message);button.disabled=false;}
+  function report(error){lock(error.message||'Nie udało się otworzyć budżetu. Spróbuj ponownie.');button.disabled=false;}
   async function chooseFile(){
     if(!window.gapi)await script('https://apis.google.com/js/api.js');
     await new Promise((ok,fail)=>window.gapi.load('picker',{callback:ok,onerror:fail,timeout:15000,ontimeout:fail}));
@@ -4381,7 +4417,12 @@
   if (startupSessionRestored) {
     gate.querySelector('[data-file]').hidden=true;
     status.textContent='Otwieranie budżetu…';
-    showBudget().catch(err=>{clearSession();token='';report(err);});
+    showBudget().catch(err=>{
+      // Network failures, service quotas or slow backend responses are NOT token revocation.
+      // Keep the valid session and allow one-tap retry without another Google account chooser.
+      if(sessionValid())report(Error('Chwilowo nie udało się otworzyć budżetu. Dotknij „Ponów otwarcie budżetu”.'));
+      else report(err);
+    });
   }
   script('https://accounts.google.com/gsi/client').then(()=>{
     client=window.google.accounts.oauth2.initTokenClient({client_id:clientId,scope:'https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/userinfo.email',include_granted_scopes:false,
@@ -4411,12 +4452,29 @@
         } catch(err) { report(err); }
       }});
     // Google requires a user gesture for browser token authorization on iOS.
+    // Retry a still-valid session first, without requesting an unnecessary new token.
     button.onclick=()=>{
+      if(button.disabled)return;
       button.disabled=true;
-      client.requestAccessToken({prompt: remembered() ? '' : 'select_account'});
+      if(sessionValid() && remembered()) {
+        showBudget().catch(err=>report(err));
+        return;
+      }
+      const hint=accountHint();
+      const options={prompt:remembered()?'':'select_account'};
+      if(hint && remembered())options.login_hint=hint;
+      client.requestAccessToken(options);
+    };
+    const switchAccount=gate.querySelector('[data-switch-account]');
+    if(switchAccount)switchAccount.onclick=()=>{
+      // Explicit account change only. No account guessing or automatic bypass.
+      try{localStorage.removeItem(accountHintKey);}catch(_){}
+      clearSession();token='';expires=0;
+      button.disabled=true;switchAccount.disabled=true;
+      client.requestAccessToken({prompt:'select_account'});
     };
     if (!startupSessionRestored) {
-      lock('Dotknij „Zaloguj przez Google”, aby otworzyć prywatny budżet.');
+      lock('Otwórz prywatny budżet za pomocą Google.');
     } else {
       button.disabled=false;
     }
