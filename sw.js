@@ -1,4 +1,4 @@
-const SHELL_CACHE = 'budzet-rodzinny-shell-phone-audit-v11';
+const SHELL_CACHE = 'budzet-rodzinny-shell-phone-audit-v12';
 const RUNTIME_CACHE = 'budzet-rodzinny-runtime-v8';
 
 const APP_SHELL = [
