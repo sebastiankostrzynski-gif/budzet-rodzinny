@@ -323,15 +323,23 @@ $('reload').onclick=()=>api('list');$('pendingTab').onclick=()=>{tab='pending';o
     function refresh(){
       items.replaceChildren();parts.forEach((p,i)=>{
         const card=element('section');card.className='split';card.append(element('h3','Część '+(i+1)));
-        const selected=state.existingRows.find(t=>t.key===p.targetManualKey);
-        const quick=button(selected?cleanLabel(selected.label):'Szukaj kategorii lub pozycji…',()=>{
+        const month=row.date.slice(0,7);
+        const selected=p.mode==='EXISTING_ROW' ? state.existingRows.find(t=>t.key===p.targetManualKey && t.sheet===p.sheetName && t.month===month && cleanLabel(t.label).trim()) : null;
+        if(!selected)p.targetManualKey='';
+        const targetLabel=selected ? [cleanLabel(selected.label),cleanLabel(selected.sectionName)].filter((label,index,all)=>label && all.indexOf(label)===index).join(' · ') : '';
+        const quick=button(targetLabel || (p.mode==='EXISTING_ROW' && p.sheetName?'Wybierz istniejącą pozycję…':'Szukaj kategorii lub pozycji…'),()=>{
           const choices=BudgetPicker.index(state.existingRows,row.date.slice(0,7));
           BudgetPicker.open(choices,{...BudgetPicker.recommendations(choices,state.rows,row.description),sheet:p.sheetName},choice=>{
             p.mode='EXISTING_ROW';p.sheetName=choice.sheet;p.targetManualKey=choice.key;refresh();
           },needsExistingTargets(row)?null:(label,context)=>{p.mode='NEW_ROW';p.targetManualKey='';p.description=label;p.sheetName=context.sheet || p.sheetName;
             p.t12Section=context.clothingType || '';
             p.person=context.person || '';p.t10Section=t10.find(([val])=>val.replace(/:$/,'')===context.sectionName)?.[0] || '';refresh();});
-        });quick.dataset.splitField='target';card.append(quick);
+        });
+        quick.style.cssText='width:100%;text-align:left;white-space:normal;overflow-wrap:anywhere;line-height:1.35';
+        if(p.mode==='EXISTING_ROW'){
+          quick.dataset.splitField='target';
+          quick.setAttribute('aria-label','Pozycja budżetu — '+(targetLabel || 'wybierz pozycję'));
+        }
         const xtbTargets=row.currency==='PLN' && /\bXTB\b/i.test(row.description||'')
           ? state.existingRows.filter(target=>target.month===row.date.slice(0,7) && target.sheet==='T4 Finansowe' &&
               ['Kapitał na start dzieci – ETF Julka','Kapitał na start dzieci – ETF Olek'].includes(target.label)) : [];
@@ -345,7 +353,13 @@ $('reload').onclick=()=>api('list');$('pendingTab').onclick=()=>{tab='pending';o
           p.sheetName=saving?saving.sheet:v;p.targetManualKey=saving?saving.key:'';
           if(saving)p.mode='EXISTING_ROW';
           p.t10Section='';p.t12Section='';p.person='';refresh();});card.append(category);
-        const mode=control('mode','Gdzie zapisać?', [['EXISTING_ROW','Dodaj do istniejącej pozycji'],['NEW_ROW','Nowa pozycja']],p.mode,v=>{p.mode=v;refresh();});if(!chosenSaving && (!needsExistingTargets(row)||p.mode!=='EXISTING_ROW'))card.append(mode);
+        const mode=control('mode','Gdzie zapisać?', [['EXISTING_ROW','Dodaj do istniejącej pozycji'],['NEW_ROW','Nowa pozycja']],p.mode,v=>{p.mode=v;if(v!=='EXISTING_ROW')p.targetManualKey='';refresh();});if(!chosenSaving && (!needsExistingTargets(row)||p.mode!=='EXISTING_ROW'))card.append(mode);
+        if(p.mode==='EXISTING_ROW'){
+          card.append(field('Pozycja budżetu',quick));
+          if(p.sheetName && !state.existingRows.some(t=>t.sheet===p.sheetName && t.month===month && cleanLabel(t.label).trim())){
+            card.append(element('small','Brak istniejących pozycji w tej kategorii w miesiącu wydatku.'));
+          }
+        }else card.append(quick);
         if(p.mode==='NEW_ROW'){
           if(/^T10\b/.test(p.sheetName))card.append(control('dance','Część Tańca Julki',[['','Wybierz część'],...t10],p.t10Section,v=>{p.t10Section=v;status();}));
           if(/^T12\b/.test(p.sheetName)){
