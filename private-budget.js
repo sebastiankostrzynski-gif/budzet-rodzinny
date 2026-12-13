@@ -480,7 +480,7 @@
   }
   const walletEvidenceRanges=[
     "'Automat - status dostepu DEV'!H1:K2","'Rejestr wiadomości Erste TEST'!A2:L","'Rejestr wiadomości Erste TEST'!M2:P",
-    "'Kontrola alertów karty TEST'!A2:I","'Zwroty na kartę TEST'!A2:G","'Historia spłat karty TEST'!A2:F","'Trade Republic transfery TEST'!A2:J","'Spłaty karty DEV'!A2:G","'Oszczednosci transfery DEV'!A2:H","'Transfery Select TEST'!A1:J","'Alerty bankomatowe TEST'!A2:D","'Bankomaty do sprawdzenia TEST'!A2:J","'Zamknięcia rachunków'!H1:L"
+    "'Kontrola alertów karty TEST'!A2:I","'Zwroty na kartę TEST'!A2:G","'Historia spłat karty TEST'!A2:F","'Trade Republic transfery TEST'!A2:J","'Spłaty karty DEV'!A2:G","'Oszczednosci transfery DEV'!A2:H","'Transfery Select TEST'!A1:J","'Alerty bankomatowe TEST'!A2:D","'Bankomaty do sprawdzenia TEST'!A2:L","'Zamknięcia rachunków'!H1:L"
   ];
   let walletProof;
   async function readWalletEvidence() {

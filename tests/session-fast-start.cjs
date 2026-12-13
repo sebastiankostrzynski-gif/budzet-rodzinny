@@ -67,6 +67,6 @@ const once=new Function('showBudget',
  assert.equal(calls,2,'next retry starts a new request only after completion');
  assert(content.includes('},1500);'),'queue read must be deferred past first paint');
  assert(html.includes('data-switch-account hidden'),'explicit user account choice');
- assert(sw.includes('phone-audit-v15') && phone.includes('phone-audit-v15'));
+ assert(sw.includes('phone-audit-v17') && phone.includes('phone-audit-v17'));
  console.log('PASS: still-valid token retry, hint, explicit account change, single-flight login, deferred queue and v14 cache');
 })().catch(err=>{console.error(err);process.exitCode=1;});
