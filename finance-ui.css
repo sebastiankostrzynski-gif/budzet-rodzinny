@@ -170,3 +170,33 @@ button,input,select,textarea{font-family:inherit}
   color:var(--finance-accent);background:#e8f3ec
 }
 .income-category-empty {padding:12px;margin:0;color:var(--finance-muted);font:14px/1.4 system-ui}
+
+/* Human-readable expense details; never surface raw banking evidence in cards. */
+.entry-note-edit{
+ display:block;min-height:44px;margin:6px 0 0;padding:4px 10px 4px 0;
+ background:transparent;border:0;border-radius:8px;
+ color:var(--finance-accent);font:600 14px/1.35 system-ui;text-align:left;cursor:pointer
+}
+.entry-note-edit:focus-visible{outline:3px solid #3b8167;outline-offset:2px}
+.entry-note-dialog{
+ box-sizing:border-box;width:min(94vw,480px);max-width:480px;max-height:min(86dvh,750px);
+ margin:auto;padding:20px;overflow:auto;overscroll-behavior:contain;
+ border:1px solid var(--finance-line);border-radius:20px;
+ background:#fffefa;color:var(--finance-ink);box-shadow:0 12px 40px #0e292c35;
+}
+.entry-note-dialog::backdrop{background:#071d15a6}
+.entry-note-dialog h2{margin:0 0 8px;font-size:21px}
+.entry-note-dialog label{display:block;margin:12px 0;font:600 15px/1.4 system-ui}
+.entry-note-dialog input,.entry-note-dialog textarea{
+ display:block;box-sizing:border-box;width:100%;min-height:48px;
+ margin-top:6px;padding:12px 13px;border:1px solid #9db8a8;border-radius:12px;
+ color:var(--finance-ink);background:white;font:16px/1.4 system-ui;
+}
+.entry-note-dialog textarea{min-height:120px;resize:vertical}
+.entry-note-caption{font:13px/1.45 system-ui;color:var(--finance-muted);margin:8px 0}
+.entry-note-dialog [role=status]{min-height:20px;color:#86502b;font:14px/1.4 system-ui}
+.entry-note-actions{display:flex;gap:10px;justify-content:flex-end;margin-top:12px}
+.entry-note-actions button{min-height:48px;padding:11px 16px;border:1px solid var(--finance-line);border-radius:12px;background:#f2f7f3;color:var(--finance-accent);font:600 15px system-ui}
+.entry-note-actions .primary{background:var(--finance-accent);color:#fff}
+.entry-note-actions button:disabled{opacity:.55}
+@media(max-width:600px){.entry-note-dialog{padding:18px;margin:auto}}

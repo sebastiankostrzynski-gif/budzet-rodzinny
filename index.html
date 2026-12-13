@@ -6505,8 +6505,45 @@ function initSubEntriesV23_(){
  renderSubEntriesV23_(el,state);
  if(!el.querySelector('.entry-subdetails')||el.querySelector('.entry-subdetails[open]'))entryFetchV22_(el,false);
 }
+function entryDisplayRowV25_(panel,group,item){
+ const scope=[Number(panel.dataset.year),Number(panel.dataset.month),panel.dataset.category,group.name,item.name];
+ const saved=window.budgetEntryNotes?.get(scope);
+ const label=saved?.label||item.name;
+ // Audit identifiers stay in the underlying source note; show only meaningful words.
+ const visibleNote=saved?.details||window.budgetEntryNotes?.friendlyNote(item.note)||'';
+ const edit=window.budgetViewerRole==='owner'
+  ? '<button type="button" class="entry-note-edit" data-note-scope="'+encodeURIComponent(JSON.stringify(scope))+'" onclick="entryEditRowV25_(this)">Edytuj opis</button>' : '';
+ return '<div class="entry-row"><div><span>'+escapeHtml(label)+'</span>'+
+   (visibleNote?'<small>'+escapeHtml(visibleNote)+'</small>':'')+edit+
+   '</div><strong>'+formatPLN(item.amount)+'</strong></div>';
+}
+function entryEditRowV25_(button){
+ try{
+  const scope=JSON.parse(decodeURIComponent(button.dataset.noteScope));
+  window.budgetEntryNotes?.edit(scope);
+ }catch(error){console.warn('Nie udało się otworzyć opisu wydatku.',error);}
+}
+function entryNoteRefreshV25_(el){
+ if(!el?.isConnected || !el.open)return;
+ entryRenderedV23_.delete(el);
+ for(const d of el.querySelectorAll('.entry-subdetails'))entryRenderedV23_.delete(d);
+ el.querySelector('.entry-unmatched')?.remove();
+ renderSubEntriesV23_(el,entryStateV22_(el));
+}
+window.addEventListener('budget-entry-note-saved',event=>{
+ const panel=document.getElementById('entry-panel'),info=event.detail||{};
+ if(panel && Number(panel.dataset.year)===info.year && Number(panel.dataset.month)===info.month &&
+   panel.dataset.category===info.category)entryNoteRefreshV25_(panel);
+});
 function renderSubEntriesV23_(el,state){
  const data=state.data;
+ if(data && window.budgetEntryNotes && !state.noteReading && (!state.noteReadAt||Date.now()-state.noteReadAt>300000)){
+  state.noteReading=true;state.noteReadAt=Date.now();
+  window.budgetEntryNotes.read(true).then(()=>{
+   state.noteReading=false;
+   entryNoteRefreshV25_(el);
+  }).catch(()=>{state.noteReading=false;});
+ }
  if(el.dataset.loadingCategory && !data)return;
  let details=[...el.querySelectorAll('.entry-subdetails:not(.annual-trips)')];
  if(!details.length&&!data){el.innerHTML=`<p class="entry-muted">${state.error?'Nie udało się pobrać szczegółów.':'Pobieranie szczegółów…'}</p><button onclick="entryFetchV22_(this.closest('.entry-panel'),true)">Spróbuj ponownie</button>`;return;}
@@ -6527,7 +6564,7 @@ function renderSubEntriesV23_(el,state){
  entryRenderedV23_.set(el,{data});
  const unmatched=data.groups.filter(g=>!details.some(d=>d.dataset.subName&&entryMatchesV23_(el.dataset.category,d.dataset.subName,g.name)));
  let extra=el.querySelector('.entry-unmatched');
- if(unmatched.length){if(!extra){extra=document.createElement('div');extra.className='entry-unmatched';el.append(extra);}extra.innerHTML=unmatched.map(g=>`<details class="entry-group"><summary>${escapeHtml(g.name)} <span aria-hidden="true">⌄</span></summary>${[...(g.items||[])].sort((a,b)=>(Number(b.amount)||0)-(Number(a.amount)||0)).map(i=>`<div class="entry-row"><span>${escapeHtml(i.name)}</span><strong>${formatPLN(i.amount)}</strong></div>`).join('')}</details>`).join('');}else extra?.remove();
+ if(unmatched.length){if(!extra){extra=document.createElement('div');extra.className='entry-unmatched';el.append(extra);}extra.innerHTML=unmatched.map(g=>`<details class="entry-group"><summary>${escapeHtml(g.name)} <span aria-hidden="true">⌄</span></summary>${[...(g.items||[])].sort((a,b)=>(Number(b.amount)||0)-(Number(a.amount)||0)).map(i=>entryDisplayRowV25_(el,g,i)).join('')}</details>`).join('');}else extra?.remove();
  }
  if(!data){el.querySelector('.entry-unmatched')?.remove();entryRenderedV23_.delete(el);}
  let diff=el.querySelector('.entry-reconcile');
@@ -6540,7 +6577,7 @@ function renderSubEntriesV23_(el,state){
  entryRenderedV23_.set(d,{data,error:state.error,online});
  if(!data){area.innerHTML=`<p class="entry-muted" role="status">${state.error?'Nie udało się pobrać szczegółów.':!navigator.onLine?'Połącz się z internetem, aby pobrać szczegóły.':'Pobieranie szczegółów…'}</p><button type="button" onclick="entryFetchV22_(this.closest('.entry-panel'),true)">Spróbuj ponownie</button>`;continue;}
  const groups=d.dataset.allEntries?data.groups:d.dataset.directGroup!==undefined?[data.groups[Number(d.dataset.directGroup)]].filter(Boolean):data.groups.filter(g=>entryMatchesV23_(el.dataset.category,d.dataset.subName,g.name));
- area.innerHTML=groups.map(g=>`${groups.length>1?`<h3>${escapeHtml(g.name.split(' / ').pop())}</h3>`:''}${[...(g.items||[])].sort((a,b)=>(Number(b.amount)||0)-(Number(a.amount)||0)).map(i=>`<div class="entry-row"><div>${escapeHtml(i.name)}${i.note?`<small>${escapeHtml(i.note)}</small>`:''}</div><strong>${formatPLN(i.amount)}</strong></div>`).join('')}`).join('')||'<p class="entry-muted">Brak zapisanych pozycji w tej podkategorii.</p>';
+ area.innerHTML=groups.map(g=>`${groups.length>1?`<h3>${escapeHtml(g.name.split(' / ').pop())}</h3>`:''}${[...(g.items||[])].sort((a,b)=>(Number(b.amount)||0)-(Number(a.amount)||0)).map(i=>entryDisplayRowV25_(el,g,i)).join('')}`).join('')||'<p class="entry-muted">Brak zapisanych pozycji w tej podkategorii.</p>';
  }
  let notice=el.querySelector('.entry-read-status');
  if(data && (state.error || state.stale || !navigator.onLine)){
@@ -6604,7 +6641,7 @@ function historyTouchV24_(event,svg){
     peer.postMessage(message, origin);
   };
 </script>
-<script src="./income-reconciliation.js"></script><script src="./revolut-eur.js"></script><script src="./phone-client.js"></script><script src="./income-category-search.js"></script><script src="./private-budget.js"></script></body>
+<script src="./income-reconciliation.js"></script><script src="./revolut-eur.js"></script><script src="./phone-client.js"></script><script src="./income-category-search.js"></script><script src="./budget-entry-notes.js"></script><script src="./private-budget.js"></script></body>
 </html>
 
 

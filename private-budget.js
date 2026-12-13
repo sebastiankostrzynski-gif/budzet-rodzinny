@@ -711,6 +711,8 @@
     return response.json();
   }
 
+  window.budgetEntryNotes=BudgetEntryNotes.create(portfolioRequest,()=>window.budgetViewerRole==='owner' && !!token && Date.now()<expires);
+
   const travelSheet = 'T13 Urlop, hobby i rozrywka';
   const tripSheetId = 1660121585;
   async function travelBlocks() {
