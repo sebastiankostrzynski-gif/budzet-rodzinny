@@ -4347,6 +4347,12 @@
       setInterval(refreshExpenseCount,60000);
     }
   }
+  let openingPromise;
+  function openBudgetOnce() {
+    if(openingPromise)return openingPromise;
+    openingPromise=showBudget().finally(()=>{openingPromise=null;});
+    return openingPromise;
+  }
   async function showBudget() {
     // The backend checks the signed-in owner before any private snapshot is shown.
     const role=await rpc('getViewerRole',[]);
@@ -4413,7 +4419,7 @@
           // The exact file was checked with Drive; remember this grant even if the budget API is temporarily unavailable.
           try { localStorage.setItem(verifiedKey,testFileId); } catch (_) {}
           status.textContent='Otwieranie budżetu…';
-          await showBudget();
+          await openBudgetOnce();
         }catch(err){report(err);}
       }).build().setVisible(true);
   }
@@ -4427,7 +4433,7 @@
   if (startupSessionRestored) {
     gate.querySelector('[data-file]').hidden=true;
     status.textContent='Otwieranie budżetu…';
-    showBudget().catch(err=>{
+    openBudgetOnce().catch(err=>{
       // Network failures, service quotas or slow backend responses are NOT token revocation.
       // Keep the valid session and allow one-tap retry without another Google account chooser.
       if(sessionValid())report(Error('Chwilowo nie udało się otworzyć budżetu. Dotknij „Ponów otwarcie budżetu”.'));
@@ -4446,7 +4452,7 @@
           // owner can open the cached dashboard without a redundant Drive call.
           if(remembered()) {
             gate.querySelector('[data-file]').hidden=true;
-            await showBudget();
+            await openBudgetOnce();
             return;
           }
           const check=await fetch('https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(testFileId)+'?fields=id,name',
@@ -4454,7 +4460,7 @@
           if(check.ok && (await check.json()).id===testFileId) {
             try { localStorage.setItem(verifiedKey,testFileId); } catch (_) {}
             gate.querySelector('[data-file]').hidden=true;
-            await showBudget();
+            await openBudgetOnce();
           } else {
             gate.querySelector('[data-file]').hidden=false;
             status.textContent='Wybierz arkusz budżetu.';
@@ -4467,7 +4473,7 @@
       if(button.disabled)return;
       button.disabled=true;
       if(sessionValid() && remembered()) {
-        showBudget().catch(err=>report(err));
+        openBudgetOnce().catch(err=>report(err));
         return;
       }
       const hint=accountHint();
@@ -4486,7 +4492,10 @@
     if (!startupSessionRestored) {
       lock('Otwórz prywatny budżet za pomocą Google.');
     } else {
-      button.disabled=false;
+      // The SDK may finish while the startup read is still running.
+      // Avoid duplicate requests if the user taps while it is in flight.
+      if(!openingPromise && !gate.hidden) lock(status.textContent||'Ponów otwarcie budżetu.');
+      button.disabled=!!openingPromise;
     }
   }).catch(error=>{
     // Failure of the login UI must not hide an already authorized session.
