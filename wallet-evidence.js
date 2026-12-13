@@ -373,26 +373,47 @@ const WalletEvidence = (() => {
     }
     return pending;
   }
-  // A withdrawal by debit card may be reserved before a later statement of booked funds.
-  // BLIK account debits already carry a new account balance and never enter this sum.
-  function atmHolds(sources,receipt,now) {
+  // Match each ATM authorization to the time of the balance being reconciled.
+  // A later BOOK confirmation must not make an older mail balance jump back up.
+  // The confirmation timestamp is an observation, not an exact booking time:
+  // same-day BOOKs are eligible only for an explicitly labelled, exact-match estimate.
+  function atmAdjustments(sources,receipt,now) {
+    const empty={holds:0,settledAfterReceipt:0};
     if(receipt.bank || receipt.owner || !Array.isArray(sources.messages) ||
-      !Array.isArray(sources.cashAlerts) || !Array.isArray(sources.atmSettlements))return 0;
-    const settled=new Set(sources.atmSettlements.filter(r=>r[4]==='POTWIERDZONE W API' && r[6]).map(r=>r[5]));
-    const seen=new Set();
-    let total=0;
+      !Array.isArray(sources.cashAlerts) || !Array.isArray(sources.atmSettlements))return empty;
+    const settlements=sources.atmSettlements.filter(r=>r[4]==='POTWIERDZONE W API' && r[6]);
+    const seen=new Set(),refs=new Map();
+    for(const row of settlements){
+      const ref=booking(row[6]);
+      if(!ref)continue;
+      if(!refs.has(ref))refs.set(ref,new Set());
+      refs.get(ref).add(row[5]);
+    }
+    let holds=0,settledAfterReceipt=0;
     for(const [id,date,cents,account] of sources.cashAlerts){
-      if(account!=='R2' || settled.has(id) || !mailId.test(id))continue;
+      if(account!=='R2' || !mailId.test(id))continue;
       const r=matchingRow(sources.messages,id);
       if(!r || r[3]!=='GOTÓWKA' || r[4] || r[5] || r[7]!=='PLN' ||
         r[13]!=='ŚLAD W REJESTRZE' || r[14]!=='Alerty bankomatowe TEST')continue;
       const at=instant(r[1]),age=now-at;
       if(!Number.isFinite(at) || age<0 || age>7*86400000)continue;
-      if(day(date)!==day(r[2]) || !Number.isSafeInteger(cents) || cents<=0 || r[6]!==cents)return 0;
+      if(day(date)!==day(r[2]) || !Number.isSafeInteger(cents) || cents<=0 || r[6]!==cents)return empty;
       if(seen.has(id))continue;
-      seen.add(id);total+=cents;
+      seen.add(id);
+      const matches=settlements.filter(s=>s[5]===id);
+      if(!matches.length){holds+=cents;continue;}
+      // Never reclassify a booked withdrawal as an open hold, even if its proof is incomplete.
+      // Carry it across the older checkpoint only with one consistent, dated identity proof.
+      const first=matches[0];
+      if(!matches.every(s=>JSON.stringify(s.slice(4,12))===JSON.stringify(first.slice(4,12))))continue;
+      const ref=booking(first[6]),bookedDay=ref.split('|')[1]?.slice(0,10),confirmedAt=instant(first[11]);
+      if(!ref || refs.get(ref)?.size!==1 || day(first[7])!==day(date) || first[8]!==cents ||
+        !first[10] || !Number.isFinite(confirmedAt) || confirmedAt<at || confirmedAt>now ||
+        bookedDay>dateKey.format(confirmedAt))continue;
+      const anchorDay=mainDay(receipt);
+      if(bookedDay>anchorDay || (bookedDay===anchorDay && confirmedAt>receipt.at))settledAfterReceipt+=cents;
     }
-    return total;
+    return {holds,settledAfterReceipt};
   }
   function apply(accounts,execution,bank,sources,now,receipt=mainReceipt(sources.messages,sources.balances,now),savingsReceipt=mainReceipt(sources.messages,sources.balances,now,null,null,'R4'),selectReceipt) {
     const result=accounts.slice();
@@ -425,10 +446,15 @@ const WalletEvidence = (() => {
           if(base!=null && Math.round(base*100)!==receipt.cents){
             // Explain only the exact, proven transit amount. Keep the older bank balance and time;
             // a debit on a different account is never evidence of this account's newer bank balance.
-            const holds=account==='R2' ? atmHolds(sources,receipt,now) : 0;
-            if(holds>0 && !incomingCents && receipt.cents-Math.round(base*100)===holds){
+            const {holds,settledAfterReceipt}=account==='R2' ? atmAdjustments(sources,receipt,now) : {holds:0,settledAfterReceipt:0};
+            const gap=receipt.cents-Math.round(base*100);
+            const openMatch=holds>0 && gap===holds;
+            const bridgedMatch=settledAfterReceipt>0 && gap===holds+settledAfterReceipt;
+            if(!incomingCents && (openMatch || bridgedMatch)){
               amount=base;
-              parts.push('Szacowane dostępne środki po wypłacie z bankomatu. Saldo z alertu '+pln.format(bankAmount)+', blokady '+pln.format(holds/100));
+              parts.push('Szacowane dostępne środki po wypłacie z bankomatu. Saldo z alertu '+pln.format(bankAmount)+
+                ', blokady '+pln.format(holds/100)+
+                (!openMatch && bridgedMatch?', wypłaty rozliczone według późniejszego dowodu '+pln.format(settledAfterReceipt/100):''));
             }else if(incomingCents>0 && Math.round(base*100)===receipt.cents+incomingCents){
               const notice=incoming.length===1 ? 'odebrano alert o własnym przelewie ' : 'odebrano alerty o przelewach własnych na łączną kwotę ';
               parts.push('Po tym odczycie '+notice+pln.format(incomingCents/100)+' na to konto. Oczekiwanie na potwierdzenie wpływu');
