@@ -5946,13 +5946,25 @@ function openBalances_() {
     const name=String(row.name).split(/\s+·\s+/);
     return (row.currency||'PLN')+'|'+(name[0]==='Trade Republic'?name.slice(0,2).join(' · '):name[0]);
   }
+  const expandedWalletDetails=new Set();
+  function walletRowStatus(details,conflict){
+    if(conflict || /do uzgodnienia|wymagają uzgodnienia|do sprawdzenia względem/i.test(details))return 'Do uzgodnienia';
+    if(/(?:^| · )Ostatni odczyt \d/i.test(details))return 'Nieaktualne';
+    if(/szacowan|szacunek/i.test(details))return 'Szacunkowe';
+    if(/oczekuje na|oczekiwanie na/i.test(details))return 'Oczekuje na potwierdzenie';
+    if(/według budżetu/i.test(details))return 'Według budżetu';
+    return '';
+  }
   function drawWallet(accounts){
       const groups=new Map();
       for(const row of accounts){
-        const [name, ...details]=String(row.name).split(/\s+·\s+/);
+        const [baseName, ...details]=String(row.name).split(/\s+·\s+/);
+        // Trade Republic's second label distinguishes the separate subaccounts, not audit evidence.
+        const name=/^Trade Republic$/i.test(baseName)&&details.length?baseName+' · '+details.shift():baseName;
         const group=/karta kredytowa/i.test(name)?'Limit karty':/Trade Republic/i.test(name)?'Trade Republic':/gotówka/i.test(name)?'Gotówka':'Rachunki';
+        const note=details.join(' · ');
         if(!groups.has(group))groups.set(group,[]);
-        groups.get(group).push({name,details:details.join(' · '),amount:row.amount,currency:row.currency});
+        groups.get(group).push({name,details:note,status:walletRowStatus(note,row.sourceConflict),key:accountKey(row),amount:row.amount,currency:row.currency});
       }
       const fragment=document.createDocumentFragment();
       for(const title of ['Rachunki','Gotówka','Limit karty','Trade Republic']){
@@ -5970,7 +5982,35 @@ function openBalances_() {
             label.prepend(mark);label.classList.add('wallet-brand-label');
             card.classList.add('has-wallet-icon');
           }
-          if(row.details){const detail=document.createElement('small');detail.textContent=row.details;label.append(detail);}
+          // Normal balances stay compact. Only actionable uncertainty is visible by default.
+          if(row.status){
+            const notice=document.createElement('small');
+            notice.className='wallet-row-status';notice.textContent=row.status;
+            notice.style.cssText='display:block;font-size:12px;line-height:1.35;color:inherit;opacity:.85';
+            label.append(notice);
+          }
+          if(row.details){
+            const detail=document.createElement('small');
+            detail.className='wallet-row-evidence';detail.textContent=row.details;
+            detail.style.color='inherit';label.append(detail);
+            card.setAttribute('role','button');card.tabIndex=0;card.style.cursor='pointer';
+            const update=()=>{
+              const expanded=expandedWalletDetails.has(row.key);
+              card.setAttribute('aria-expanded',String(expanded));
+              detail.hidden=!expanded;
+              detail.style.display=expanded?'block':'none';
+            };
+            const toggle=()=>{
+              if(expandedWalletDetails.has(row.key))expandedWalletDetails.delete(row.key);
+              else expandedWalletDetails.add(row.key);
+              update();applyAmountPrivacy_();
+            };
+            card.addEventListener('click',toggle);
+            card.addEventListener('keydown',event=>{
+              if(event.key==='Enter'||event.key===' '){event.preventDefault();toggle();}
+            });
+            update();
+          }
           value.textContent=row.amount==null?'Brak danych':row.currency === 'EUR' ? new Intl.NumberFormat('pl-PL',{minimumFractionDigits:2,maximumFractionDigits:2}).format(row.amount)+' EUR' : formatPLN(row.amount);
           card.append(label,value);section.append(card);
         }
