@@ -4,6 +4,10 @@
 // This widget only picks a string key; posting, balances and validation stay unchanged.
 const IncomeCategorySearch = (() => {
   let nextId = 0;
+  let activeClose = null;
+  document.addEventListener('pointerdown', event => {
+    if (activeClose && !event.target.closest?.('.income-category-search')) activeClose();
+  });
   const normalize = value => String(value || '').normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '').replace(/[łŁ]/g, 'l')
     .toLowerCase().replace(/\s+/g, ' ').trim();
@@ -44,6 +48,7 @@ const IncomeCategorySearch = (() => {
 
     function close() {
       open = false;
+      if (activeClose === close) activeClose = null;
       list.hidden = true;
       input.setAttribute('aria-expanded', 'false');
       input.removeAttribute('aria-activedescendant');
@@ -92,11 +97,12 @@ const IncomeCategorySearch = (() => {
       if (open && buttons[active]) input.setAttribute('aria-activedescendant', buttons[active].id);
       else input.removeAttribute('aria-activedescendant');
     }
-    input.addEventListener('focus', () => {open = true; active = 0; draw();});
+    input.addEventListener('focus', () => {if (activeClose && activeClose !== close) activeClose(); activeClose = close; open = true; active = 0; draw();});
     input.addEventListener('input', () => {
       chosen = ''; // Typing after a choice requires selecting a real category again.
       onChange(chosen);
       open = true;
+      activeClose = close;
       active = 0;
       draw();
     });
@@ -112,9 +118,8 @@ const IncomeCategorySearch = (() => {
         choose(matches[active]);
       }
     });
-    root.addEventListener('focusout', () => {
-      // Let option clicks finish before collapsing the list.
-      setTimeout(() => {if (!root.contains(document.activeElement)) close();}, 0);
+    root.addEventListener('focusout', event => {
+      if (event.relatedTarget && !root.contains(event.relatedTarget)) close();
     });
     return {element: root, get value() {return chosen;}, focus() {input.focus();}};
   }
