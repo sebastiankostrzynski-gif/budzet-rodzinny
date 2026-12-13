@@ -6510,7 +6510,7 @@ function entryDisplayRowV25_(panel,group,item){
  const saved=window.budgetEntryNotes?.get(scope);
  const label=saved?.label||item.name;
  // Audit identifiers stay in the underlying source note; show only meaningful words.
- const visibleNote=saved?.details||window.BudgetEntryNotes?.friendlyNote(item.note)||'';
+ const visibleNote=saved?.details||window.budgetEntryNotes?.friendlyNote(item.note)||'';
  const edit=window.budgetViewerRole==='owner'
   ? '<button type="button" class="entry-note-edit" data-note-scope="'+encodeURIComponent(JSON.stringify(scope))+'" onclick="entryEditRowV25_(this)">Edytuj opis</button>' : '';
  return '<div class="entry-row"><div><span>'+escapeHtml(label)+'</span>'+
