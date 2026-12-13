@@ -129,3 +129,36 @@ assert.equal(dispute.rows.length,0);assert(dispute.conflicts.has(payment[0]));
 assert(dispute.aliases.has('bank-n26|bank-reference'));assert(dispute.accounts.has('R2'));
 const independent=[...complete];independent[0]='1234567890abcdef';
 assert.equal(W.canonicalNotices([complete,independent]).rows.length,2);
+
+
+/* R2 balance is reconciled as of the selected mail checkpoint, not today's
+   open-hold total. A later API confirmation must not resurrect spent cash. */
+{
+  const time=Date.parse('2030-04-20T20:00:00Z');
+  const ids=['1111111111111111','2222222222222222','3333333333333333','4444444444444444'];
+  const auth=(id,cents)=>[id,'2030-04-19T10:00:00Z','2030-04-19','GOTÓWKA','','',cents,'PLN','','','','',null,'ŚLAD W REJESTRZE','Alerty bankomatowe TEST'];
+  const bankMail=(at,cents)=>[ids[3],at,'2030-04-20','RACHUNEK','DBIT','R2',100,'PLN','','','','',cents,'POTWIERDZONE W API','fixture'];
+  const mail=bankMail('2030-04-20T12:00:00Z',82500);
+  const notices=[auth(ids[0],15000),auth(ids[1],30000),auth(ids[2],35000),mail];
+  const proof=['settlement','','','','POTWIERDZONE W API',ids[0],'r2-fixture|2030-04-20/123/1','2030-04-19',15000,'fixture-card','verified','2030-04-20T18:00:00Z'];
+  const s={messages:notices,balances:notices.map(r=>r.slice(12)),cashAlerts:notices.slice(0,3).map(r=>[r[0],r[2],r[6],'R2']),atmSettlements:[proof]};
+  const row=(input,base=25,receipt)=>W.apply([{name:'Konto główne',amount:base}],[['konto wspólne',base]],null,input,time,receipt)[0];
+  const variant=(index,value)=>{const copy=[...proof];copy[index]=value;return {...s,atmSettlements:[copy]};};
+  assert.equal(row({...s,atmSettlements:[]}).amount,25);
+  assert.equal(row(s).amount,25);
+  assert.match(row(s).name,/Szacowane.*rozliczone według późniejszego dowodu/);
+  assert.equal(row({...s,atmSettlements:[proof,[...proof]]}).amount,25);
+  assert.equal(row({...s,cashAlerts:[...s.cashAlerts,s.cashAlerts[0]]}).amount,25);
+  assert.equal(row(variant(11,'2030-04-20T11:00:00Z')).amount,825);
+  assert.equal(row(variant(6,'r2-fixture|2030-04-19/123/1')).amount,825);
+  assert.equal(row(variant(8,16000)).amount,825);
+  assert.equal(row(variant(10,'')).amount,825);
+  assert.equal(row(variant(11,'2030-04-21T00:00:00Z')).amount,825);
+  assert.equal(row(variant(11,'')).amount,825);
+  assert.equal(row(s,26).amount,825);
+  const newer=bankMail('2030-04-20T19:00:00Z',67500);
+  const updated=[...notices.slice(0,3),newer];
+  assert.equal(row({...s,messages:updated,balances:updated.map(r=>r.slice(12))}).amount,25);
+  assert.equal(row(s,25,{at:Date.parse('2030-04-20T19:30:00Z'),owner:true,cents:2700}).amount,27);
+  console.log('PASS: R2 ATM confirmation time, exact reconciliation, duplicate protection and newer bank receipts');
+}
