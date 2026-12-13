@@ -4,7 +4,7 @@ const http=require('node:http');
 const {chromium,devices}=require('playwright');
 
 (async()=>{
-  const build='phone-audit-v10', prior='phone-audit-v9';
+  const build='phone-audit-v11', prior='phone-audit-v10';
   let version=prior, browser;
   const server=http.createServer((request,response)=>{
     const file=new URL(request.url,'http://fixture').pathname.replace(/^\/app\/?/,'')||'index.html';
@@ -42,7 +42,7 @@ const {chromium,devices}=require('playwright');
     const navigation=page.waitForNavigation();
     await page.evaluate(()=>{window.editing=false;window.dispatchEvent(new Event('focus'));});
     await navigation;
-    for(const name of ['phone-client.js','private-budget.js','expense-editor.html','split-validation.js']){
+    for(const name of ['phone-client.js','private-budget.js','income-category-search.js','expense-editor.html','split-validation.js']){
       const cached=await page.evaluate(async({name,build})=>{
         const cache=await caches.open('budzet-rodzinny-shell-'+build);
         return await (await cache.match(name)).text();

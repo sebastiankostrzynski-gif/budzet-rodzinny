@@ -23,7 +23,7 @@ label{display:block;margin:13px 0 5px;font-size:14px;font-weight:600}.card{backg
 <nav class="tabs"><button id="pending" aria-pressed="true">Do przypisania</button><button id="saved" aria-pressed="false">Zapisane</button></nav>
 <section id="rows"></section><p id="freshness" class="small"></p>
 </main><script src="./queue-transport.js"></script>
-<script src="./income-reconciliation.js"></script><script>
+<script src="./income-reconciliation.js"></script><script src="./income-category-search.js"></script><script>
 'use strict';
 const $=id=>document.getElementById(id),fmt=n=>new Intl.NumberFormat('pl-PL',{style:'currency',currency:'PLN'}).format(n/100);
 let state=null,tab='pending',busy=false,opened=null;
@@ -44,16 +44,16 @@ function render(){const rows=state.rows.filter(x=>isSaved(x)===(tab==='saved'));
  if(x.settledRedemption){const p=node('p','Wykup obligacji · rozliczono');p.className='badge';card.append(p);$('rows').append(card);return}
  if(x.decision){const p=node('p',x.decision.sheetName.replace(/^T\d+\s+/,'')+' · '+x.decision.description);p.className='badge';card.append(p)}
  const toggle=node('button',x.decision?'Zmień przypisanie':'Przypisz');toggle.onclick=()=>{opened=opened===x.key?null:x.key;render()};card.append(toggle);
- if(opened===x.key){const f=node('div');f.className='fields';const label=node('label','Rodzaj wpływu');const select=node('select');
- select.add(new Option('Wybierz kategorię',''));state.categories.forEach(c=>select.add(new Option(c.replace(/^T\d+\s+/,'') ,c)));
- select.value=x.decision?.sheetName||'';label.append(select);f.append(label);
+ if(opened===x.key){const f=node('div');f.className='fields';
+ const picker=IncomeCategorySearch.create(state.categories,x.decision?.sheetName||'');
+ f.append(picker.element);
  const dl=node('label','Czego dotyczy wpływ?'),input=node('input');input.maxLength=200;input.value=x.decision?.description||'';
  input.placeholder='Np. sprzedaż używanego przedmiotu, zwrot zakupu';dl.append(input);f.append(dl);
- const action=node('button','Zapisz przypisanie');action.className='primary';action.onclick=()=>{if(!select.value||!input.value.trim()){status('Wybierz kategorię i wpisz opis.',true);return}
+ const action=node('button','Zapisz przypisanie');action.className='primary';action.onclick=()=>{if(!picker.value||!input.value.trim()){status('Wybierz kategorię i wpisz opis.',true);return}
  if(busy)return;busy=true;action.disabled=true;status('Zapisywanie decyzji…');
  google.script.run.withSuccessHandler(()=>{busy=false;opened=null;load()})
  .withFailureHandler(e=>{busy=false;action.disabled=false;status(e.message||String(e),true)})
- .ebIncomeDecideDev({revision:state.revision,key:x.key,sheetName:select.value,description:input.value.trim()});};f.append(action);card.append(f)}
+ .ebIncomeDecideDev({revision:state.revision,key:x.key,sheetName:picker.value,description:input.value.trim()});};f.append(action);card.append(f)}
  $('rows').append(card)});
  $('freshness').textContent='Dane źródłowe: '+new Date(state.sourceAt).toLocaleString('pl-PL',{timeZone:'Europe/Warsaw'})+'.';
 }
