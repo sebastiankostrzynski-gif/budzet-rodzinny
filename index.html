@@ -5940,16 +5940,73 @@ function openBalances_() {
   const status=document.getElementById('balances-status');
   const list=document.getElementById('balances-list');
   let reading=false,lastRead='',lastStamp='',lastAccounts=[],lastKnown=new Map();
+  const walletCacheKey='budget-wallet-last-success-test-v1';
   function accountKey(row){
     const name=String(row.name).split(/\s+·\s+/);
     return (row.currency||'PLN')+'|'+(name[0]==='Trade Republic'?name.slice(0,2).join(' · '):name[0]);
+  }
+  function drawWallet(accounts){
+      const groups=new Map();
+      for(const row of accounts){
+        const [name, ...details]=String(row.name).split(/\s+·\s+/);
+        const group=/karta kredytowa/i.test(name)?'Limit karty':/Trade Republic/i.test(name)?'Trade Republic':/gotówka/i.test(name)?'Gotówka':'Rachunki';
+        if(!groups.has(group))groups.set(group,[]);
+        groups.get(group).push({name,details:details.join(' · '),amount:row.amount,currency:row.currency});
+      }
+      const fragment=document.createDocumentFragment();
+      for(const title of ['Rachunki','Gotówka','Limit karty','Trade Republic']){
+        if(!groups.has(title))continue;
+        const section=document.createElement('section'),heading=document.createElement('h2');
+        section.className='wallet-group';heading.textContent=title;section.append(heading);
+        for(const row of groups.get(title)){
+          const card=document.createElement('div'),label=document.createElement('div'),value=document.createElement('strong');
+          card.className='wallet-row';label.textContent=row.name;
+          const icon = bankIcons.find(([pattern])=>pattern.test(row.name.trim()));
+          if (icon) {
+            const mark=document.createElement('span');
+            mark.className='wallet-bank-mark';mark.dataset.icon=icon[1];
+            mark.setAttribute('aria-hidden','true');
+            label.prepend(mark);label.classList.add('wallet-brand-label');
+            card.classList.add('has-wallet-icon');
+          }
+          if(row.details){const detail=document.createElement('small');detail.textContent=row.details;label.append(detail);}
+          value.textContent=row.amount==null?'Brak danych':row.currency === 'EUR' ? new Intl.NumberFormat('pl-PL',{minimumFractionDigits:2,maximumFractionDigits:2}).format(row.amount)+' EUR' : formatPLN(row.amount);
+          card.append(label,value);section.append(card);
+        }
+        fragment.append(section);
+      }
+      list.replaceChildren(fragment);applyAmountPrivacy_();
+  }
+  function restoreWallet(){
+    if(window.budgetViewerRole!=='owner')return;
+    try{
+      const saved=JSON.parse(localStorage.getItem(walletCacheKey)||'null');
+      const stamp=Date.parse(saved?.readAt||'');
+      if(saved?.schema!==1 || !Number.isFinite(stamp) || stamp>Date.now() || Date.now()-stamp>7*86400000 ||
+         !Array.isArray(saved.accounts) || !saved.accounts.length ||
+         !saved.accounts.every(a=>a && typeof a.name==='string' && a.name.length<900 &&
+           (a.amount===null || Number.isFinite(a.amount)) && (!a.currency || ['PLN','EUR'].includes(a.currency))))return;
+      lastStamp=saved.readAt;
+      lastAccounts=saved.accounts;
+      lastRead=new Date(stamp).toLocaleString('pl-PL');
+      for(const row of lastAccounts)if(Number.isFinite(row.amount))lastKnown.set(accountKey(row),{row,readTime:lastRead});
+      drawWallet(lastAccounts);
+      status.textContent='Ostatni zapisany odczyt z '+lastRead+' (może być nieaktualny). Odświeżam…';
+      window.budgetPhoneWallet?.(lastAccounts,lastStamp,'STALE',list);
+    }catch(_){}
   }
   async function refresh(){
     if(!status.isConnected || document.hidden || reading)return;
     if(!navigator.onLine){status.textContent='Brak połączenia.'+(lastRead?' Ostatni odczyt z '+lastRead+'.':'');window.budgetPhoneWallet?.(lastAccounts,lastStamp,'OFFLINE',list);return;}
     reading=true;
     try{
-      const data=await window.budgetRpc('getAccountBalances',[]);
+      let data;
+      try{data=await window.budgetRpc('getAccountBalances',[]);}
+      catch(primaryError){
+        if(lastAccounts.length || typeof window.budgetReadWalletFallback!=='function')throw primaryError;
+        data=await window.budgetReadWalletFallback();
+        data.walletFallback=true;
+      }
       const year=Number(new Intl.DateTimeFormat('en',{year:'numeric',timeZone:'Europe/Warsaw'}).format(new Date()));
       const received=window.withWalletEuroBalances && !data.walletVerified && data.source!=='workbook'
         ? await window.withWalletEuroBalances(year,data.accounts) : data.accounts;
@@ -5957,7 +6014,7 @@ function openBalances_() {
       if(!Array.isArray(received)||!received.length||!Number.isFinite(Date.parse(data.readAt)))throw Error('Brak sald.');
       const readTime=new Date(data.readAt).toLocaleString('pl-PL');
       const accounts=[],seen=new Set();
-      let partial=false;
+      let partial=Boolean(data.walletFallback || data.walletPartial);
       for(const row of received){
         const key=accountKey(row);
         seen.add(key);
@@ -5977,45 +6034,20 @@ function openBalances_() {
       }else{
         for(const key of lastKnown.keys())if(!seen.has(key))lastKnown.delete(key);
       }
-    const groups=new Map();
-    for(const row of accounts){
-      const [name, ...details]=String(row.name).split(/\s+·\s+/);
-      const group=/karta kredytowa/i.test(name)?'Limit karty':/Trade Republic/i.test(name)?'Trade Republic':/gotówka/i.test(name)?'Gotówka':'Rachunki';
-      if(!groups.has(group))groups.set(group,[]);
-      groups.get(group).push({name,details:details.join(' · '),amount:row.amount,currency:row.currency});
-    }
-    const fragment=document.createDocumentFragment();
-    for(const title of ['Rachunki','Gotówka','Limit karty','Trade Republic']){
-      if(!groups.has(title))continue;
-      const section=document.createElement('section'),heading=document.createElement('h2');
-      section.className='wallet-group';heading.textContent=title;section.append(heading);
-      for(const row of groups.get(title)){
-        const card=document.createElement('div'),label=document.createElement('div'),value=document.createElement('strong');
-        card.className='wallet-row';label.textContent=row.name;
-        const icon = bankIcons.find(([pattern])=>pattern.test(row.name.trim()));
-        if (icon) {
-          const mark=document.createElement('span');
-          mark.className='wallet-bank-mark';mark.dataset.icon=icon[1];
-          mark.setAttribute('aria-hidden','true');
-          label.prepend(mark);label.classList.add('wallet-brand-label');
-          card.classList.add('has-wallet-icon');
-        }
-        if(row.details){const detail=document.createElement('small');detail.textContent=row.details;label.append(detail);}
-        value.textContent=row.amount==null?'Brak danych':row.currency === 'EUR' ? new Intl.NumberFormat('pl-PL',{minimumFractionDigits:2,maximumFractionDigits:2}).format(row.amount)+' EUR' : formatPLN(row.amount);
-        card.append(label,value);section.append(card);
-      }
-      fragment.append(section);
-    }
-    list.replaceChildren(fragment);applyAmountPrivacy_();
+    drawWallet(accounts);
       lastAccounts=accounts;lastStamp=data.readAt;
+      if(window.budgetViewerRole==='owner')try{
+        localStorage.setItem(walletCacheKey,JSON.stringify({schema:1,readAt:data.readAt,accounts}));
+      }catch(_){}
       window.budgetPhoneWallet?.(lastAccounts,lastStamp,partial?'PARTIAL':'OK',list);
       lastRead=readTime;
       const source=data.source==='workbook'?' z arkusza':'';
-      status.textContent=(partial?'Częściowy odczyt':'Odczyt')+source+' z '+readTime+'.';
-    }catch{
+      status.textContent=(data.walletFallback?'Odczyt awaryjny z arkusza, bez bieżącego potwierdzenia banku':partial?'Częściowy odczyt':'Odczyt')+(data.walletFallback?'':source)+' z '+readTime+'.';
+    }catch(error){
       if(status.isConnected)window.budgetPhoneWallet?.(lastAccounts,lastStamp,'ERROR',list);
-      if(status.isConnected)status.textContent='Nie udało się odświeżyć sald.'+
-        (lastRead?' Ostatni odczyt z '+lastRead+'.':'')+' Ponowię odczyt automatycznie.';
+      const cause=Number(error?.status)===429?' (limit odczytów)':Number(error?.status)===401?' (wymagane ponowne logowanie)':'';
+      if(status.isConnected)status.textContent='Nie udało się odświeżyć sald'+cause+'.'+
+        (lastRead?' Pokazuję poprzedni odczyt z '+lastRead+' — to nie są bieżące salda.':' Brak wcześniejszego odczytu na tym urządzeniu.')+' Ponowię odczyt automatycznie.';
     }finally{reading=false;}
   }
   const timer=setInterval(refresh,60000);
@@ -6029,6 +6061,7 @@ function openBalances_() {
     observer.disconnect();
   });
   observer.observe(app,{childList:true});
+  restoreWallet();
   refresh();
 }
 function openSavings_(){
