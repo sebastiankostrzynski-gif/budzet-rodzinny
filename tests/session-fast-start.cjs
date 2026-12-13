@@ -38,6 +38,12 @@ assert.equal(switchAccount.hidden,false);
 state.clearSession();
 assert(!session.has('budget-google-session-v1'),'explicit clear removes session token');
 assert(local.has('budget-google-account-hint-v1'),'account hint should not be confused with bearer token');
+const noHintLocal=kv({'budget-verified-test-file-v1':'test'});
+const newState=create(document,window,noHintLocal,kv(),gate,button,{set textContent(v){message=v}},'test','budget-verified-test-file-v1',
+ mockFetch,'still-valid',Date.now()+240000,client);
+newState.rememberAccountHint();
+assert(content.includes("identity.email_verified!==true"),'only verified Google identity becomes a hint');
+assert(content.includes("token!==issued"),'old responses must not overwrite newer sign-ins');
 assert(content.includes('const options={prompt:remembered()?'));
 assert(content.includes('if(hint && remembered())options.login_hint=hint;'));
 assert(content.includes('if(sessionValid() && remembered())'));
