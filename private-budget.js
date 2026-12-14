@@ -2785,7 +2785,14 @@
         let saved;
         try{[saved]=JSON.parse(json);}catch{continue;}
         if(!saved || saved.key!==req.key)continue;
-        if(method==='ebQueueReviseDev' && job.method==='ebQueueReviseDev'){
+        if(method==='pkDecideDevV1' && job.method===method && Array.isArray(req.parts) &&
+           req.parts.length>=2 && req.parts.length===saved.parts?.length){
+          matches=req.parts.every((part,index)=>{
+            const other=saved.parts[index];
+            return other && Object.keys(other).length===Object.keys(part).length &&
+              Object.keys(part).every(field=>Object.hasOwn(other,field) && part[field]===other[field]);
+          });
+        }else if(method==='ebQueueReviseDev' && job.method==='ebQueueReviseDev'){
           matches=!!req.operationId && saved.operationId===req.operationId;
         }else if(method==='ebQueueReviseDev' && saved.expected?.row?.[4]==='R1' && saved.action==='NEW_ROW' &&
                  saved.sheetName==='T12 Ubrania i prezenty' && saved.t12Section==='CLOTHES' &&
@@ -3001,6 +3008,15 @@
       if(job.phase==='ready'){
         if(job.method==='krSaveDEV' && (!token || Date.now()>=expires))return;
         const guardedRow=JSON.parse(job.guard||'null')?.[0];
+        if(job.retryCardSplit){
+          const current=await phoneQueue();
+          if(!current.data.revision || !current.pending.some(row=>row.key===key) ||
+             assignmentGuard(current.data,job.request)!==job.guard){
+            job.phase='error';job.message='Zmienił się wydatek lub wybrana pozycja. Sprawdź zapisany podział.';
+            recordAssignment(job);return;
+          }
+          job.request.revision=current.data.revision;
+        }
         if(['R1','R2','R4'].includes(guardedRow?.[4])){
           const reserved=await stopReservedAssignment(key,'outgoing');
           if(reserved){job.phase='error';job.message=reserved;recordAssignment(job);return;}
@@ -3045,6 +3061,17 @@
       if(!result)return;
       if(quick?/^Błąd/i.test(result):result==='ERROR'){
         job.message=quick?result:String(cells[5]||'Sprawdź wybrane pozycje.');
+        const splitGuard=job.method==='pkDecideDevV1' && JSON.parse(job.guard||'null')?.[0];
+        if(splitGuard?.[4]==='R1' && !splitGuard.slice(6).some(Boolean) &&
+           Array.isArray(job.request.parts) && job.request.parts.length>=2 &&
+           /^(?:Kolejka jest zajęta\.(?: Spróbuj ponownie\.)?|Lista zmieniła się\. Odśwież ją\.|STALE_REVISION)$/i.test(job.message.trim())){
+          // Both responses reject the command before applying a decision. A lost
+          // response keeps the original delivery ID in the waiting path above.
+          job.lockRetries=(job.lockRetries||0)+1;
+          job.retryAt=Date.now()+Math.min(60000,5000*2**Math.min(job.lockRetries-1,4));
+          job.retryCardSplit=true;job.id=crypto.randomUUID();job.row=0;
+          job.phase='ready';job.startedAt=job.retryAt;recordAssignment(job);return;
+        }
         if(job.method!=='krSaveDEV' && !quick && !job.rebased && /STALE_REVISION|Lista zmieniła się/i.test(job.message)){
           const fresh=(await phoneQueue()).data;
           if(fresh.revision!==job.request.revision && assignmentGuard(fresh,job.request)===job.guard){

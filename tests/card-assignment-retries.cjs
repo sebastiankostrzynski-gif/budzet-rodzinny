@@ -54,5 +54,42 @@ function reconcile(){
   for(const field of [{person:'Ewa'},{amountCents:1500},{description:'Sukienka'}]){
     check(split,[rejected,ok(native),ok({...native,splits:[lines[0],{...lines[1],...field}]})],'error');
   }
+  const mixed={...split,request:{key,parts:[
+    {mode:'EXISTING_ROW',targetManualKey:'existing-item',sheetName:'T9',amountCents:3000},
+    {mode:'NEW_ROW',sheetName:'T12',description:'Gift',t12Section:'CHRISTMAS',amountCents:1560}
+  ]}};
+  const splitReceipt=parts=>['another-delivery','pkDecideDevV1',JSON.stringify([{key,revision:'new',parts}]),'OK'];
+  check(mixed,[rejected,splitReceipt(mixed.request.parts)],'confirmed');
+  check(mixed,[rejected,splitReceipt([{...mixed.request.parts[0],targetManualKey:'another-item'},mixed.request.parts[1]])],'error');
 }
-retry().then(()=>{reconcile();console.log('PASS: busy retry, same operation, lost acknowledgement, terminal failure and matching later receipts.');}).catch(e=>{console.error(e);process.exitCode=1;});
+async function retrySplit(){
+  const guard=JSON.stringify([[key,4600,'2026-12-05','PLN','R1',0,null,false,false,false,false],[]]);
+  const parts=[{mode:'EXISTING_ROW',amountCents:3000},{mode:'NEW_ROW',amountCents:1600}];
+  const original={id:'split',row:10,method:'pkDecideDevV1',guard,phase:'waiting',request:{key,revision:'old',parts}};
+  let liveGuard=guard,visible=true,writes=0;
+  context.phoneQueue=async()=>({data:{revision:'latest'},pending:visible?[{key}]:[]});
+  context.assignmentGuard=()=>liveGuard;
+  context.stopReservedAssignment=async()=>null;
+  context.queueSheets=async(range,options)=>{
+    if(options){
+      writes++;const payload=JSON.parse(JSON.parse(options.body).values[0][2])[0];
+      assert.equal(payload.revision,'latest');assert.deepEqual(payload.parts,parts);
+      return {updates:{updatedRange:'Form!A12:C12'}};
+    }
+    return {values:[[job.id,'','',job.row===10?'ERROR':'OK','',reply.message]]};
+  };
+  for(const message of ['Kolejka jest zajęta. Spróbuj ponownie.','Lista zmieniła się. Odśwież ją.']){
+    job=structuredClone(original);reply={message};const before=writes;
+    await context.deliverAssignment(key);assert.equal(job.phase,'ready');
+    await context.deliverAssignment(key);assert.equal(writes,before);
+    now=job.retryAt;await context.deliverAssignment(key);assert.equal(job.phase,'confirmed');
+    await context.deliverAssignment(key);assert.equal(writes,before+1);
+  }
+  for(const changed of ['target','posted']){
+    job=structuredClone(original);reply={message:'Kolejka jest zajęta.'};
+    await context.deliverAssignment(key);now=job.retryAt;
+    liveGuard=changed==='target'?'different':guard;visible=changed!=='posted';
+    await context.deliverAssignment(key);assert.equal(job.phase,'error');assert.equal(writes,2);
+  }
+}
+retry().then(retrySplit).then(()=>{reconcile();console.log('PASS: guarded retries, changed targets, lost acknowledgement and matching split receipts.');}).catch(e=>{console.error(e);process.exitCode=1;});

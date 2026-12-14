@@ -4,7 +4,7 @@ const http=require('node:http');
 const {chromium,devices}=require('playwright');
 
 (async()=>{
-  const build='phone-audit-v17', prior='phone-audit-v16';
+  const build='phone-audit-v18', prior='phone-audit-v17';
   let version=prior, browser;
   const server=http.createServer((request,response)=>{
     const file=new URL(request.url,'http://fixture').pathname.replace(/^\/app\/?/,'')||'index.html';
