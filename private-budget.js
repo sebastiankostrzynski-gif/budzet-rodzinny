@@ -2976,6 +2976,15 @@
     if(row.freshCardPurchase){
       job.request={...req,freshCardPurchase:{date:row.date,amountCents:row.amountCents,targets:JSON.parse(job.guard)[1]}};
     }
+    if(method==='pkDecideDevV1' && row.accountLabel==='R1' && row.currency==='PLN' &&
+       /^alerty24-queue\|[a-f0-9]{16}$/.test(req.key) && Array.isArray(req.parts) &&
+       !row.decision && !row.postedEvidence && !row.bridgeArchived && !row.bridgeBlocked && !row.targetNeedsReview){
+      const [expense,targets]=JSON.parse(job.guard);
+      if(!expense || targets.some(target=>!target))throw Error('Odśwież zmienioną pozycję podziału.');
+      job.request={...job.request,operationId:job.id,splitGuard:[expense,targets.map(
+        ([key,sheet,month,label,section])=>[key,sheet,month,label,section||'']
+      )]};
+    }
     if(method==='pkDecideDevV1' && row.accountLabel==='R2' && !row.ikzeMail && /^(bank-n26|external-mail)\|/.test(req.key) &&
        Array.isArray(req.parts) && req.parts.every(p=>p.mode==='EXISTING_ROW')){
       r2SplitTargets(req,row,data);
@@ -3049,6 +3058,10 @@
         job.row=ids.findIndex(r=>r[0]===job.id)+1;
         if(job.row<2){
           if(Date.now()-job.startedAt>120000){
+            if(job.method==='pkDecideDevV1' && job.request.splitGuard && job.request.operationId){
+              // No form receipt was found. Resend the same guarded operation after reconnecting.
+              job.phase='ready';job.startedAt=Date.now();recordAssignment(job);return;
+            }
             job.phase='error';job.message='Brak potwierdzenia wysyłki. Sprawdź historię przed ponowieniem.';recordAssignment(job);
           }
           return;
@@ -3059,6 +3072,10 @@
       if(cells[quick?1:0]!==job.id)return;
       const result=cells[3];
       if(!result)return;
+      if(result==='RETRY_LOCK'){
+        if(job.phase!=='serverWaiting'){job.phase='serverWaiting';recordAssignment(job);}
+        return;
+      }
       if(quick?/^Błąd/i.test(result):result==='ERROR'){
         job.message=quick?result:String(cells[5]||'Sprawdź wybrane pozycje.');
         const splitGuard=job.method==='pkDecideDevV1' && JSON.parse(job.guard||'null')?.[0];
@@ -3697,6 +3714,7 @@
         const waiting=jobs.filter(j=>!['error','confirmed'].includes(j.phase));
         progressNote.replaceChildren();
         if(waiting.length)progressNote.append(make('span','Trwa zapis · '+waiting.length));
+        if(waiting.some(job=>job.phase==='serverWaiting'))progressNote.append(make('p','Serwer ponowi zapis. Możesz zamknąć aplikację.'));
         if(Date.now()<confirmationUntil)progressNote.append(make('span','✓ Zapisano'));
         const data=typeof dashboardData==='undefined'?null:dashboardData;
         if(data && window.expensePreview.base(data)!==null){

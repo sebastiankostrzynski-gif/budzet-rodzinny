@@ -92,4 +92,32 @@ async function retrySplit(){
     await context.deliverAssignment(key);assert.equal(job.phase,'error');assert.equal(writes,2);
   }
 }
-retry().then(retrySplit).then(()=>{reconcile();console.log('PASS: guarded retries, changed targets, lost acknowledgement and matching split receipts.');}).catch(e=>{console.error(e);process.exitCode=1;});
+async function durableSplit(){
+  const row={key,description:'Test',date:'2026-12-05',amountCents:300,currency:'PLN',accountLabel:'R1'};
+  const target={key:'target',sheet:'T9 Dzieci',month:'2026-12',label:'Test',sectionName:'Section'};
+  const data={rows:[row],existingRows:[target]};
+  const parts=[{mode:'EXISTING_ROW',sheetName:target.sheet,targetManualKey:target.key,amountCents:100},
+    {mode:'NEW_ROW',sheetName:target.sheet,description:'Test 2',amountCents:200}];
+  context.runAssignment=()=>{};context.isCardExpense=()=>true;
+  vm.runInContext(section('  function assignmentGuard(', '  async function deliverAssignment('),context);
+  job=null;context.submitAssignment('pkDecideDevV1',{key,revision:'old',parts},row,data);
+  const op=job.id,guard=JSON.parse(job.guard);
+  assert.equal(job.request.operationId,op);assert.deepEqual(job.request.splitGuard,guard);
+  let delivered=0,status='RETRY_LOCK';
+  context.queueSheets=async(range,options)=>{
+    if(options){
+      delivered++;const [id,,json]=JSON.parse(options.body).values[0];
+      assert.equal(id,op);assert.equal(JSON.parse(json)[0].operationId,op);
+      if(delivered===1)throw Error('Request interrupted before reaching server');
+      return {updates:{updatedRange:'Form!A12:C12'}};
+    }
+    if(range==='A:A')return {values:[['ID']]};
+    return {values:[[op,'','',status]]};
+  };
+  await context.deliverAssignment(key);assert.equal(job.phase,'sending');
+  now+=120001;await context.deliverAssignment(key);assert.equal(job.phase,'ready');
+  await context.deliverAssignment(key);assert.equal(job.phase,'serverWaiting');
+  await context.deliverAssignment(key);assert.equal(job.phase,'serverWaiting');assert.equal(delivered,2);
+  status='OK';await context.deliverAssignment(key);assert.equal(job.phase,'confirmed');assert.equal(delivered,2);
+}
+retry().then(retrySplit).then(durableSplit).then(()=>{reconcile();console.log('PASS: durable server retries, reconnect, changed targets, lost acknowledgement and matching split receipts.');}).catch(e=>{console.error(e);process.exitCode=1;});
