@@ -67,6 +67,46 @@ const once=new Function('showBudget',
  assert.equal(calls,2,'next retry starts a new request only after completion');
  assert(content.includes('},1500);'),'queue read must be deferred past first paint');
  assert(html.includes('data-switch-account hidden'),'explicit user account choice');
- assert(sw.includes('phone-audit-v17') && phone.includes('phone-audit-v17'));
- console.log('PASS: still-valid token retry, hint, explicit account change, single-flight login, deferred queue and v14 cache');
+ const build=phone.match(/const build='([^']+)'/)[1];
+ assert(sw.includes("const SHELL_CACHE = 'budzet-rodzinny-shell-"+build+"'"));
+ const year=new Date().getFullYear(),month=new Date().getMonth()+1;
+ const args=[year,month], period=year+'-'+String(month).padStart(2,'0');
+ const dashboard={year,monthNumber:month,categories:[],sync:{dayKey:period+'-01'}};
+ const entry={timestamp:Date.now()-86400000,data:dashboard};
+ const startup=portion('  function savedOpeningDashboard(', '  function report(error)');
+ function harness(last,months,role='viewer'){
+   const local=kv({'cache':'test','budzet-last-dashboard-v1':JSON.stringify(last),
+     'budzet-month-dashboard-cache-v1':JSON.stringify({schema:1,cache:months})});
+   const calls=[],view={},status={};
+   const open=new Function('localStorage','window','rpc','status',`
+     const testFileId='test',cacheKey='cache',verifiedKey='verified';
+     let token='fixture';
+     const sessionValid=()=>true,remembered=()=>true,rememberAccountHint=()=>{};
+     const BudgetPlan={canRestore:()=>true};
+     const checkedDashboard=async d=>d;
+     const startBudgetApp=()=>{window.opened=true;},scheduleExpenseCountWarmup=()=>{};
+     `+startup+';return showBudget;')(local,view,async(method,params)=>{
+       calls.push(method);
+       if(method==='getViewerRole')return role;
+       assert.equal(method,'getBudgetStartup');assert.deepEqual(params,args);
+       return {role,dashboard};
+     },status);
+   return {calls,view,open};
+ }
+ const empty=harness(null,{});
+ await empty.open();assert.deepEqual(empty.calls,['getBudgetStartup']);
+ assert.equal(empty.view.budgetOpeningDashboard.data,dashboard);
+ for(const sample of [harness(entry,{}),harness(null,{[period]:entry})]){
+   await sample.open();assert.deepEqual(sample.calls,['getViewerRole']);
+   assert.deepEqual(sample.view.budgetOpeningDashboard,entry);
+   assert.equal(sample.view.budgetStartupSnapshot,undefined);
+ }
+ const expired=harness({...entry,timestamp:Date.now()-40*86400000},{});
+ await expired.open();assert.deepEqual(expired.calls,['getBudgetStartup']);
+ for(const last of [null,entry]){
+   const denied=harness(last,{},'denied');
+   await assert.rejects(denied.open(),/dostępu/);
+   assert.equal(denied.view.opened,undefined);
+ }
+ console.log('PASS: session renewal, role-gated snapshots, single-flight cold start, month cache fallback, and matching shell version.');
 })().catch(err=>{console.error(err);process.exitCode=1;});

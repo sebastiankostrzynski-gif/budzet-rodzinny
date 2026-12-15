@@ -90,7 +90,7 @@
   }
 
   // Opt-in, owner-only, local diagnostics. Never record arguments, URLs or responses.
-  const diagnosticOps = new Set(['getViewerRole','getBudgetData','getBudgetDataFresh','getCategoryDetails','getCategoryDetailsBundle','getBudgetEntries','getRefreshState','getSavingsData','getDebtsData','getAccountBalances','saveInstallmentSplit','sheets-read','sheets-write','form-read','form-write']);
+  const diagnosticOps = new Set(['getViewerRole','getBudgetStartup','getBudgetData','getBudgetDataFresh','getCategoryDetails','getCategoryDetailsBundle','getBudgetEntries','getRefreshState','getSavingsData','getDebtsData','getAccountBalances','saveInstallmentSplit','sheets-read','sheets-write','form-read','form-write']);
   const diagnosticKey = 'budget-performance-v1';
   let diagnosticEnabled = false, diagnosticRows = [], diagnosticTrial = 0, diagnosticPanel;
   let diagnosticNetwork = 'unknown', diagnosticCache = 'unknown', diagnosticPhase = 'before';
@@ -189,14 +189,16 @@
     }
     if(!data.done || !data.response) throw Error('Google nie potwierdził wykonania operacji.');
     if (method==='getBudgetData' || method==='getBudgetDataFresh') {
-      const snapshot=data.response.result;
-      if (!BudgetPlan.usesTransferLedger(snapshot))return snapshot;
-      const verified=await verifyMonthlyFunds(snapshot);
-      if(verified)return verified;
-      if(method==='getBudgetData')return rpc('getBudgetDataFresh',args);
-      throw Error('Dane budżetu zmieniły się w trakcie odczytu. Odśwież budżet.');
+      return checkedDashboard(data.response.result, args, method === 'getBudgetData');
     }
     return data.response.result;
+  }
+  async function checkedDashboard(snapshot, args, retryFresh) {
+    if (!BudgetPlan.usesTransferLedger(snapshot)) return snapshot;
+    const verified = await verifyMonthlyFunds(snapshot);
+    if (verified) return verified;
+    if (retryFresh) return rpc('getBudgetDataFresh', args);
+    throw Error('Dane budżetu zmieniły się w trakcie odczytu. Odśwież budżet.');
   }
   const scheduleRange = encodeURIComponent("'Harmonogramy nadpłat TEST'!A2:E");
   let scheduleVersion = 0;
@@ -4398,31 +4400,43 @@
     openingPromise=showBudget().finally(()=>{openingPromise=null;});
     return openingPromise;
   }
-  async function showBudget() {
-    // The backend checks the signed-in owner before any private snapshot is shown.
-    const role=await rpc('getViewerRole',[]);
-    if(role!=='owner' && role!=='viewer') throw Error('To konto nie ma dostępu do tego wdrożenia.');
-    window.budgetViewerRole = role;
-    rememberAccountHint();
-    const now=new Date();
-    let cached=null;
+  function savedOpeningDashboard(year, month) {
+    function current(entry) {
+      const data = entry?.data;
+      const age = Date.now() - Number(entry?.timestamp);
+      return age >= 0 && age <= 30 * 86400000 && Number(data?.year) === year &&
+        Number(data.monthNumber) === month && Array.isArray(data.categories) && BudgetPlan.canRestore(data);
+    }
     try {
-      if(localStorage.getItem(cacheKey)===testFileId &&
-         localStorage.getItem(verifiedKey)===testFileId) {
-        const snapshot=JSON.parse(localStorage.getItem('budzet-last-dashboard-v1')||'null');
-        if(snapshot && snapshot.data && BudgetPlan.canRestore(snapshot.data) &&
-           Number(snapshot.data.year)===now.getFullYear() &&
-           Number(snapshot.data.monthNumber)===now.getMonth()+1 &&
-           Array.isArray(snapshot.data.categories)) cached=snapshot.data;
-      }
-    }catch(_){}
-    // The app renders this verified snapshot immediately and its existing startup
-    // routine checks for a newer bank cycle in the background.
-    if(cached) { startBudgetApp(); scheduleExpenseCountWarmup(); return; }
-    status.textContent='Pobieranie danych budżetu…';
-    const fresh=await rpc('getBudgetDataFresh',[now.getFullYear(),now.getMonth()+1]);
-    if(!fresh || !Array.isArray(fresh.categories) || Number(fresh.year)!==now.getFullYear() || Number(fresh.monthNumber)!==now.getMonth()+1)
+      if (!remembered() || localStorage.getItem(cacheKey) !== testFileId) return null;
+      const last = JSON.parse(localStorage.getItem('budzet-last-dashboard-v1'));
+      if (current(last)) return last;
+      const months = JSON.parse(localStorage.getItem('budzet-month-dashboard-cache-v1'));
+      const entry = months?.schema === 1 && months.cache?.[year + '-' + String(month).padStart(2,'0')];
+      return current(entry) ? entry : null;
+    } catch { return null; }
+  }
+  async function showBudget() {
+    const issued = token, now = new Date();
+    const args = [now.getFullYear(), now.getMonth() + 1];
+    const cached = savedOpeningDashboard(...args);
+    status.textContent = cached ? 'Sprawdzanie dostępu…' : 'Otwieranie bieżącego miesiąca…';
+    const result = cached ? {role: await rpc('getViewerRole', [])} : await rpc('getBudgetStartup', args);
+    if (token !== issued || !sessionValid()) throw Error('Sesja zmieniła się. Otwórz budżet ponownie.');
+    if (!['owner','viewer'].includes(result?.role)) throw Error('To konto nie ma dostępu do tego wdrożenia.');
+    window.budgetViewerRole = result.role;
+    rememberAccountHint();
+    if (cached) {
+      window.budgetOpeningDashboard = cached;
+      startBudgetApp();
+      scheduleExpenseCountWarmup();
+      return;
+    }
+    const dashboard = result.dashboard;
+    if (!Array.isArray(dashboard?.categories) || Number(dashboard.year) !== args[0] || Number(dashboard.monthNumber) !== args[1])
       throw Error('Serwer nie zwrócił danych za bieżący miesiąc.');
+    const fresh = await checkedDashboard(dashboard, args, true);
+    if (token !== issued || !sessionValid()) throw Error('Sesja zmieniła się. Otwórz budżet ponownie.');
     const stamp=Date.now();
     try {
       if(localStorage.getItem(cacheKey)!==testFileId) {
@@ -4434,6 +4448,7 @@
       localStorage.setItem(verifiedKey,testFileId);
       localStorage.setItem(cacheKey,testFileId);
     } catch (_) { /* Private mode can deny local storage. Current result still renders. */ }
+    window.budgetOpeningDashboard = {timestamp:stamp,data:fresh};
     window.budgetStartupSnapshot = fresh.sync;
     startBudgetApp();
     scheduleExpenseCountWarmup();
