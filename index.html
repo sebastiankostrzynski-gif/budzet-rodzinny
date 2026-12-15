@@ -1591,16 +1591,21 @@ body.amounts-hidden #app svg:not(.privacy-eye svg){visibility:hidden}body.amount
 .history-summary strong{font:700 clamp(25px,7vw,34px)/1.15 system-ui;letter-spacing:-.7px;color:var(--history-accent)}
 .history-summary small{font-size:13px}
 .monthly-history .history-good{--change:#16705b}.monthly-history .history-bad{--change:#984e35}
-.monthly-history .history-summary strong.history-good,.monthly-history .history-summary strong.history-bad,.history-bar-row b{color:var(--change,#415568)}
-.history-columns,.monthly-history .history-bar-row{display:grid;grid-template-columns:minmax(45px,.68fr) minmax(30px,1.15fr) clamp(90px,28%,125px);align-items:center;gap:6px;width:100%;padding:0 6px}
-.history-columns{font-size:12px;color:#516471;padding-bottom:5px}.history-columns span:nth-child(2){text-align:center}.history-columns span:last-child{text-align:right}
-.monthly-history .history-bar-row{min-height:44px;border:0;border-top:1px solid #e1e6e5;border-radius:0;background:transparent;text-align:left;color:#294052;font:500 14px system-ui;cursor:pointer}
+.monthly-history .history-good,.monthly-history .history-bad{color:var(--change)}
+.monthly-history .history-bar-row{display:grid;grid-template-columns:minmax(34px,auto) minmax(22px,1fr) max-content;align-items:center;gap:10px;width:100%;padding:0 6px;min-height:44px;border:0;border-bottom:1px solid #e1e6e5;border-radius:0;background:transparent;text-align:left;color:#294052;font:500 14px system-ui;cursor:pointer}
 .monthly-history .history-bar-row[aria-pressed=true]{background:#edf3f4}.debt-wrap .history-bar-row[aria-pressed=true]{background:#f2eef6}
-.history-bar-row b{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}.history-track{position:relative;height:100%}.history-track::before{content:'';position:absolute;left:50%;top:0;bottom:0;width:1px;background:#b9c9c8}.history-track i{position:absolute;height:8px;top:calc(50% - 4px);border-radius:3px;background:var(--change,#778)}
+.history-bar-row b{min-width:9ch;text-align:right;white-space:nowrap;color:var(--change,#415568)}
+.history-track{height:8px;background:#edf1f1;border-radius:4px;overflow:hidden}.history-track i{display:block;height:100%;background:var(--change,#778);border-radius:inherit}
+.monthly-history .history-highlight{display:grid;gap:3px;width:100%;padding:10px 12px;margin:0 0 12px;background:#f3f5f5;border:0;border-inline-start:4px solid var(--change,#778);border-radius:8px;text-align:left;font:inherit;cursor:pointer}
+.history-highlight[aria-pressed=true]{outline:1px solid var(--history-accent);outline-offset:-1px}
+.history-highlight span,.history-subheading{font:500 13px/1.4 system-ui;color:#46596a}.history-highlight b{font-size:21px;color:var(--change,#415568)}
+.history-subheading{margin:8px 0 4px}
+.monthly-history .history-month-button{color:inherit;text-decoration:none}
+.monthly-history td:nth-child(2),.monthly-history td:nth-child(3){white-space:nowrap}
 .monthly-history .history-curve{display:block;width:100%;height:auto;color:var(--history-accent);touch-action:pan-y;cursor:pointer}
 .history-unit,.history-tick,.history-grid text{color:#576878;fill:#576878;font:12px system-ui}.history-grid line{stroke:#dbe4e3;stroke-width:.8}
-.history-peak{fill:currentColor;font:600 12px system-ui;paint-order:stroke;stroke:#fff;stroke-width:3px;stroke-linejoin:round}.history-point[aria-pressed=true] circle{stroke:#a8c1cc;stroke-width:2px}.history-point:focus-visible circle{stroke:#233c4a;stroke-width:3px}
-.monthly-history details{margin-top:12px}.amounts-hidden .monthly-history .history-track{visibility:hidden}
+.history-point[aria-pressed=true] circle{stroke:#a8c1cc;stroke-width:2px}.history-point:focus-visible circle{stroke:#233c4a;stroke-width:3px}
+.monthly-history details{margin-top:12px}.amounts-hidden .monthly-history :is(.history-track,.history-curve){visibility:hidden}
 .sav-heading{display:flex;flex-direction:column;align-items:flex-start;gap:8px}.sav-heading h2{margin:0}.sav-heading .sav-range{margin:0}
 .sav-status,.debt-wrap .sav-status{color:#52617a;font-size:13px;margin:0 0 14px;min-height:44px}
 .sav-status button{height:44px;min-height:44px}.unified-header{margin-bottom:4px}
@@ -6139,8 +6144,8 @@ function balanceChange_(value,previous,period,debt=false){
  return `<span class="change-amount"><span aria-hidden="true">${rounded===0?'':rounded>0?'↗':'↘'}</span> ${amount}</span><span class="change-context">${context}</span>`;
 }
 const balanceHistoryState_ = {
-  savings: {mode:'change', ranges:{value:'year', change:'six'}},
-  debt: {mode:'change', ranges:{value:'year', change:'six'}}
+  savings: {mode:'value', ranges:{value:'six', change:'six'}},
+  debt: {mode:'value', ranges:{value:'six', change:'six'}}
 };
 const historyMonths_ = ['sty','lut','mar','kwi','maj','cze','lip','sie','wrz','paź','lis','gru'];
 
@@ -6182,20 +6187,19 @@ function historyCurve_(rows, selected) {
   }
   const annual=first.year===last.year;
   const yearEdges=rows.filter((row,i)=>i===0||rows[i-1].year!==row.year);
-  const ticks=annual?rows:yearEdges;
+  const showMonths=last.index-first.index<12;
+  const ticks=showMonths?rows:yearEdges;
   let previousX=-Infinity;
   const labels=ticks.filter((row,i)=>{
     const pos=x(row);
     if(i!==ticks.length-1 && (pos-previousX<42 || x(ticks.at(-1))-pos<40))return false;
     previousX=pos; return true;
   });
-  const peak=rows.reduce((a,b)=>a.value>b.value?a:b);
-  const annotationX=Math.max(left+42,Math.min(right-40,x(peak)));
   return `<div class="history-unit">${unit===1000?'tys. zł':'zł'}</div><svg class="history-curve" viewBox="0 0 338 197" onclick="historyCurveClick_(event,this)" aria-label="Wartość w kolejnych okresach"><g class="history-grid">${grid.join('')}</g>
     <polyline fill="none" stroke="currentColor" stroke-width="2.6" stroke-linejoin="round" points="${rows.map(r=>x(r)+','+y(r.value)).join(' ')}"/>
     ${rows.map(r=>`<g role="button" class="history-point" tabindex="0" data-pick="${r.key}" data-x="${x(r)}" id="history-point-${r.key}" aria-pressed="${r.key===selected.key}" aria-label="${savingsLabel_(r.key)} · ${savingsPLN_(r.value)}" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();historyControl_(this)}"><circle cx="${x(r)}" cy="${y(r.value)}" r="${r.key===selected.key?5:2.7}" fill="currentColor"/></g>`).join('')}
-    ${labels.map(r=>`<text class="history-tick" x="${x(r)}" y="188" text-anchor="middle">${annual?historyMonths_[r.month-1]:r.year}</text>`).join('')}
-    <text class="history-peak" x="${annotationX}" y="${y(peak.value)-9}" text-anchor="middle">${historyMonths_[peak.month-1]}${annual?'':' '+peak.year} · ${savingsPLN_(peak.value)}</text></svg>`;
+    ${labels.map(r=>`<text class="history-tick" x="${x(r)}" y="188" text-anchor="middle">${showMonths?historyMonths_[r.month-1]+(!annual&&r.month===1?' '+String(r.year).slice(-2):''):r.year}</text>`).join('')}
+</svg>`;
 }
 
 function historyCurveClick_(event, svg) {
@@ -6209,6 +6213,33 @@ function historyCurveClick_(event, svg) {
   if(points.length && at>=40)historyControl_(points.reduce((best,p)=>Math.abs(+p.dataset.x-at)<Math.abs(+best.dataset.x-at)?p:best));
 }
 
+function historyChangeClass_(delta, debt) {
+  if (delta==null || Math.round(delta)===0) return '';
+  return (debt ? delta<0 : delta>0) ? 'history-good' : 'history-bad';
+}
+
+function historyChanges_(rows, selected, debt) {
+  const ranked=rows.filter(r=>r.delta!==null && Math.round(r.delta)!==0)
+    .sort((a,b)=>Math.abs(b.delta)-Math.abs(a.delta));
+  // Separate an exceptional month only when the remaining bars have a comparison.
+  const peak=ranked.length>=3 && Math.abs(ranked[0].delta)>=3*Math.abs(ranked[1].delta) ? ranked[0] : null;
+  const ordinary=rows.filter(r=>r!==peak);
+  const max=Math.max(1,...ordinary.map(r=>Math.abs(r.delta||0)));
+  const oneYear=rows[0].year===rows.at(-1).year;
+  const attrs=r=>`type="button" id="history-row-${r.key}" data-pick="${r.key}" onclick="historyControl_(this)" aria-pressed="${r.key===selected.key}"`;
+  let highlight='';
+  if (peak) {
+    const title=(peak.delta<0?'Największy spadek':'Największy wzrost')+' · '+savingsLabel_(peak.key);
+    highlight=`<button ${attrs(peak)} class="history-highlight ${historyChangeClass_(peak.delta,debt)}"><span>${title}</span><b>${savingsDelta_(peak.delta)}</b></button>`;
+  }
+  const bars=ordinary.map(r=>{
+    const d=r.delta, signed=d===null?'—':savingsDelta_(d);
+    const label=historyMonths_[r.month-1]+(oneYear?'':' '+r.year);
+    return `<button ${attrs(r)} class="history-bar-row ${historyChangeClass_(d,debt)}" aria-label="${savingsLabel_(r.key)} · ${d===null?'Brak danych z poprzedniego miesiąca':signed}"><span>${label}</span><span class="history-track" aria-hidden="true"><i style="width:${100*Math.abs(d||0)/max}%"></i></span><b>${signed}</b></button>`;
+  }).join('');
+  return highlight+`<p class="history-subheading">${peak?'Zmiana w pozostałych miesiącach':'Zmiana względem poprzedniego miesiąca'}</p>`+bars;
+}
+
 function historyPanel_(kind, periods, anchor, scope, amount) {
   const debt=kind==='debt', state=balanceHistoryState_[kind], mode=state.mode, range=state.ranges[mode];
   const all=monthlyHistory_(periods,amount), [year,month]=anchor.split('-').map(Number);
@@ -6217,28 +6248,25 @@ function historyPanel_(kind, periods, anchor, scope, amount) {
   const context=scope+'|'+anchor;
   const selected=rows.find(r=>state.context===context && r.key===state.key)||rows.find(r=>r.key===anchor)||rows.at(-1);
   const button=(field,val,name,active)=>`<button type="button" id="history-${kind}-${field}-${val}" data-${field}="${val}" onclick="historyControl_(this)" aria-pressed="${active===val}">${name}</button>`;
-  const header=`<h2>${debt?'Historia zadłużenia':'Historia oszczędności'}</h2><div class="history-switch" role="group" aria-label="Widok historii">${button('mode','value','Wartość',mode)}${button('mode','change','Zmiana miesięczna',mode)}</div>`;
+  const header=`<h2>${debt?'Historia zadłużenia':'Historia oszczędności'}</h2><div class="history-switch" role="group" aria-label="Widok historii">${button('mode','value','Saldo',mode)}${button('mode','change','Zmiana miesięczna',mode)}</div>`;
   const metric=debt?`<label>Miara <select id="history-metric" data-metric onchange="historyControl_(this)"><option value="total">Łącznie</option><option value="principal" ${debtMetric_==='principal'?'selected':''}>Kapitał</option></select></label>`:'';
   const ranges=[['six','6 miesięcy'],['year',year],['all','Cała historia']];
   const filters=`<div class="history-filters"><label>Okres <select id="history-range" data-range onchange="historyControl_(this)">${ranges.map(([key,title])=>`<option value="${key}" ${key===range?'selected':''}>${title}</option>`).join('')}</select></label>${metric}</div>`;
   const wrap=body=>`<section class="sav-panel monthly-history" data-history-kind="${kind}" data-history-context="${escapeHtml(context)}">${header}${filters}${body}</section>`;
   if(!selected)return wrap('<p>Brak danych w tym okresie.</p>');
   const change=mode==='change';
-  const direction=delta=>delta===null||Math.round(delta)===0?'':(debt?delta<0:delta>0)?'history-good':'history-bad';
-  const signed=delta=>delta===null?'—':savingsDelta_(delta);
-  const headline=change?signed(selected.delta):savingsPLN_(selected.value);
-  const pct=selected.previous>0?' ('+new Intl.NumberFormat('pl-PL',{maximumFractionDigits:1,signDisplay:'exceptZero'}).format(100*selected.delta/selected.previous)+'%)':'';
   const balanceLabel=debt?(debtMetric_==='principal'?'Pozostały kapitał':'Pozostało do spłaty'):'Wartość oszczędności';
-  const compare=selected.delta===null?'Brak danych z poprzedniego miesiąca':signed(selected.delta)+pct+' od poprzedniego miesiąca';
-  const summary=`<div class="history-summary" aria-live="polite"><span>${savingsLabel_(selected.key)}</span><strong class="${change?direction(selected.delta):''}">${headline}</strong><small>${change?balanceLabel+' · '+savingsPLN_(selected.value):compare}</small></div>`;
-  const reversed=rows.slice().reverse(), largest=Math.max(1,...rows.map(r=>Math.abs(r.delta||0)));
-  const bars=()=>`<div class="history-columns" aria-hidden="true"><span>Miesiąc</span><span>0</span><span>Zmiana</span></div>`+reversed.map(r=>{
-    const d=r.delta, width=50*Math.abs(d||0)/largest;
-    const label=rows[0].year===rows.at(-1).year?historyMonths_[r.month-1]:historyMonths_[r.month-1]+' '+r.year;
-    return `<button type="button" id="history-row-${r.key}" class="history-bar-row ${direction(d)}" data-pick="${r.key}" onclick="historyControl_(this)" aria-pressed="${r.key===selected.key}" aria-label="${savingsLabel_(r.key)} · ${d===null?'Brak danych z poprzedniego miesiąca':signed(d)}"><span>${label}</span><span class="history-track" aria-hidden="true"><i style="${d<0?'right':'left'}:50%;width:${width}%"></i></span><b>${signed(d)}</b></button>`;
+  const d=selected.delta;
+  const compare=d===null?'Brak danych z poprzedniego miesiąca':Math.round(d)===0?'Bez zmian względem poprzedniego miesiąca':
+    (d<0?'Spadek o ':'Wzrost o ')+savingsPLN_(Math.abs(d))+' względem poprzedniego miesiąca';
+  const summary=`<div class="history-summary" aria-live="polite"><span>${savingsLabel_(selected.key)} · ${balanceLabel}</span><strong>${savingsPLN_(selected.value)}</strong><small class="${historyChangeClass_(d,debt)}">${compare}</small></div>`;
+  const reversed=rows.slice().reverse();
+  const lines=reversed.map(r=>{
+    const label=historyMonths_[r.month-1]+' '+r.year;
+    return `<tr class="${r.key===selected.key?'sav-current':''}"><td><button class="history-month-button" id="history-month-${r.key}" data-pick="${r.key}" onclick="historyControl_(this)" aria-label="${savingsLabel_(r.key)}" aria-pressed="${r.key===selected.key}">${label}</button></td><td>${savingsPLN_(r.value)}</td><td class="${historyChangeClass_(r.delta,debt)}">${r.delta===null?'<span aria-label="Brak danych z poprzedniego miesiąca">—</span>':savingsDelta_(r.delta)}</td></tr>`;
   }).join('');
-  const table=`<details ${debt?'data-debt-open':'data-sav-disclosure'}="history"><summary id="${debt?'debt':'sav'}-history">Historia miesięczna</summary><div class="sav-table"><table><thead><tr><th>Okres</th><th>${debt&&debtMetric_==='principal'?'Kapitał':'Wartość'}</th></tr></thead><tbody>${reversed.map(r=>`<tr class="${r.key===selected.key?'sav-current':''}"><td><button class="history-month-button" id="history-month-${r.key}" data-pick="${r.key}" onclick="historyControl_(this)" aria-pressed="${r.key===selected.key}">${savingsLabel_(r.key)}</button></td><td>${savingsPLN_(r.value)}</td></tr>`).join('')}</tbody></table></div></details>`;
-  return wrap(summary+(change?bars():historyCurve_(rows,selected))+table);
+  const table=`<details ${debt?'data-debt-open':'data-sav-disclosure'}="history"><summary id="${debt?'debt':'sav'}-history">Historia miesięczna · saldo i zmiana</summary><div class="sav-table"><table><thead><tr><th scope="col">Miesiąc</th><th scope="col">${debt&&debtMetric_==='principal'?'Kapitał':'Saldo'}</th><th scope="col">Zmiana m/m</th></tr></thead><tbody>${lines}</tbody></table></div></details>`;
+  return wrap(summary+(change?historyChanges_(reversed,selected,debt):historyCurve_(rows,selected))+table);
 }
 
 function historyControl_(control) {

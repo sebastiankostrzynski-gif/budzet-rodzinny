@@ -30,10 +30,20 @@ run(`
 `);
 const savings = run('savingsChart_()');
 const debt = run('debtChart_()');
-assert.match(savings,/history-good">\+10 zł/);
-assert.match(debt,/history-good">-10 zł/);
-assert.doesNotMatch(savings,/id="history-row-2026-04"/);
-assert.match(savings,/id="history-row-2026-11"[^>]+Brak danych z poprzedniego miesiąca/);
+for (const view of [savings,debt]) {
+  assert.match(view,/data-mode="value"[^>]+aria-pressed="true"/);
+  assert.match(view,/value="six" selected/);
+  assert.match(view,/id="history-point-2026-12"/);
+  assert.doesNotMatch(view,/id="history-point-2026-04"/);
+  assert.match(view,/<th scope="col">Saldo<\/th><th scope="col">Zmiana m\/m/);
+}
+assert.match(savings,/<strong>130 zł<\/strong>/);
+assert.match(debt,/<strong>110 zł<\/strong>/);
+run("balanceHistoryState_.debt.mode='change';balanceHistoryState_.savings.mode='change'");
+assert.match(run('savingsChart_()'),/history-good">\+10 zł/);
+assert.match(run('debtChart_()'),/history-good">-10 zł/);
+assert.doesNotMatch(run('savingsChart_()'),/id="history-row-2026-04"/);
+assert.match(run('savingsChart_()'),/id="history-row-2026-11"[^>]+Brak danych z poprzedniego miesiąca/);
 assert.equal(run("monthlyHistory_(periods,savingsValue_)[2].delta"),30);
 assert.equal(run("monthlyHistory_(periods,savingsValue_)[1].delta"),null);
 run("debtMetric_='principal'");
@@ -47,5 +57,30 @@ assert.equal(run('historyScale_([449126,684676]).step'),50000);
 for (const values of [[0],[1],[200000,200000],[-20,10]]) {
   const scale=run('historyScale_('+JSON.stringify(values)+')');
   assert(scale.min<=Math.min(...values)&&scale.max>=Math.max(...values)&&scale.max>scale.min);
+}
+run(`
+  const six=[-11407,-114209,-3401,-10815,-2555,0];
+  const initial=427846;
+  let balance=initial;
+  const snapshot=[{key:'2026-06',value:initial}].concat(six.map((d,i)=>({key:'2026-'+String(7+i).padStart(2,'0'),value:balance+=d})));
+  const panel=(kind='debt')=>historyPanel_(kind,snapshot,'2026-12','all',p=>p.value);
+  balanceHistoryState_.debt.mode='change';debtMetric_='total';
+`);
+const changes=run('panel()');
+assert.match(changes,/<strong>285459 zł<\/strong>/);
+assert.match(changes,/Bez zmian względem poprzedniego miesiąca/);
+assert.match(changes,/class="history-highlight history-good"><span>Największy spadek · 2026-08/);
+assert.equal((changes.match(/id="history-row-2026-08"/g)||[]).length,1);
+assert.match(changes,/id="history-row-2026-07"[^]*?width:100%/);
+assert.match(changes,/<td>285459 zł<\/td><td class="history-good">-2555 zł/);
+assert.match(run("panel('savings')"),/class="history-highlight history-bad"/);
+run("balanceHistoryState_.debt.context='all|2026-12';balanceHistoryState_.debt.key='2026-08'");
+assert.match(run('panel()'),/2026-08 · Pozostało do spłaty<\/span><strong>302230 zł/);
+assert.match(run('panel()'),/Spadek o 114209 zł/);
+for (const [deltas, peak] of [[[0,null,0],false],[[1,40],false],[[10,-12,9],false],[[-21,20,1],false],[[30,-10,5],true]]) {
+  const values=deltas.map((delta,i)=>({key:'2026-0'+(i+1),year:2026,month:i+1,delta}));
+  const block=run('historyChanges_('+JSON.stringify(values)+','+JSON.stringify(values[0])+',false)');
+  assert.equal(block.includes('class="history-highlight'),peak);
+  assert.doesNotMatch(block,/NaN|Infinity/);
 }
 console.log('PASS: shared history, six calendar months, missing periods, year boundary, reserves, debt colours, principal and individual loans');
