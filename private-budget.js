@@ -3169,6 +3169,17 @@
     return manualChoices.choices;
   }
   window.manualExpenses={
+    async targets(caller,sheet,month){
+      if(!manualHost(caller))throw Error('Brak dostępu do formularza.');
+      // Refresh category membership on each explicit picker opening. Cached choices
+      // can predate a new catalogue entry even when the published row is present.
+      const catalog=await queueSheets(encodeURIComponent("'Katalog kategorii wydatków'!A2:F")+'?valueRenderOption=UNFORMATTED_VALUE');
+      if(!Array.isArray(catalog.values))throw Error('Nie udało się odświeżyć kategorii.');
+      expenseCatalog=BudgetPicker.catalogLookup(catalog.values);catalogReadAt=Date.now();
+      const choices=await this.choices(caller);
+      if(!manualHost(caller) || !choices)throw Error('Nie udało się odświeżyć pozycji.');
+      return groupExpenseTargets({...choices}).existingRows.filter(row=>row.sheet===sheet && row.month===month);
+    },
     async choices(caller){
       if(!manualHost(caller))throw Error('Brak dostępu do formularza.');
       let saved=manualChoices;

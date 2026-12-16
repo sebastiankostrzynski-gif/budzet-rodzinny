@@ -91,9 +91,21 @@ function renderControls(){
  if(!selected)$('target').value='';
  $('pickTarget').textContent=selected?selected.label:'Wybierz pozycję';
  $('pickTarget').disabled=!targets.length;
- $('pickTarget').onclick=()=>BudgetPicker.open(BudgetPicker.index(targets,$('date').value.slice(0,7)),{sheet:$('category').value,sort:'alphabetical',compact:true},choice=>{
-   $('target').value=choice.key;renderControls();
- });
+ $('pickTarget').onclick=async()=>{
+   const sheet=$('category').value,month=$('date').value.slice(0,7);
+   $('pickTarget').disabled=true;$('pickTarget').textContent='Aktualizuję pozycje…';
+   try{
+     if(!window.parent.manualExpenses?.targets)throw Error('Odśwież aplikację, aby pobrać aktualne pozycje.');
+     const fresh=await window.parent.manualExpenses.targets(window,sheet,month);
+     if(sheet!==$('category').value || month!==$('date').value.slice(0,7))return;
+     state.existingRows=state.existingRows.filter(row=>row.sheet!==sheet || row.month!==month).concat(fresh);
+     renderControls();
+     BudgetPicker.open(BudgetPicker.index(fresh,month),{sheet,sort:'alphabetical',compact:true},choice=>{
+       $('target').value=choice.key;renderControls();
+     });
+   }catch(error){$('msg').textContent=error.message||'Nie udało się odświeżyć pozycji.';}
+   finally{renderControls();}
+ };
  $('t10Block').hidden=!expense||mode!=='NEW_ROW'||!/^T10\b/.test($('category').value);
  $('t12Block').hidden=!expense||mode!=='NEW_ROW'||!/^T12\b/.test($('category').value);$('clothesBlock').hidden=!clothes;
  $('singleMode').setAttribute('aria-pressed',!split);$('splitMode').setAttribute('aria-pressed',split);$('personBlock').hidden=!clothes||split;
