@@ -1,4 +1,4 @@
-const SHELL_CACHE = 'budzet-rodzinny-shell-phone-audit-v22';
+const SHELL_CACHE = 'budzet-rodzinny-shell-month-outlook-v23';
 const RUNTIME_CACHE = 'budzet-rodzinny-runtime-v8';
 
 const APP_SHELL = [
@@ -175,6 +175,7 @@ self.addEventListener('fetch', event => {
     }
   })());
 });
+
 
 
 

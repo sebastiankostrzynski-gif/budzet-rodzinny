@@ -200,3 +200,25 @@ button,input,select,textarea{font-family:inherit}
 .entry-note-actions .primary{background:var(--finance-accent);color:#fff}
 .entry-note-actions button:disabled{opacity:.55}
 @media(max-width:600px){.entry-note-dialog{padding:18px;margin:auto}}
+
+
+/* Compact monthly outlook: one disclosure, no automatic expansion. */
+.month-outlook{margin:0 0 16px;border:1px solid #dfe4df;border-radius:22px;background:#f0f3f1;color:#43594e;overflow:hidden}
+.month-outlook>summary{list-style:none;display:flex;align-items:center;gap:12px;padding:17px 20px;cursor:pointer;min-height:84px;box-sizing:border-box}
+.month-outlook>summary::-webkit-details-marker{display:none}
+.month-outlook>summary:focus-visible{outline:3px solid #317354;outline-offset:-4px;border-radius:20px}
+.month-outlook.is-positive{background:#e8f4ec;border-color:#bfddc9;color:#175437}
+.month-outlook.is-negative{background:#fff0ec;border-color:#edc8bd;color:#9a3426}
+.outlook-sign{display:grid;place-items:center;flex:none;width:32px;height:32px;border:1px solid currentColor;border-radius:50%;font-size:23px;font-weight:650}
+.outlook-heading{display:grid;grid-template-columns:1fr auto;align-items:center;gap:3px 14px;min-width:0;flex:1}
+.outlook-heading>span{font-size:14px;font-weight:650;line-height:1.35}
+.outlook-heading strong{font-size:23px;line-height:1.2;font-variant-numeric:tabular-nums;white-space:nowrap}
+.outlook-heading small{font-size:12px;opacity:.85;grid-column:1/-1}
+.outlook-chevron{font-size:23px;flex:none;transition:transform .15s}
+.month-outlook[open] .outlook-chevron{transform:rotate(180deg)}
+.outlook-body{border-top:1px solid #163b2420;padding:16px 20px;background:#fffdf9;color:#244132;font-size:14px;line-height:1.5}
+.outlook-body dl{margin:0}.outlook-body dl>div{display:flex;align-items:baseline;justify-content:space-between;gap:18px;padding:7px 0}
+.outlook-body dt{min-width:0}.outlook-body dd{margin:0;white-space:nowrap;font-weight:650;font-variant-numeric:tabular-nums}
+.outlook-body .outlook-subtotal{border-top:1px solid #dfe4df;margin-top:7px}.outlook-body .outlook-total{border-top:1px solid #dfe4df;margin-top:9px;padding-top:14px;font-weight:700}
+.outlook-body p{margin:12px 0 0}.outlook-note{color:#64736c;font-size:12px}
+@media(max-width:480px){.month-outlook>summary{padding:14px;gap:10px}.outlook-heading{grid-template-columns:1fr}.outlook-heading strong{font-size:25px}.outlook-heading small{font-size:11px}.outlook-body{padding:14px;font-size:13px}.outlook-body dl>div{gap:10px}}

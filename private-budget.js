@@ -3223,6 +3223,9 @@
     if(data.isCurrentMonth && !data.isClosedMonth){
       for(const row of [3,6,16])query.append('ranges',"'"+salary+"'!"+salaryColumn+row);
     }
+    const summaryPlan='Budżet ogólny '+year;
+    query.append('ranges',"'"+summaryPlan+"'!"+column+'4:'+column+'39');
+    query.append('ranges',"'"+execution+"'!"+column+'4:'+column+'44');
     const res=await fetch('https://sheets.googleapis.com/v4/spreadsheets/'+testFileId+'?'+query,
       {headers:{Authorization:'Bearer '+token},cache:'no-store',redirect:'error'});
     if(!res.ok)throw Error('Nie udało się odczytać źródła wolnych środków.');
@@ -3254,7 +3257,9 @@
     const neutral=base+forecast+(subtracts?flow:0);
     if(raw!==neutral && raw!==neutral-flow)return null;
     // Keep the legacy raw representation for releases sharing this disk cache.
-    return {...data,wolneSrodki:(neutral-flow)/100,fundsBasis:{version:1,cents:neutral,forecastCents:forecast}};
+    const summaryRows=title=>sheets?.find(s=>s.properties?.title===title)?.data?.find(d=>d.startRow===3 && d.rowData?.length>1)?.rowData;
+    const monthSummary=BudgetPlan.readMonthSummary(data,summaryRows(summaryPlan),summaryRows(execution));
+    return {...data,wolneSrodki:(neutral-flow)/100,fundsBasis:{version:1,cents:neutral,forecastCents:forecast},monthSummary};
   }
   window.budgetPlanApi = {
     pending(){return JSON.parse(localStorage.getItem(planReceiptKey)||'null');},
@@ -4562,6 +4567,7 @@
     if (!token || Date.now() >= expires) report(error);
   });
 })();
+
 
 
 

@@ -4129,6 +4129,7 @@ function alerty24Start_() {
       const pinsWasOpen=!!app.querySelector('details.category-pins[open]');
       const surplusWasOpen = !!app.querySelector('details.surplus-disclosure:not([data-own-transfers])[open]');
       const transfersWereOpen=!!app.querySelector('details[data-own-transfers][open]');
+      const outlookWasOpen = !!app.querySelector('#month-outlook[open]');
       const dispositionWasOpen = !!app.querySelector('details.disposition-card[open]');
       const dochody =
         Number(data.dochody) || 0;
@@ -4418,6 +4419,7 @@ function alerty24Start_() {
 
         ${unifiedHeader_('budget','Budżet',budgetPeriods_(),selectedYear+'-'+String(selectedMonth).padStart(2,'0'),null)}
         <div class="sav-status budget-status"><div class="data-freshness ${lastRefreshSuccessAt ? 'is-ok' : 'is-checking'}" aria-live="polite">${escapeHtml(getFreshnessLabel_())}</div><button id="budget-refresh" onclick="checkRefreshState_(true, true)" aria-label="Odśwież budżet">↻</button></div>
+        ${BudgetPlan.monthSummaryHtml(data)}
         <details class="disposition-card monthly-settlement">
           <summary class="main-card ${mainCardClass}">
             <img class="settlement-wallet" src="./icons/glass-wallet.webp" alt="" width="56" height="56">
@@ -4557,6 +4559,7 @@ function alerty24Start_() {
 
       // PWA zapisuje gotowy widok dashboardu poza iframe. Przy kolejnym
       // zimnym starcie może go pokazać natychmiast, zanim Apps Script się pobierze.
+      const outlookNode=app.querySelector('#month-outlook');if(outlookNode)outlookNode.open=outlookWasOpen;
       if(window.budgetPlanApi)BudgetPlan.mount(app.querySelector('#surplus-plan'),data,window.budgetPlanApi);
       const transfersNode=app.querySelector('[data-own-transfers]');if(transfersNode)transfersNode.open=transfersWereOpen;
       const surplusNode=app.querySelector('details.surplus-disclosure:not([data-own-transfers])');if(surplusNode)surplusNode.open=surplusWasOpen;
@@ -6740,6 +6743,7 @@ function renderDebts_(){
 </script>
 <script defer src="./income-reconciliation.js"></script><script defer src="./revolut-eur.js"></script><script defer src="./phone-client.js"></script><script defer src="./income-category-search.js"></script><script defer src="./budget-entry-notes.js"></script><script defer src="./private-budget.js"></script></body>
 </html>
+
 
 
 

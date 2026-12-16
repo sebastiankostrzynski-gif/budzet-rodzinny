@@ -76,6 +76,78 @@ const BudgetPlan = (() => {
     try{localStorage.setItem(cacheKey,JSON.stringify(confirmed));}catch{}
     document.dispatchEvent(new Event('budget-plan-balance'));
   }
+  // All amounts are integer cents. Own-account transfers and savings funding
+  // are deliberately excluded; they cannot turn a monthly deficit into income.
+  function readMonthSummary(data, plan, actual){
+    if(!Array.isArray(plan)||!Array.isArray(actual))return null;
+    const period=data.year+'-'+String(data.monthNumber).padStart(2,'0');
+    const get=(rows,row)=>{
+      const v=rows[row-4]?.values?.[0]?.effectiveValue;
+      if(!v || v.stringValue==='')return 0;
+      return Number.isFinite(v.numberValue)?Math.round(v.numberValue*100):NaN;
+    };
+    const date=rows=>{
+      const serial=rows[0]?.values?.[0]?.effectiveValue?.numberValue;
+      return Number.isFinite(serial)?new Date((serial-25569)*86400000).toISOString().slice(0,7):'';
+    };
+    if(date(plan)!==period||date(actual)!==period)return null;
+    const sum=(rows,start,end)=>Array.from({length:end-start+1},(_,i)=>get(rows,start+i)).reduce((a,b)=>a+b,0);
+    const plannedIncome=sum(plan,5,8),plannedExpenses=sum(plan,14,25),spent=sum(actual,14,25);
+    if(Math.abs(spent-Math.round(Number(data.wydatki)*100))>1 ||
+       Math.abs(spent-get(actual,26))>1 || Math.abs(plannedExpenses-get(plan,26))>1)return null;
+    let remaining=0;
+    for(let row=14;row<=25;row++)remaining+=Math.max(0,get(plan,row)-get(actual,row));
+    const capitalGroups=[
+      [get(plan,29),get(actual,31)],
+      [get(plan,30),sum(actual,32,36)+sum(actual,42,43)],
+      [get(plan,31),get(actual,38)],
+      [get(plan,32),get(actual,37)]
+    ];
+    const plannedCapital=capitalGroups.reduce((s,[p])=>s+p,0);
+    const actualCapital=capitalGroups.reduce((s,[,a])=>s+a,0);
+    // Redemption does not imply a new plan to repurchase the redeemed amount.
+    const remainingCapital=capitalGroups.reduce((s,[p,a])=>s+Math.max(0,p-Math.max(0,a)),0);
+    const values={plannedIncome,plannedExpenses,spent,remaining,plannedCapital,actualCapital,remainingCapital};
+    if(!Object.values(values).every(Number.isSafeInteger))return null;
+    return {version:1,period,...values};
+  }
+  function monthOutlook(data){
+    const b=data.monthSummary, period=data.year+'-'+String(data.monthNumber).padStart(2,'0');
+    if(b?.version!==1||b.period!==period)return null;
+    const keys=['plannedIncome','plannedExpenses','spent','remaining','plannedCapital','actualCapital','remainingCapital'];
+    if(!keys.every(k=>Number.isSafeInteger(b[k])))return null;
+    const future=!data.isClosedMonth&&!data.isCurrentMonth;
+    if(!future && (!canRestore(data)||!Number.isSafeInteger(data.fundsBasis?.cents)))return null;
+    const offsets=cachedOffsets();
+    // A saving decision is part of this month's surplus, not another expense.
+    const carry=(offsets?.offsets?.[period]||0)+(offsets?.monthlySaved?.[period]||0);
+    const remaining=data.isClosedMonth?0:future?b.plannedExpenses:b.remaining;
+    const capital=data.isClosedMonth?b.actualCapital:future?b.plannedCapital:b.actualCapital+b.remainingCapital;
+    const forecastExpenses=future?b.plannedExpenses:b.spent+remaining;
+    const forecastIncome=future?b.plannedIncome:baseCents(data)+b.spent+b.actualCapital;
+    const result=forecastIncome+carry-forecastExpenses-capital;
+    return {...b,remaining,capital,forecastExpenses,forecastIncome,carry,result,future,closed:!!data.isClosedMonth};
+  }
+  function monthSummaryHtml(data){
+    if(!usesTransferLedger(data))return '';
+    const o=monthOutlook(data);
+    if(!o)return '<details class="month-outlook is-unknown" id="month-outlook"><summary><span class="outlook-sign" aria-hidden="true">○</span><span class="outlook-heading"><span>Bilans miesiąca</span><strong>Oczekuje na aktualne dane</strong></span><span class="outlook-chevron" aria-hidden="true">⌄</span></summary><div class="outlook-body">Odśwież budżet, aby odczytać plan i prognozę. Brak danych nie oznacza zbilansowanego miesiąca.</div></details>';
+    const state=o.result>0?'positive':o.result<0?'negative':'neutral';
+    const title=o.closed?(o.result<0?'Pokrycie z oszczędności':o.result>0?'Nadwyżka miesiąca':'Budżet się bilansuje'):
+      o.result<0?'Do pokrycia z oszczędności':o.result>0?'Zostanie na oszczędności':'Budżet się bilansuje';
+    const row=(label,cents,extra='')=>'<div class="'+extra+'"><dt>'+label+'</dt><dd>'+money(cents)+'</dd></div>';
+    const planResult=o.plannedIncome-o.plannedExpenses-o.plannedCapital;
+    const delta=o.result-o.carry-planResult;
+    const compare=o.closed?'':delta<0?'Wynik gorszy od planu o '+money(-delta)+'.':delta>0?'Wynik lepszy od planu o '+money(delta)+'.':'Wynik zgodny z planem.';
+    return '<details class="month-outlook is-'+state+'" id="month-outlook"><summary aria-label="'+title+' '+money(Math.abs(o.result))+'; rozwiń szczegóły"><span class="outlook-sign" aria-hidden="true">'+(o.result<0?'−':o.result>0?'+':'=')+'</span><span class="outlook-heading"><span>'+title+'</span><strong>'+money(Math.abs(o.result))+'</strong><small>'+(o.closed?'Wynik miesiąca':o.future?'Plan miesiąca':'Prognoza na koniec miesiąca')+'</small></span><span class="outlook-chevron" aria-hidden="true">⌄</span></summary><div class="outlook-body"><dl>'+row('Plan wpływów',o.plannedIncome)+row('Plan wydatków',o.plannedExpenses)+row('Plan nadpłat i inwestycji netto',o.plannedCapital)+row('Wydano dotychczas',o.spent)+row('Pozostałe wydatki według planu',o.remaining)+row('Przewidywane wydatki razem',o.forecastExpenses,'outlook-subtotal')+row('Wpływy uwzględnione w prognozie',o.forecastIncome)+row('Nadpłaty i inwestycje netto w prognozie',o.capital)+(o.carry?row('Rezerwy z / na inne miesiące',o.carry):'')+row(o.closed?'Wynik miesiąca':'Przewidywany wynik',o.result,'outlook-total')+'</dl><p>'+compare+'</p><p class="outlook-note">'+(o.closed?'Rozliczenie zakończonego miesiąca.':'Prognoza według bieżącego planu, nie saldo konta ani kwota do przelania dziś. Niewykorzystany plan każdej kategorii pozostaje do wydania; przekroczenia zwiększają prognozę.')+' Przelewy między własnymi kontami nie są dochodem.</p></div></details>';
+  }
+  function refreshMonthSummary(data){
+    const node=document.getElementById('month-outlook');
+    if(!node)return;
+    const open=node.open;
+    node.outerHTML=monthSummaryHtml(data);
+    const next=document.getElementById('month-outlook');if(next)next.open=open;
+  }
   let updateActiveCard;
   const element=(tag,label)=>Object.assign(document.createElement(tag),{textContent:label});
   function action(label,run) {
@@ -117,7 +189,9 @@ const BudgetPlan = (() => {
     if(canEdit || window.budgetViewerRole==='viewer'){
       if(updateActiveCard)document.removeEventListener('budget-plan-balance',updateActiveCard);
       updateActiveCard=()=>{
-        if(!root.isConnected || data.isClosedMonth)return;
+        if(!root.isConnected)return;
+        refreshMonthSummary(data);
+        if(data.isClosedMonth)return;
         const card=root.closest('.monthly-settlement')?.querySelector('.main-card');
         if(!card)return;
         const value=available(data);
@@ -255,5 +329,6 @@ const BudgetPlan = (() => {
     }
     return Object.entries(byMonth).reduce((sum,[source,cents])=>source<=month?sum+cents:sum,0)/100;
   }
-  return {canRestore,mount,totals,baseCents,available,remember,reservedSavings,savingsCaption,usesTransferLedger,fundsCaption};
+  return {readMonthSummary,monthOutlook,monthSummaryHtml,canRestore,mount,totals,baseCents,available,remember,reservedSavings,savingsCaption,usesTransferLedger,fundsCaption};
 })();
+
