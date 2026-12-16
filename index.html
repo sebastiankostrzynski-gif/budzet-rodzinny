@@ -4419,7 +4419,6 @@ function alerty24Start_() {
 
         ${unifiedHeader_('budget','Budżet',budgetPeriods_(),selectedYear+'-'+String(selectedMonth).padStart(2,'0'),null)}
         <div class="sav-status budget-status"><div class="data-freshness ${lastRefreshSuccessAt ? 'is-ok' : 'is-checking'}" aria-live="polite">${escapeHtml(getFreshnessLabel_())}</div><button id="budget-refresh" onclick="checkRefreshState_(true, true)" aria-label="Odśwież budżet">↻</button></div>
-        ${BudgetPlan.monthSummaryHtml(data)}
         <details class="disposition-card monthly-settlement">
           <summary class="main-card ${mainCardClass}">
             <img class="settlement-wallet" src="./icons/glass-wallet.webp" alt="" width="56" height="56">
@@ -4543,6 +4542,8 @@ function alerty24Start_() {
         ${window.budgetViewerRole==="owner" ? '<details class="surplus-disclosure"><summary>Zarządzaj nadwyżką</summary><section class="plan-panel" id="surplus-plan" aria-label="Zarządzaj nadwyżką"></section></details>' : window.budgetViewerRole==="viewer" ? '<details class="surplus-disclosure"><summary>Rezerwacje w budżecie</summary><section class="plan-panel" id="surplus-plan" aria-label="Rezerwacje w budżecie"></section></details>' : ""}
           </div>
         </details>
+
+        ${BudgetPlan.monthSummaryHtml(data)}
 
         <!-- KATEGORIE -->
 
