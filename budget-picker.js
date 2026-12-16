@@ -186,6 +186,7 @@ const BudgetPicker=(()=>{
     function option(i){
       const b=btn('',()=>choose(i));b.className='pick-option';
       b.append(el('strong',clean(i.label)),el('small',[clean(i.sheet),clean(i.sectionName)].filter(Boolean).join(' · ')));
+      if(hints.compact && group && !input.value.trim() && !i.purchaseDate){b.lastElementChild.hidden=true;b.setAttribute('aria-label',i.path);}
       if(i.purchaseDate)b.lastElementChild.append(' · '+i.purchaseDate.split('-').reverse().join('.'));
       b.title=i.path;return b;
     }
@@ -194,7 +195,8 @@ const BudgetPicker=(()=>{
     }
     function options(name,list,max,parent){
       if(!list.length)return;
-      const box=section(name,parent);
+      const box=section(hints.compact?name+' · '+list.length:name,parent);
+      if(hints.compact && list.length<=12)max=list.length;
       function more(offset,count){
         list.slice(offset,offset+count).forEach(i=>box.append(option(i)));
         const shown=offset+count;
@@ -303,7 +305,7 @@ const BudgetPicker=(()=>{
         const choices=special?other:ordinary;
         links('Rodzaj wydatku',unique(choices.map(i=>i.group)),v=>group=v);
       }else{
-        const list=(special?other:ordinary).slice().sort((a,b)=>newestPurchase(a,b) || (hints.frequency?.get(b)||0)-(hints.frequency?.get(a)||0) || (b.picker?.months||0)-(a.picker?.months||0));
+        const list=(special?other:ordinary).slice().sort((a,b)=>(hints.sort==='alphabetical'?clean(a.label).localeCompare(clean(b.label),'pl'):0) || newestPurchase(a,b) || (hints.frequency?.get(b)||0)-(hints.frequency?.get(a)||0) || (b.picker?.months||0)-(a.picker?.months||0));
         const facets=unique(list.map(i=>i.sectionName));
         const splitSections=!detail&&facets.length>1&&(list.length>8||group==='Ubrania i obuwie'||group==='Wyjazdy'||Boolean(onNew));
         const apparel=group==='Ubrania i obuwie',gift=group==='Prezenty';

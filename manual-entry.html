@@ -11,6 +11,11 @@
 .manual-entry #expenseReceipt h2{margin-top:0}
 .manual-entry #form{margin-top:.55rem;padding:16px;border-radius:16px}
 .manual-entry #form>label:first-child{margin-top:0}
+.manual-entry .pick-sheet section{margin:0;padding:0;border:0;border-radius:0}
+.manual-entry .pick-sheet header h2{font-size:1.2rem}
+.manual-entry .pick-sheet .pick-results h3{margin:4px 0 6px}
+.manual-entry .pick-sheet section .pick-option{min-height:44px;padding:12px 4px}
+.manual-entry .pick-sheet .pick-results{scrollbar-gutter:stable;-webkit-overflow-scrolling:touch}
 </style><link rel="stylesheet" href="./finance-ui.css"></head><body class="manual-entry"><main><header class="entry-header"><h1>Dodaj operację</h1><button type="button" id="reload">Odśwież</button></header>
 <p id="msg" role="status"></p><section id="expenseReceipt" hidden aria-label="Status wydatku">
 <h2 id="receiptStatus" role="status" tabindex="-1"></h2><p id="receiptSummary"></p>
@@ -86,7 +91,7 @@ function renderControls(){
  if(!selected)$('target').value='';
  $('pickTarget').textContent=selected?selected.label:'Wybierz pozycję';
  $('pickTarget').disabled=!targets.length;
- $('pickTarget').onclick=()=>BudgetPicker.open(BudgetPicker.index(targets,$('date').value.slice(0,7)),{sheet:$('category').value},choice=>{
+ $('pickTarget').onclick=()=>BudgetPicker.open(BudgetPicker.index(targets,$('date').value.slice(0,7)),{sheet:$('category').value,sort:'alphabetical',compact:true},choice=>{
    $('target').value=choice.key;renderControls();
  });
  $('t10Block').hidden=!expense||mode!=='NEW_ROW'||!/^T10\b/.test($('category').value);
