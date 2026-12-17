@@ -105,7 +105,7 @@
   function diagnosticStore(){try{localStorage.setItem(diagnosticKey,JSON.stringify({enabled:diagnosticEnabled,rows:diagnosticRows,trial:diagnosticTrial,network:diagnosticNetwork,cache:diagnosticCache,phase:diagnosticPhase}));}catch(_){} }
   function diagnosticRecord(kind,operation,ms,ok,bytes){
     if(!diagnosticEnabled||window.budgetViewerRole!=='owner')return;
-    diagnosticRows.push({build:'fast-v34',trial:diagnosticTrial,phase:diagnosticPhase,network:diagnosticNetwork,cache:diagnosticCache,
+    diagnosticRows.push({build:'fast-v35',trial:diagnosticTrial,phase:diagnosticPhase,network:diagnosticNetwork,cache:diagnosticCache,
       kind,operation,ms:Math.max(0,Math.round(ms)),ok:!!ok,bytes:null,
       atMs:Math.round(performance.now()),mode:matchMedia('(display-mode: standalone)').matches?'pwa':'browser'});
     if(diagnosticRows.length>300)diagnosticRows.shift(); diagnosticStore();
@@ -131,7 +131,7 @@
       <p><label>Połączenie <select data-network><option value="unknown">Nieokreślone</option><option value="wifi">Wi-Fi</option><option value="cellular">LTE / 5G</option><option value="cloud">Przeglądarka chmurowa</option></select></label></p>
       <p><label>Pamięć <select data-cache><option value="unknown">Nieokreślona</option><option value="cold">Zimny start</option><option value="warm">Dane w pamięci</option></select></label></p>
       <p><label>Seria <select data-phase><option value="before">Przed</option><option value="after">Po</option></select></label></p>
-      <button type="button" data-trial>Nowa próba</button> <button type="button" data-export>Eksportuj pomiary</button> <button type="button" data-clear>Wyczyść pomiary</button><p data-count></p><p>Po „Nowa próba” wykonaj jedną czynność. Dla startu zamknij i otwórz PWA. Powtórz pięć razy na każdej sieci. Nie twórz fikcyjnych płatności. Etapy bez znacznika pozostają niezmierzone. Wersja fast-v34.</p>`;
+      <button type="button" data-trial>Nowa próba</button> <button type="button" data-export>Eksportuj pomiary</button> <button type="button" data-clear>Wyczyść pomiary</button><p data-count></p><p>Po „Nowa próba” wykonaj jedną czynność. Dla startu zamknij i otwórz PWA. Powtórz pięć razy na każdej sieci. Nie twórz fikcyjnych płatności. Etapy bez znacznika pozostają niezmierzone. Wersja fast-v35.</p>`;
     diagnosticPanel.hidden=!new URLSearchParams(location.search).has('diagnostyka');
     document.body.append(diagnosticPanel);
     const q=x=>diagnosticPanel.querySelector(x);
@@ -2919,9 +2919,13 @@
       if(matches && latest?.id===job.id && latest.phase==='error')recordAssignment({...latest,phase:'confirmed',message:''});
     }
   }
-  // Freeze the pre-click balance while these receipts are in flight. A later
-  // dashboard snapshot may already contain some of them.
+  // Anchor the expense side only. Fresh income and capital movements must
+  // reach the dashboard even before the card posting receipt arrives.
   const expensePreviews=new Map();
+  function previewAnchor(data){
+    const n=BudgetPlan.baseCents(data)+Math.round(data.wydatki*100);
+    return Number.isSafeInteger(n)?n:null;
+  }
   let previewRevision=0;
   const previewMonth=data=>data.year+'-'+String(data.monthNumber).padStart(2,'0');
   // The command receipt acknowledges the decision. The card importer posts
@@ -2930,7 +2934,7 @@
   function rememberCardPreview(month,group){
     try{
       const items=Array.from(group?.items||[]).filter(([,item])=>item.card);
-      if(items.length && items.length===group.items.size)sessionStorage.setItem(cardPreviewKey+month,JSON.stringify({base:group.base,budgetBasis:!group.legacy,items}));
+      if(items.length && items.length===group.items.size)sessionStorage.setItem(cardPreviewKey+month,JSON.stringify({base:group.base,anchor:group.anchor,budgetBasis:!group.legacy,items}));
       else sessionStorage.removeItem(cardPreviewKey+month);
     }catch{}
   }
@@ -2938,7 +2942,7 @@
     if(!expensePreviews.has(month)){
       try{
         const saved=JSON.parse(sessionStorage.getItem(cardPreviewKey+month));
-        if(saved && Number.isSafeInteger(saved.base))expensePreviews.set(month,{base:saved.base,legacy:saved.budgetBasis!==true,items:new Map(saved.items)});
+        if(saved && Number.isSafeInteger(saved.base))expensePreviews.set(month,{base:saved.base,anchor:saved.anchor,legacy:saved.budgetBasis!==true,items:new Map(saved.items)});
       }catch{}
     }
     const group=expensePreviews.get(month);
@@ -2946,6 +2950,7 @@
         (!BudgetPlan.usesTransferLedger(data) || group.base===Math.round(data.wolneSrodki*100))){
       group.base=BudgetPlan.baseCents(data,group.base);
       group.legacy=false;
+      group.anchor=previewAnchor(data);
       rememberCardPreview(month,group);
     }
     return group;
@@ -2966,7 +2971,7 @@
     if(candidates.length)checkCardPreview(data,candidates);
   }
   let cardCheckBusy=false;
-  async function checkCardPreview(data,candidates=[]){
+  async function checkCardPreview(data,candidates=[],allowRefresh=true){
     const month=previewMonth(data);
     const group=previewGroup(month,data);
     if(cardCheckBusy || document.hidden || window.budgetViewerRole!=='owner' ||
@@ -2987,7 +2992,7 @@
       if(typeof actual!=='number' || !Number.isFinite(data.wydatki) || !Number.isFinite(data.wolneSrodki) ||
         data!==dashboardData || revision!==previewRevision)return;
       const posted=new Set((valueRanges[0].values||[]).filter(r=>/^POSTED_TEST(?:_|$)/.test(r[3]) && r[5]).map(r=>'alerty24-queue|'+r[0]));
-      const current=group||{base:BudgetPlan.baseCents(data),items:new Map()};
+      const current=group||{base:BudgetPlan.baseCents(data),anchor:previewAnchor(data),items:new Map()};
       const caughtUp=Math.round(actual*100)===Math.round(data.wydatki*100);
       for(const row of candidates){
         if((!posted.has(row.key) || !caughtUp) && !current.items.has(row.key) && Number.isSafeInteger(row.amountCents) && row.amountCents>0){
@@ -3006,15 +3011,20 @@
         if(cards.length===entries.length){
           const included=cards.reduce((sum,[key,item])=>sum+(posted.has(key)?item.cents:0),0);
           current.legacy=false;
+          current.anchor=previewAnchor(data);
           current.base=BudgetPlan.baseCents(data)+Math.round(data.wydatki*100)-Math.round(actual*100)+included;
         }
         rememberCardPreview(month,current);
-        if(!caughtUp && activeView_==='dashboard')refreshDashboardSilently_();
+        if(allowRefresh && !caughtUp && activeView_==='dashboard')refreshDashboardSilently_();
       }
       previewRevision++;
       document.dispatchEvent(new Event('budget-plan-balance'));
     }catch{/* Keep the last preview until a verified read succeeds. */}
-    finally{cardCheckBusy=false;}
+    finally{
+      cardCheckBusy=false;
+      if(dashboardData && dashboardData!==data && !dashboardData.isClosedMonth && activeView_==='dashboard')
+        checkCardPreview(dashboardData,[],false);
+    }
   }
   setInterval(()=>{
     if(typeof dashboardData!=='undefined' && dashboardData && !dashboardData.isClosedMonth && activeView_==='dashboard')
@@ -3029,7 +3039,7 @@
       if(!data || data.isClosedMonth || previewMonth(data)!==month)return;
       const cents=job.previewCents;
       if(!Number.isSafeInteger(cents)||cents<=0||(data.wolneSrodki==null||!Number.isFinite(Number(data.wolneSrodki))))return;
-      if(!group){group={base:BudgetPlan.baseCents(data),items:new Map()};expensePreviews.set(previewMonth(data),group);}
+      if(!group){group={base:BudgetPlan.baseCents(data),anchor:previewAnchor(data),items:new Map()};expensePreviews.set(previewMonth(data),group);}
       group.items.set(key,{cents,confirmed:false,card:job.cardExpense===true});previewRevision++;
     }
     const item=group?.items.get(key);if(!item)return;
@@ -3040,9 +3050,15 @@
   }
   window.expensePreview={
     revision:()=>previewRevision,
+    verify(data){if(!data.isClosedMonth)checkCardPreview(data,[],false);},
     base(data){
       const g=previewGroup(previewMonth(data),data);
-      return g && !g.legacy?g.base-Array.from(g.items.values()).reduce((sum,i)=>sum+i.cents,0):null;
+      if(!g || g.legacy || !g.items.size)return null;
+      const anchor=previewAnchor(data);
+      // Old sessions have no expense baseline. Prefer confirmed funds until
+      // the ledger check reconstructs the pending preview by message ID.
+      if(!Number.isSafeInteger(g.anchor) || anchor===null)return null;
+      return g.base+(anchor-g.anchor)-Array.from(g.items.values()).reduce((sum,i)=>sum+i.cents,0);
     },
     settle(data,revision){
       const month=previewMonth(data),g=expensePreviews.get(month);

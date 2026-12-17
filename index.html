@@ -3769,6 +3769,13 @@ function formatHistoryValue(value) {
 
     let refreshStateGeneration_ = 0;
     let manualRefreshRequested_ = false;
+    let retryManualRefresh_ = false;
+    function finishDashboardRead_(){
+      silentRefreshInFlight = false;
+      if(!retryManualRefresh_)return;
+      retryManualRefresh_=false;
+      queueMicrotask(()=>checkRefreshState_(true,true));
+    }
     let expenseChangePending_ = false;
     function checkRefreshState_(force, manual = false) {
       // Manual refresh needs fresh data, not a serial version-check RPC first.
@@ -3776,7 +3783,8 @@ function formatHistoryValue(value) {
         manualRefreshRequested_ = false;
         ++refreshStateGeneration_; // Ignore a version check started before this refresh.
         refreshStateRequestInFlight = false;
-        if (!silentRefreshInFlight) markMonthDashboardCacheStale_();
+        if (silentRefreshInFlight) {retryManualRefresh_=true;return;}
+        markMonthDashboardCacheStale_();
         refreshDashboardSilently_();
         return;
       }
@@ -3941,12 +3949,12 @@ function formatHistoryValue(value) {
         selectedMonth,
         function(data) {
 
-          silentRefreshInFlight = false;
+          finishDashboardRead_();
           if (!options) invalidateExpenseDetails_();
           if(expenseChangePending_)scheduleExpenseRefresh_();
           if (selectedYear !== refreshYear_ || selectedMonth !== refreshMonth_) return;
 
-          if(pendingAtStart)window.expensePreview?.settle(data,previewRevision);
+          window.expensePreview?.settle(data,previewRevision);
           maxYear = Number(data.maxYear);
           maxMonth = Number(data.maxMonth);
 
@@ -3954,6 +3962,7 @@ function formatHistoryValue(value) {
           lastRefreshSuccessAt = Date.now();
 
           renderDashboard(data);
+          window.expensePreview?.verify?.(data);
           persistCurrentDashboard_(data);
 
           // Szczegóły kategorii pozostają zapisane i odświeżają się po otwarciu.
@@ -3963,7 +3972,7 @@ function formatHistoryValue(value) {
         },
         function(error) {
 
-          silentRefreshInFlight = false;
+          finishDashboardRead_();
           expenseChangePending_ ||= pendingAtStart;
           if(error?.superseded){scheduleExpenseRefresh_();return;}
           updateFreshnessIndicator_('error');
