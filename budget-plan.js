@@ -214,7 +214,7 @@ const BudgetPlan = (() => {
       (preview?'<p>Na głównej karcie widzisz podgląd po przypisaniu. Prognoza czeka na potwierdzenie zapisu.</p>':'')+
       (largest.length?'<h3>Największe przekroczenia planu</h3><dl>'+largest.map(c=>row(safeLabel(c.name),c.spent-c.plan)).join('')+'</dl>':'')+
       (unspent.length?'<details class="outlook-calculation"><summary>W tym miesiącu · pozostałe limity</summary><dl>'+unspent.map(c=>row(safeLabel(c.name),c.plan-c.spent)).join('')+'</dl><p>To niewykorzystane limity kategorii. Nie musisz wydać całej kwoty.</p></details>':'')+
-      (window.budgetViewerRole==='owner'?'<section data-calendar aria-live="polite"></section>':'');
+      (window.budgetViewerRole==='owner'?'<section data-calendar aria-live="polite"></section>'+(window.datesButton_?.()||''):'');
   }
   function monthSummaryHtml(data){
     if(!usesTransferLedger(data))return '';

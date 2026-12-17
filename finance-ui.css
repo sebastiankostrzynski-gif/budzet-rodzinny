@@ -266,3 +266,23 @@ button,input,select,textarea{font-family:inherit}
 #reserve-editor button[type=submit]{background:#203c65;color:white}
 .amounts-hidden .buffer-panel progress{visibility:hidden}
 .amounts-hidden .buffer-panel [data-goals],.amounts-hidden .buffer-included:has(.buffer-line){display:none}
+#planning33{width:min(94vw,480px);max-height:86dvh;box-sizing:border-box;padding:0 16px 18px;border:0;border-radius:22px;background:#fffefa;color:#173b2c;overscroll-behavior:contain;font-size:15px;line-height:1.45;font-variant-numeric:tabular-nums}
+#planning33::backdrop{background:#102e2459}
+#planning33 header{position:sticky;z-index:1;top:0;background:#fffefa;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:12px 0}
+#planning33 h2{font-size:21px;margin:0;overflow-wrap:anywhere}
+#planning33 :is(button,input,select),button.dates33{border:1px solid #ceded5;border-radius:12px;background:white;min-height:44px;color:#164a34;padding:8px 12px;font:inherit;box-sizing:border-box}
+#planning33 :is(input:not([type=checkbox]),select),button.dates33{width:100%;font-size:16px}
+#planning33 label{display:block;margin:10px 0}
+#planning33 input[type=checkbox]{vertical-align:middle;accent-color:#17513b}
+#planning33 button[type=submit]{width:100%;background:#16543d;color:white}
+#planning33 p,#planning33 small{color:#53675d;font-size:13px}
+#planning33 summary{display:flex;align-items:center;gap:6px;min-height:52px;flex-wrap:wrap;cursor:pointer}
+#planning33 summary::-webkit-details-marker{display:none}
+#planning33 summary b{margin-left:auto;color:#166041}
+#planning33 summary b.minus{color:#973f32}
+#planning33 summary:after{content:"⌄"}
+#planning33 details[open] summary:after{transform:rotate(180deg)}
+#planning33 article,#planning33 details{padding:5px 0;border-bottom:1px solid #dfe7df}
+#planning33 .annual-total{padding:12px;background:#eff5ef;border-radius:14px;margin-top:12px}
+#planning33 [role=status]{position:sticky;bottom:0;background:#fffefa;padding:6px 0}
+.amounts-hidden #planning33,.budget-locked #planning33{visibility:hidden}

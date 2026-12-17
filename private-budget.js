@@ -105,7 +105,7 @@
   function diagnosticStore(){try{localStorage.setItem(diagnosticKey,JSON.stringify({enabled:diagnosticEnabled,rows:diagnosticRows,trial:diagnosticTrial,network:diagnosticNetwork,cache:diagnosticCache,phase:diagnosticPhase}));}catch(_){} }
   function diagnosticRecord(kind,operation,ms,ok,bytes){
     if(!diagnosticEnabled||window.budgetViewerRole!=='owner')return;
-    diagnosticRows.push({build:'fast-v32',trial:diagnosticTrial,phase:diagnosticPhase,network:diagnosticNetwork,cache:diagnosticCache,
+    diagnosticRows.push({build:'fast-v33',trial:diagnosticTrial,phase:diagnosticPhase,network:diagnosticNetwork,cache:diagnosticCache,
       kind,operation,ms:Math.max(0,Math.round(ms)),ok:!!ok,bytes:null,
       atMs:Math.round(performance.now()),mode:matchMedia('(display-mode: standalone)').matches?'pwa':'browser'});
     if(diagnosticRows.length>300)diagnosticRows.shift(); diagnosticStore();
@@ -131,7 +131,7 @@
       <p><label>Połączenie <select data-network><option value="unknown">Nieokreślone</option><option value="wifi">Wi-Fi</option><option value="cellular">LTE / 5G</option><option value="cloud">Przeglądarka chmurowa</option></select></label></p>
       <p><label>Pamięć <select data-cache><option value="unknown">Nieokreślona</option><option value="cold">Zimny start</option><option value="warm">Dane w pamięci</option></select></label></p>
       <p><label>Seria <select data-phase><option value="before">Przed</option><option value="after">Po</option></select></label></p>
-      <button type="button" data-trial>Nowa próba</button> <button type="button" data-export>Eksportuj pomiary</button> <button type="button" data-clear>Wyczyść pomiary</button><p data-count></p><p>Po „Nowa próba” wykonaj jedną czynność. Dla startu zamknij i otwórz PWA. Powtórz pięć razy na każdej sieci. Nie twórz fikcyjnych płatności. Etapy bez znacznika pozostają niezmierzone. Wersja fast-v32.</p>`;
+      <button type="button" data-trial>Nowa próba</button> <button type="button" data-export>Eksportuj pomiary</button> <button type="button" data-clear>Wyczyść pomiary</button><p data-count></p><p>Po „Nowa próba” wykonaj jedną czynność. Dla startu zamknij i otwórz PWA. Powtórz pięć razy na każdej sieci. Nie twórz fikcyjnych płatności. Etapy bez znacznika pozostają niezmierzone. Wersja fast-v33.</p>`;
     diagnosticPanel.hidden=!new URLSearchParams(location.search).has('diagnostyka');
     document.body.append(diagnosticPanel);
     const q=x=>diagnosticPanel.querySelector(x);
@@ -750,6 +750,101 @@
     }
     return response.json();
   }
+
+  // Owner-only, lazy reads. Keep planning separate from transaction writers.
+  window.familyPlanning=(()=>{
+    function check(session){
+      if(!session||session!==token||Date.now()>=expires||window.budgetViewerRole!=='owner')throw Error('Sesja wygasła.');
+    }
+    const invalid=()=>{throw Error('Sprawdź dane planowania w arkuszu.');};
+    function validate(x){
+      if(x?.v!==1||typeof x.rev!=='string'||!Array.isArray(x.dates)||new Set(x.dates.map(d=>d.id)).size!==x.dates.length||
+        (x.plan!==null&&!window.reserveGoals_(JSON.stringify(x.plan))))invalid();
+      for(const d of x.dates){
+        if(!d.id||!['id','name','account','loan','date'].every(k=>typeof d[k]==='string'&&d[k].length<=120)||
+          !/^\d{4}-\d\d-\d\d$/.test(d.date)||new Date(d.date).toISOString().slice(0,10)!==d.date||
+          !Number.isSafeInteger(d.cents)||d.cents<=0||typeof d.done!=='boolean'||typeof d.planned!=='boolean')invalid();
+      }
+    }
+    async function read(){
+      const session=token;
+      const {values}=await portfolioRequest('/values/'+encodeURIComponent("'Cele i terminy aplikacji'!A1:A2"));
+      check(session);
+      if(values?.[0]?.[0]!=='BUDGET_SETTINGS_V1')invalid();
+      const raw=values[1][0],state=JSON.parse(raw);
+      validate(state);
+      return {raw,state};
+    }
+    async function save(old,patch){
+      const session=token;check(session);
+      const next={...old.state,...patch,rev:crypto.randomUUID()};
+      validate(next);
+      const replacement=JSON.stringify(next);
+      if(replacement.length>40000)throw Error('Brak miejsca. Usuń zakończone terminy.');
+      const range={sheetId:191803172,startRowIndex:1,endRowIndex:2,startColumnIndex:0,endColumnIndex:1};
+      const findReplace={range,find:old.raw,replacement,matchEntireCell:true,matchCase:true,searchByRegex:false,includeFormulas:false};
+      try{await portfolioRequest(':batchUpdate',{method:'POST',body:JSON.stringify({requests:[{findReplace}]})});}
+      catch(e){check(session);}
+      check(session);
+      let result;
+      try{result=await read();}catch{throw Error('Brak potwierdzenia. Otwórz ponownie i sprawdź zapis.');}
+      check(session);
+      if(result.raw!==replacement)throw Error(result.raw===old.raw?'Nie potwierdzono zapisu. Sprawdź dane ponownie.':'Dane zmieniono na innym urządzeniu. Otwórz ponownie przed zapisem.');
+      return result;
+    }
+    async function year(y,current){
+      const session=token,plan='Budżet ogólny '+y,actual='Wykonanie '+y,pay='T1 Wynagrodzenia';
+      const query=new URLSearchParams({fields:'sheets(properties(title),data(rowData(values(effectiveValue,userEnteredValue(formulaValue)))))'});
+      const future=y>Number(current.slice(0,4));
+      query.append('ranges',"'"+plan+"'!A4:N32");
+      if(!future)query.append('ranges',"'"+actual+"'!A4:N49");
+      if(y===Number(current.slice(0,4)))query.append('ranges',"'"+pay+"'!B3:M16");
+      let sheets;
+      try{({sheets}=await portfolioRequest('?'+query));}
+      catch(e){
+        if(e.status!==400)throw e;
+        const meta=await portfolioRequest('?fields=sheets(properties(title))');check(session);
+        if(!meta.sheets.some(s=>s.properties.title===plan))return null;
+        throw e;
+      }
+      check(session);
+      const rows=name=>sheets.find(s=>s.properties.title===name)?.data[0]?.rowData||[];
+      return annualRows(y,current,rows(plan),rows(actual),rows(pay));
+    }
+    function annualRows(year,current,plan,actual,pay){
+      return Array.from({length:12},(_,i)=>{
+        const m=i+1,key=year+'-'+String(m).padStart(2,'0'),future=key>current,now=key===current;
+        const col=rows=>rows.map(r=>({values:[r.values?.[m+1]]}));
+        const p=col(plan),a=future?[p[0]]:col(actual);
+        const value=(r,n)=>r[n-4]?.values[0]?.effectiveValue;
+        const amount=v=>!v||v.stringValue===''?0:Number.isFinite(v.numberValue)?Math.round(v.numberValue*100):NaN;
+        if(!Number.isFinite(value(p,26)?.numberValue)||(!future&&!Number.isFinite(value(a,26)?.numberValue)))return null;
+        const b=BudgetPlan.readMonthSummary({year,monthNumber:m,wydatki:amount(value(a,26))/100},p,a);
+        if(!b)return null;
+        let result=b.plannedIncome-b.plannedExpenses-b.plannedCapital;
+        if(!future){
+          const formula=a[45]?.values[0]?.userEnteredValue?.formulaValue||'';
+          const marked=formula.includes('N("BUDGET_OWN_TRANSFERS_NEUTRAL_V1")');
+          const subtracts=new RegExp('-\\s*\\$?'+String.fromCharCode(66+m)+'\\$?44(?![0-9])','i').test(formula);
+          if(marked===subtracts||!Number.isFinite(value(a,49)?.numberValue))return null;
+          result=amount(value(a,49))+(subtracts?amount(value(a,44)):0);
+          if(now){
+            const salary=n=>pay[n-3]?.values?.[i]?.effectiveValue;
+            if(r2Day(salary(3)?.numberValue??salary(3)?.stringValue).slice(0,7)!==key||!Number.isFinite(amount(salary(6))))return null;
+            if(!Number.isFinite(salary(6)?.numberValue))result+=amount(salary(16));
+            result-=b.remaining+b.remainingCapital;
+          }
+        }
+        if(!Number.isSafeInteger(result))return null;
+        const biggest=Array.from({length:12},(_,j)=>{
+          const spent=amount(value(a,j+14)),limit=amount(value(p,j+14));
+          return {name:(future?plan:actual)[10+j]?.values?.[0]?.effectiveValue?.stringValue,cents:now?Math.max(limit,spent):future?limit:spent};
+        }).sort((l,r)=>r.cents-l.cents)[0];
+        return {key,result,biggest,kind:now?'Prognoza':future?'Plan':'Wykonanie',plan:b.plannedExpenses,expenses:future?b.plannedExpenses:b.spent+(now?b.remaining:0)};
+      });
+    }
+    return {read,save,year};
+  })();
 
   window.budgetEntryNotes=BudgetEntryNotes.create(portfolioRequest,()=>window.budgetViewerRole==='owner' && !!token && Date.now()<expires);
 

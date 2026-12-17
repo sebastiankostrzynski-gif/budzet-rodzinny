@@ -1,4 +1,4 @@
-const SHELL_CACHE = 'budzet-rodzinny-shell-fast-v32';
+const SHELL_CACHE = 'budzet-rodzinny-shell-fast-v33';
 const RUNTIME_CACHE = 'budzet-rodzinny-runtime-v8';
 
 const APP_SHELL = [
@@ -42,7 +42,8 @@ self.addEventListener('install', event => {
     const authResponse = await fetch(authUrl, {cache:'no-store'});
     if (!authResponse.ok) throw new Error('Nie udało się pobrać modułu logowania.');
     await cache.put(authUrl,authResponse);
-    await Promise.all(['expense-editor.html','split-validation.js','assignment-form.js','assignment-form.css','new-loans.js','budget-plan.js','budget-picker.js','finance-ui.css','phone-client.js','income-reconciliation.js','income-category-search.js','budget-entry-notes.js','internal-transfers.js','wallet-evidence.js','revolut-eur.js'].map(async name=>{
+    const requiredAssets=['expense-editor.html','split-validation.js','assignment-form.js','assignment-form.css','new-loans.js','budget-plan.js','budget-picker.js','finance-ui.css','phone-client.js','income-reconciliation.js','income-category-search.js','budget-entry-notes.js','internal-transfers.js','wallet-evidence.js','revolut-eur.js'];
+    await Promise.all(requiredAssets.map(async name=>{
       const url=new URL(name,self.registration.scope);
       const asset=await fetch(url,{cache:'no-store'});
       if(!asset.ok)throw Error('Nie udało się przygotować aplikacji.');
@@ -62,7 +63,8 @@ self.addEventListener('install', event => {
     await cache.put(criticalUrl, themedShell.clone());
     await cache.put(self.registration.scope, themedShell);
 
-    const optionalPaths = APP_SHELL.filter(path => !['./index.html','./','./new-loans.js','./budget-plan.js','./budget-picker.js','./finance-ui.css','./income-reconciliation.js', './internal-transfers.js','./wallet-evidence.js','./revolut-eur.js'].includes(path));
+    const fetched=new Set(['./','./index.html',...requiredAssets.map(name=>'./'+name)]);
+    const optionalPaths=APP_SHELL.filter(path=>!fetched.has(path));
     await Promise.all(
       optionalPaths.map(async path => {
         try {

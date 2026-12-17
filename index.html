@@ -6138,6 +6138,105 @@ function openBalances_() {
   refresh();
 }
 // The allocation view and the wallet view overlap. Never add their balances.
+function planningDialog_(title){
+ if(window.budgetViewerRole!=='owner'||document.documentElement.classList.contains('budget-locked'))return;
+ if(document.body.classList.contains('amounts-hidden')){alert('Pokaż kwoty ikoną oka, aby otworzyć szczegóły.');return;}
+ const d=document.createElement('dialog');
+ d.id='planning33';d.setAttribute('aria-labelledby','planning-title');
+ d.innerHTML='<header><h2 id="planning-title">'+escapeHtml(title)+'</h2><button type="button">Zamknij</button></header><main></main>';
+ d.querySelector('button').onclick=()=>d.close();
+ d.onclose=()=>d.remove();document.body.append(d);d.showModal();
+ return d.querySelector('main');
+}
+async function annualOpen_(y){
+ const box=planningDialog_('Bilans roku');if(!box)return;
+ const current=reserveMonth_(),last=Number(current.slice(0,4))+1;
+ box.innerHTML='<select aria-label="Rok">'+Array.from({length:last-2025},(_,i)=>'<option>'+String(i+2026)+'</option>').join('')+'</select><section aria-live="polite"></section>';
+ const select=box.querySelector('select'),out=box.querySelector('section');
+ select.value=String(Math.max(2026,Math.min(last,y)));
+ let seq=0;
+ select.onchange=async()=>{
+  const year=+select.value,id=++seq;
+  out.textContent='Pobieram 12 miesięcy…';
+  try{
+   const rows=await window.familyPlanning.year(year,current);
+   if(id!==seq||!box.isConnected)return;
+   if(!rows){out.textContent='Brak planu na '+year+' w aktywnym arkuszu.';return;}
+   const sum=k=>rows.reduce((s,r)=>s+r[k],0),money=n=>formatPLN(n/100);
+   const full=rows.length===12&&rows.every(Boolean);
+   out.innerHTML=(full?'<div class="annual-total">'+reserveLine_('Wynik roku',sum('result'))+reserveLine_('Plan wydatków',sum('plan'))+reserveLine_('Wydatki z prognozą',sum('expenses'))+'</div>':'<p>Brak pełnych danych do wyliczenia sumy roku.</p>')+
+    '<p>Wynik po nadpłatach i inwestycjach. Bez korekt za przelewy między własnymi kontami. Rozwiń miesiąc, aby porównać wydatki.</p>'+
+    rows.map((r,i)=>{
+     const name=getMonthLabel(year,i+1).split(' ')[0];
+     if(!r)return '<p>'+name+' · brak potwierdzonych danych</p>';
+     return '<details><summary>'+name+'<small>'+r.kind+'</small><b class="'+(r.result<0?'minus':'')+'">'+(r.result>0?'+':'')+money(r.result)+'</b></summary>'+
+      reserveLine_('Plan wydatków',r.plan)+reserveLine_('Wydatki · '+r.kind.toLowerCase(),r.expenses)+
+      (r.biggest.cents>0?reserveLine_('Największa kategoria · '+(r.biggest.name||'bez nazwy'),r.biggest.cents):'')+'</details>';
+    }).join('');
+  }catch{if(id===seq)out.textContent='Nie udało się odczytać roku. Otwórz ponownie po odświeżeniu.';}
+ };
+ await select.onchange();
+}
+function datesButton_(){
+ return window.budgetViewerRole==='owner'?'<button type="button" class="dates33" onclick="datesOpen_()">Moje terminy płatności ›</button>':'';
+}
+async function datesOpen_(loan='',label=''){
+ const box=planningDialog_(label?'Terminy · '+label:'Moje terminy');if(!box)return;
+ box.innerHTML='<p>Własne terminy w arkuszu. Oznaczenie płatności nie księguje wydatku ani nie zmienia planu.</p><section></section><p role="status">Odczytuję terminy…</p>';
+ const list=box.querySelector('section'),status=box.querySelector('[role=status]');
+ let record,busy=false;
+ const today=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Warsaw'}).format(new Date());
+ async function save(dates){
+  if(busy)return;busy=true;
+  const dialog=box.parentNode;
+  dialog.oncancel=e=>e.preventDefault();
+  dialog.querySelector('button').disabled=true;box.inert=true;status.textContent='Zapisuję…';
+  try{
+   record=await window.familyPlanning.save(record,{dates});
+   if(!box.isConnected)return;
+   draw();status.textContent='Zapisano w arkuszu.';
+   const panel=document.getElementById('buffer-panel');
+   if(panel?.record)panel.record=record;
+  }catch(e){status.textContent=e.message;}
+  finally{busy=false;box.inert=false;dialog.oncancel=null;dialog.querySelector('button').disabled=false;}
+ }
+ function draw(){
+  const dates=record.state.dates;
+  const sorted=dates.filter(d=>!loan||loan===d.loan).sort((a,b)=>a.done-b.done||a.date.localeCompare(b.date));
+  const next=sorted.find(d=>!d.done);
+  list.innerHTML='<strong>'+(next?(next.date<today?'Po terminie':next.date===today?'Na dziś':'Najbliższy termin')+' · '+next.date:'Brak otwartych terminów')+'</strong>'+
+   sorted.map(d=>'<article>'+reserveLine_(d.name,d.cents)+'<p>'+d.date+' · '+escapeHtml(d.account)+' · '+(d.planned?'w planie':'poza planem')+(d.done?' · opłacone':'')+'</p><button>'+(d.done?'Cofnij oznaczenie':'Oznacz jako opłacone')+'</button> <button>Usuń</button></article>').join('')+
+   '<form><h3>Dodaj termin</h3><label>Nazwa<input name="title" maxlength="60" required></label><label>Termin<input name="day" type="date" required></label><label>Kwota w zł<input name="amount" inputmode="decimal" required></label><label>Rachunek<input name="account" maxlength="60" required></label><label><input type="checkbox" name="planned"> Już w planie budżetu</label><button type="submit">Zapisz termin</button></form>';
+  list.querySelectorAll('article').forEach((el,i)=>{
+   const [toggle,remove]=el.querySelectorAll('button'),entry=sorted[i];
+   toggle.onclick=()=>save(dates.map(d=>d===entry?{...d,done:!d.done}:d));
+   remove.onclick=()=>{if(confirm('Usunąć termin „'+entry.name+'”?'))save(dates.filter(d=>d!==entry));};
+  });
+  const form=list.querySelector('form');
+  form.elements.namedItem('title').value=label?'Rata · '+label:'';
+  form.onsubmit=e=>{
+   e.preventDefault();
+   const v=k=>form.elements.namedItem(k).value.trim();
+   const cents=reserveAmount_(v('amount'));
+   if(!cents||!v('title')||!v('account')){status.textContent='Sprawdź nazwę, rachunek i kwotę.';return;}
+   save([...dates,{id:crypto.randomUUID(),date:v('day'),name:v('title'),account:v('account'),cents,loan,planned:form.elements.namedItem('planned').checked,done:false}]);
+  };
+ }
+ try{record=await window.familyPlanning.read();if(box.isConnected){status.textContent='';draw();}}
+ catch{status.textContent='Nie udało się pobrać terminów. Otwórz ponownie.';}
+}
+function loanMonth_(p,id,all){
+ const records=(all||[]).filter(x=>x.key===p.key&&(!id||x.split?.[2]===id));
+ const sum=f=>records.reduce((s,r)=>s+f(r),0);
+ const extra=r=>/nadpłata/i.test(r.bank);
+ const pending=records.filter(r=>!r.split||r.split[3]+r.split[4]!==r.paid);
+ const body=records.length?reserveLine_('Raty',sum(r=>extra(r)?0:r.paid))+reserveLine_('Nadpłaty',sum(r=>extra(r)?r.paid:0))+
+ (pending.length?'<p>Niepełny podział rat · '+pending.length+'</p>':reserveLine_('W tym kapitał',sum(r=>r.split[3]))+reserveLine_('W tym odsetki',sum(r=>r.split[4]))):'<p>Brak przypisanych spłat w tym miesiącu.</p>';
+ return '<details class="buffer-panel" data-debt-open="loanMonth"><summary>Spłaty i terminy</summary>'+body+
+ (id?'<p>Raty bez podziału sprawdzisz na liście kredytów.</p>':'')+
+ (window.budgetViewerRole==='owner'?'<button class="dates33" onclick="datesOpen_(debtId_||\'\',debtData_.periods.find(p=>p.key===debtPeriod_)?.items.find(i=>i.id===debtId_)?.name||\'\')">'+(id?'Terminy tego kredytu':'Wszystkie terminy')+' ›</button>':'')+'</details>';
+}
+
 const reserveKey_='budget-owner-buffer-v1';
 function reserveMonth_(now=new Date()){
  return new Intl.DateTimeFormat('sv-SE',{year:'numeric',month:'2-digit',timeZone:'Europe/Warsaw'}).format(now);
@@ -6203,9 +6302,9 @@ function resetReserve_(){
 function reserveDraw_(panel,failed=false){
  const body=panel.querySelector('[data-buffer-body]');
  let plan;
- try{plan=reserveGoals_(localStorage.getItem(reserveKey_));}catch{}
+ try{if(panel.record)plan=panel.record.state.plan??reserveGoals_(localStorage.getItem(reserveKey_));}catch{}
  panel.querySelector('[data-goals]').disabled=!plan;
- if(!plan){body.textContent='Nie można odczytać celów na tym urządzeniu. Wyliczenie wstrzymane.';return;}
+ if(!plan){body.textContent='Nie można odczytać celów. Odśwież dane. Wyliczenie wstrzymane.';return;}
  const est=reserveEstimate_(reserveSnapshot_,plan,Date.now());
  let html=est?'<div class="buffer-figure">'+(est.net<0?'Brakuje na cele':'Po odjęciu rezerw na cele')+'<strong>'+formatPLN(Math.abs(est.net)/100)+'</strong></div>':
     '<p role="status">'+(failed?'Brak spójnych sald obu rachunków. Sprawdź zakładkę Salda.':'Sprawdzam salda…')+'</p>';
@@ -6224,42 +6323,49 @@ function reserveDraw_(panel,failed=false){
   }
  }else html+='<p>Ustaw docelową poduszkę i kwoty zarezerwowane na inne cele.</p>';
  if(est)html+='<p>Odczyt aplikacji · '+new Date(est.stamp).toLocaleString('pl-PL')+'</p>';
- html+='<p>Szacunek wyłącznie z dwóch rachunków w PLN. Kwoty odłożonej w budżecie nie doliczamy ponownie. Środki dzieci, taty i inwestycje są poza wyliczeniem.</p><p>Cele są zapisane tylko na tym urządzeniu.</p>';
+ html+='<p>Szacunek wyłącznie z dwóch rachunków w PLN. Kwoty odłożonej w budżecie nie doliczamy ponownie. Środki dzieci, taty i inwestycje są poza wyliczeniem.</p><p>'+(panel.record.state.plan?'Cele z arkusza.':'Zapisz cele, aby udostępnić je na swoich urządzeniach.')+'</p>';
  body.innerHTML=html;
 }
 async function reserveOpen_(panel,force=false){
  if(document.documentElement.classList.contains('budget-locked')||!panel.isConnected||!panel.open||window.budgetViewerRole!=='owner'||activeView_!=='savings')return;
  if(panel.dataset.period!==reserveMonth_()){panel.hidden=true;return;}
- if(panel.dataset.reading==='yes'&&reserveFlight_)return;
+ if(panel.dataset.reading==='yes')return;
  if(force)reserveSnapshot_=null;
  const fresh=reserveSnapshot_&&Date.now()-Date.parse(reserveSnapshot_.readAt)<60000;
  if(!fresh)reserveSnapshot_=null;
- reserveDraw_(panel);
- if(fresh)return;
  panel.dataset.reading='yes';
+ panel.record=null;
+ panel.querySelector('[data-goals]').disabled=true;
+ panel.querySelector('[data-buffer-body]').textContent='Odczytuję cele…';
  const epoch=reserveEpoch_;
  const button=panel.querySelector('[data-reload]');
  button.disabled=true;
  try{
-  const data=await (reserveFlight_ ||= window.budgetRpc('getAccountBalances',[]));
+  const [settings,wallet]=await Promise.allSettled([window.familyPlanning.read(),fresh?reserveSnapshot_:(reserveFlight_ ||= window.budgetRpc('getAccountBalances',[]))]);
+  if(epoch!==reserveEpoch_)return;
+  panel.record=settings.value;
+  const data=wallet.value;
   if(epoch!==reserveEpoch_||window.budgetViewerRole!=='owner'||document.documentElement.classList.contains('budget-locked'))return;
   reserveSnapshot_=reserveEstimate_(data,{goals:[],target:0},Date.now())?
     {walletVerified:true,readAt:data.readAt,accounts:data.accounts.filter(r=>/^(Konto oszczędnościowe|Trade Republic · (?:moje środki|środki taty|razem))( · |$)/.test(r.name))}:null;
  }catch{if(epoch===reserveEpoch_)reserveSnapshot_=null;}
  finally{
   if(epoch===reserveEpoch_)reserveFlight_=null;
-  if(epoch===reserveEpoch_){button.disabled=false;delete panel.dataset.reading;}
+  button.disabled=false;delete panel.dataset.reading;
+  if(epoch!==reserveEpoch_&&panel.isConnected&&panel.open)reserveOpen_(panel);
   if(panel.isConnected&&panel.open&&epoch===reserveEpoch_&&window.budgetViewerRole==='owner')reserveDraw_(panel,true);
  }
 }
 function reserveEdit_(){
  if(window.budgetViewerRole!=='owner'||document.body.classList.contains('amounts-hidden'))return;
  let raw,plan;
- try{raw=localStorage.getItem(reserveKey_);plan=reserveGoals_(raw);}catch{}
+ const previous=document.getElementById('buffer-panel')?.record;
+ if(!previous)return;
+ try{raw=previous.state.plan===null?localStorage.getItem(reserveKey_):null;plan=previous.state.plan??reserveGoals_(raw);}catch{}
  if(!plan||document.getElementById('reserve-editor'))return;
  const dialog=document.createElement('dialog');
  dialog.id='reserve-editor';dialog.setAttribute('aria-labelledby','reserve-title');
- dialog.innerHTML=`<form><h2 id="reserve-title">Poduszka i cele</h2><p>Plan tylko na tym urządzeniu. Zapis nie wykonuje przelewów i nie zmienia budżetu.</p>
+ dialog.innerHTML=`<form><h2 id="reserve-title">Poduszka i cele</h2><p>Cele będą widoczne dla osób z dostępem do arkusza. Zapis nie wykonuje przelewów i nie zmienia budżetu.</p>
  <label>Docelowa poduszka w zł<input name="target" inputmode="decimal" placeholder="Bez celu"></label>
  <h3>Rezerwy z obu rachunków</h3><p>Wpisz kwoty już przeznaczone na inne cele. Każdą uwzględnij tylko raz.</p>
  <div data-rows></div><button type="button" data-add>＋ Dodaj cel</button><p role="alert"></p>
@@ -6279,8 +6385,9 @@ function reserveEdit_(){
  plan.goals.forEach(add);
  form.querySelector('[data-add]').onclick=()=>add();
  form.querySelector('[data-cancel]').onclick=()=>dialog.close();
- form.onsubmit=e=>{
+ form.onsubmit=async e=>{
   e.preventDefault();
+  if(form.inert)return;
   if(window.budgetViewerRole!=='owner'||activeView_!=='savings')return dialog.close();
   const target=reserveAmount_(form.elements.namedItem('target').value.trim()||'0');
   const goals=Array.from(rows.children,row=>{
@@ -6290,12 +6397,14 @@ function reserveEdit_(){
   const next=JSON.stringify({target,goals});
   if(!reserveGoals_(next)){error.textContent='Sprawdź kwoty i nazwy. Każdy cel musi mieć inną nazwę i dodatnią kwotę.';return;}
   try{
-   if(localStorage.getItem(reserveKey_)!==raw){error.textContent='Cele zmieniono w innym oknie. Otwórz je ponownie.';return;}
-   localStorage.setItem(reserveKey_,next);
-  }catch{error.textContent='Zapis na tym urządzeniu nie powiódł się.';return;}
-  dialog.close();
-  const panel=document.getElementById('buffer-panel');
-  if(panel)reserveDraw_(panel,!reserveFlight_);
+   if(previous.state.plan===null&&localStorage.getItem(reserveKey_)!==raw){error.textContent='Cele zmieniono w innym oknie. Otwórz je ponownie.';return;}
+   form.inert=true;dialog.oncancel=e=>e.preventDefault();error.textContent='Zapisuję…';
+   await window.familyPlanning.save(previous,{plan:JSON.parse(next)});
+   dialog.close();
+   const panel=document.getElementById('buffer-panel');
+   if(panel){panel.record=null;if(panel.dataset.reading==='yes')resetReserve_();else reserveOpen_(panel);}
+  }catch(e){error.textContent=e.message;}
+  finally{form.inert=false;dialog.oncancel=null;}
  };
  dialog.onclose=()=>dialog.remove();document.body.append(dialog);dialog.showModal();
 }
@@ -6312,7 +6421,7 @@ window.addEventListener('budget-assignment-saved',()=>{
  if(panel?.open)reserveOpen_(panel);
 });
 window.addEventListener('budget-reserve-lock',()=>{
- resetReserve_();document.getElementById('reserve-editor')?.close();
+ resetReserve_();document.getElementById('reserve-editor')?.close();document.getElementById('planning33')?.close();
  document.getElementById('buffer-panel')?.remove();
 });
 document.addEventListener('visibilitychange',()=>{
@@ -6606,6 +6715,7 @@ function renderDebtsContentV24_(){
  ${item?`<section class="sav-hero debt-hero loan-summary"><div class="loan-icons" aria-hidden="true">${(debtId_?[item]:active).map(i=>`<span class="glass-mini" data-art="${escapeHtml(debtIcon_(i))}" title="${escapeHtml(i.name)}"></span>`).join('')}</div><div>${debtId_?'Pozostało do spłaty':'Pozostało do spłaty łącznie'}</div><strong class="balance-total ${savingsPLN_(item.total).length>15?'balance-total-long':''}">${savingsPLN_(item.total)}</strong><span class="savings-change">${change}</span><div class="debt-breakdown"><span>Kapitał <b>${savingsPLN_(item.principal)}</b></span><span>Odsetki <b>${savingsPLN_(item.interest)}</b></span></div>${p.inProgress?'<span class="debt-progress">Miesiąc w trakcie</span>':''}</section>${!debtId_?debtComposition_(active):''}${item.asOf&&item.asOf<p.key?'<p class="sav-muted debt-note">Ostatni zapis: '+savingsLabel_(item.asOf)+'.</p>':''}`:'<section class="sav-panel">Brak zapisu tego zobowiązania w wybranym okresie.</section>'}
 
  <div id="family-loan-actions"></div>
+ ${loanMonth_(p,debtId_,debtData_.installments)}
  ${installmentPanel_(p)}
  ${!debtId_?`<section class="debt-active"><h2>Aktywne kredyty <span class="debt-count">${active.length}</span></h2>${active.length?'<div class="sav-grid debt-grid">'+active.slice().sort((a,b)=>b.total-a.total).map(i=>debtCard_(i,p.key)).join('')+'</div>':'<div class="sav-panel">Brak zobowiązań z dodatnim saldem w tym okresie.</div>'}</section>`:''}
  ${debtChart_()}
@@ -6665,11 +6775,13 @@ function toggleAmounts_(){amountsHidden_=!amountsHidden_;try{localStorage.setIte
 
 
 function budgetPeriods_(){const end=getCurrentYearMonth(),rows=[];for(let n=monthToIndex(MIN_YEAR,MIN_MONTH);n<=monthToIndex(end.year,end.month);n++){const year=Math.floor(n/12),month=n%12+1;rows.push({year,month,key:year+'-'+String(month).padStart(2,'0')});}return rows;}
-function budgetSelectPeriod_(key){const parts=key.split('-').map(Number);changeMonth(monthToIndex(parts[0],parts[1])-monthToIndex(selectedYear,selectedMonth));}
+function budgetSelectPeriod_(key){
+ if(key==='annual'){document.getElementById('budget-period').value=selectedYear+'-'+String(selectedMonth).padStart(2,'0');annualOpen_(selectedYear);return;}
+ const parts=key.split('-').map(Number);changeMonth(monthToIndex(parts[0],parts[1])-monthToIndex(selectedYear,selectedMonth));}
 function privacyButton_(){return `<button id="privacy-toggle" class="privacy-eye" type="button" onclick="toggleAmounts_()" aria-label="Ukryj kwoty" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/><path class="eye-slash" d="m3 3 18 18"/></svg></button>`;}
 function unifiedHeader_(type,title,periods,key,back){
  const select=type==='budget'?'budgetSelectPeriod_':type==='sav'?'savingsSelect_':'debtSelect_';
- return `<header class="unified-header ${type==='budget'?'dashboard-month-sticky':'sav-sticky'}"><div class="unified-title-row">${back?`<button id="${type}-back" class="unified-back" onclick="${back}" aria-label="Wróć do podsumowania">‹</button>`:'<span class="unified-spacer" aria-hidden="true"></span>'}<h1>${escapeHtml(title)}</h1>${privacyButton_()}</div><div class="unified-period"><div class="month-nav-label"><label class="sr-only" for="${type}-period">Wybierz okres</label><select id="${type}-period" onchange="${select}(this.value)">${periods.slice().reverse().map(p=>`<option value="${p.key}" ${p.key===key?'selected':''}>${getMonthLabel(p.year,p.month)}</option>`).join('')}</select></div></div></header>`;
+ return `<header class="unified-header ${type==='budget'?'dashboard-month-sticky':'sav-sticky'}"><div class="unified-title-row">${back?`<button id="${type}-back" class="unified-back" onclick="${back}" aria-label="Wróć do podsumowania">‹</button>`:'<span class="unified-spacer" aria-hidden="true"></span>'}<h1>${escapeHtml(title)}</h1>${privacyButton_()}</div><div class="unified-period"><div class="month-nav-label"><label class="sr-only" for="${type}-period">Wybierz okres</label><select id="${type}-period" onchange="${select}(this.value)">${type==='budget'&&window.budgetViewerRole==='owner'?'<option value="annual">Bilans roku</option>':''}${periods.slice().reverse().map(p=>`<option value="${p.key}" ${p.key===key?'selected':''}>${getMonthLabel(p.year,p.month)}</option>`).join('')}</select></div></div></header>`;
 }
 
 // V22: on-demand monthly entries; no extra requests during closed-panel startup.

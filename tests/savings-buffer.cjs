@@ -1,7 +1,7 @@
 const a=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const html=fs.readFileSync('index.html','utf8');
 const section=(s,e)=>{const i=html.indexOf(s),j=html.indexOf(e,i);a(i>0&&j>i);return html.slice(i,j)};
-const ctx=vm.createContext({window:{budgetViewerRole:'owner'},BudgetPlan:{reservedSavings:()=>5},localStorage:{getItem:()=>null},activeView_:'savings',document:{documentElement:{classList:{contains:()=>false}}}});
+const ctx=vm.createContext({window:{budgetViewerRole:'owner',familyPlanning:{read:async()=>({state:{plan:null}})}},BudgetPlan:{reservedSavings:()=>5},localStorage:{getItem:()=>null},activeView_:'savings',document:{documentElement:{classList:{contains:()=>false}}}});
 vm.runInContext(section('function formatPLN(value)','function formatHistoryValue')+section('function escapeHtml(value)','\n    }')+'\n    }\n'+section("const reserveKey_=","window.addEventListener('budget-assignment-saved',()=>{"),ctx);
 const now=Date.now(),data={readAt:new Date(now).toISOString(),walletVerified:true,accounts:[
  ['Konto oszczędnościowe · BO 30.11.2026',201.12],['Trade Republic · moje środki',100],['Trade Republic · środki taty',3000],['Trade Republic · razem',3100],
