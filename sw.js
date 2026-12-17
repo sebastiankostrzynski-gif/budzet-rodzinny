@@ -1,4 +1,4 @@
-const SHELL_CACHE = 'budzet-rodzinny-shell-fast-v35';
+const SHELL_CACHE = 'budzet-rodzinny-shell-fast-v36';
 const RUNTIME_CACHE = 'budzet-rodzinny-runtime-v8';
 
 const APP_SHELL = [
@@ -49,19 +49,11 @@ self.addEventListener('install', event => {
       if(!asset.ok)throw Error('Nie udało się przygotować aplikacji.');
       await cache.put(url,asset);
     }));
-    const viewUrl = new URL('./launch-screen.html', self.registration.scope);
-    const view = await fetch(viewUrl, {cache:'no-store'});
-    if (!view.ok) throw Error('Nie udało się pobrać ekranu startowego.');
-    const shell = await criticalResponse.text();
-    const start = shell.indexOf('<section id="budget-login"');
-    const end = shell.indexOf('</section>', start);
-    if (start < 0 || end < 0) throw Error('Brak ekranu startowego w aplikacji.');
-    const html = shell.slice(0,start) + await view.text() + shell.slice(end + '</section>'.length);
-    const headers = new Headers(criticalResponse.headers);
-    for (const key of ['content-length','content-encoding','etag']) headers.delete(key);
-    const themedShell = new Response(html,{headers});
-    await cache.put(criticalUrl, themedShell.clone());
-    await cache.put(self.registration.scope, themedShell);
+    // The same complete login screen is served online and offline.
+    const shell = await criticalResponse.clone().text();
+    if (!shell.includes('id="wallet-login-status"') || !shell.includes('data-switch-account')) throw Error('Niekompletny ekran logowania.');
+    await cache.put(criticalUrl, criticalResponse.clone());
+    await cache.put(self.registration.scope, criticalResponse);
 
     const fetched=new Set(['./','./index.html',...requiredAssets.map(name=>'./'+name)]);
     const optionalPaths=APP_SHELL.filter(path=>!fetched.has(path));
