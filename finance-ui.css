@@ -222,3 +222,19 @@ button,input,select,textarea{font-family:inherit}
 .outlook-body .outlook-subtotal{border-top:1px solid #dfe4df;margin-top:7px}.outlook-body .outlook-total{border-top:1px solid #dfe4df;margin-top:9px;padding-top:14px;font-weight:700}
 .outlook-body p{margin:12px 0 0}.outlook-note{color:#64736c;font-size:12px}
 @media(max-width:480px){.outlook-body{padding:14px 12px;font-size:13px}.outlook-body dl>div{gap:10px}}
+
+/* Forecast and indicative dates share the existing disclosure. */
+.outlook-body h3{margin:16px 0 4px;color:#234833;font-size:15px;line-height:1.35}
+.outlook-body>h3:first-child{margin-top:0}
+.outlook-body .included{color:#53675d;font-size:13px;padding:0 0 6px 10px}
+.outlook-body .included dd{font-weight:500}
+.outlook-body dl>div{flex-wrap:wrap;row-gap:2px}
+.outlook-body dt{overflow-wrap:anywhere;flex:1 1 124px}
+.outlook-body dd{margin-left:auto}
+.outlook-body summary,.outlook-body [data-calendar] button{min-height:44px;cursor:pointer;font-size:14px;color:#236043;line-height:44px}
+.outlook-body [data-calendar] p{font-size:13px;color:#53675d;margin:6px 0 10px}
+.outlook-body .due-line{display:grid;grid-template-columns:42px minmax(0,1fr) auto;gap:8px;align-items:baseline;border-top:1px solid #e6ebe7;padding:10px 0;font-size:13px;overflow-wrap:anywhere}
+.due-line small{display:block;color:#53675d;font-size:12px}
+.due-line strong{white-space:nowrap;font-variant-numeric:tabular-nums}
+.outlook-calculation{margin-top:10px;border-top:1px solid #dfe4df}
+@media(max-width:360px){.outlook-body .due-line{grid-template-columns:40px minmax(0,1fr)}.due-line strong{grid-column:2}}

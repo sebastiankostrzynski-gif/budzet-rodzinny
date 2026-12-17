@@ -1,0 +1,44 @@
+const fs=require('node:fs'),vm=require('node:vm'),a=require('node:assert/strict');
+const context={window:{budgetViewerRole:'owner'},localStorage:{getItem(){return null}},document:{dispatchEvent(){}},Event:class{}};
+const src=fs.readFileSync('budget-plan.js','utf8');
+const plan=vm.runInNewContext(src+';BudgetPlan',context);
+const grid=Array.from({length:24},()=>[]);
+for(const [i,n] of [[0,'Konto podstawowe'],[20,'Konto Select']]){
+ grid[i]=[n,1,2,3,4,5,8,9,10,11,13,21,29];
+}
+grid[18]=grid[23]=['RAZEM'];
+grid[1]=['Past',100];grid[2]=['A'];grid[2][11]=15.55;grid[3]=['B'];grid[3][12]=200;
+grid[21]=['C'];grid[21][11]=15.55;
+const read=(p,day)=>plan.paymentDays(grid,p,p+'-'+day);
+a.equal(read('2026-12','21').length,3);
+a.equal(read('2026-12','21')[1].account,'Konto Select');
+a.equal(read('2026-12','21')[0].cents,1555);
+a.equal(read('2026-12','30').length,0);
+a.equal(read('2027-02','22').length,0);
+a.equal(read('2028-02','22').length,1);
+a.equal(plan.paymentDays(grid,'2026-12','2027-01-01'),null);
+grid[20][2]=1;a.equal(read('2027-01','01'),null);
+const d={year:2026,monthNumber:12,isCurrentMonth:true,wolneSrodki:300,fundsBasis:{version:1,cents:30000,forecastCents:10000},categories:[{name:'<Test>',budget:10,execution:20},{name:'Dom',budget:500,execution:100}],monthSummary:{period:'2026-12',version:1,plannedExpenses:51000,plannedIncome:42000,actualCapital:0,plannedCapital:2000,remainingCapital:2000,spent:12000,remaining:40000}};
+const html=()=>plan.monthSummaryHtml(d);
+a.equal(plan.monthOutlook(d).result,-12000);a.match(html(),/−120,00/);a.match(html(),/oczekiwane wynagrodzenie/);
+a.match(html(),/data-calendar/);a.match(html(),/pozostałe limity/);a.doesNotMatch(html(),/<Test>/);a.match(html(),/&#60;Test&#62;/);
+plan.remember({revision:1,entries:[{kind:'save',source:'2026-12',cents:1000}]});a.equal(plan.monthOutlook(d).result,-12000);
+d.categories[0].budget=20;a.doesNotMatch(html(),/pozostałe limity/);
+context.window.budgetViewerRole='viewer';a.doesNotMatch(html(),/data-calendar/);
+context.window.budgetViewerRole='owner';d.isCurrentMonth=false;a.doesNotMatch(html(),/data-calendar/);
+d.isClosedMonth=true;a.doesNotMatch(html(),/data-calendar|Prognozowany wynik/);
+console.log('PASS payment grid, accounts, invalid dates, year and leap boundary, signed results, income, savings, plan reconciliation, roles, HTML escaping');
+(async()=>{
+ grid[20][2]=2;
+ let reads=0;
+ const node=()=>({children:[],append(...items){this.children.push(...items)},replaceChildren(...items){this.children=items}});
+ context.document.createElement=node;
+ context.window.budgetPlanApi={paymentDays:async()=>{reads++;return grid}};
+ const box=node(),panel={open:false,isConnected:true,querySelector:()=>box};
+ const attach=vm.runInNewContext(src.replace('return {paymentDays,readMonthSummary','return {attachCalendar,paymentDays,readMonthSummary')+';BudgetPlan.attachCalendar',{...context,Date:class extends Date{constructor(...args){super(...(args.length?args:['2026-12-17T10:00:00Z']))}}});
+ attach(panel,'2026-12');a.equal(reads,0);
+ panel.open=true;await panel.ontoggle();a.equal(reads,1);
+ a.equal(box.children.filter(n=>n.className==='due-line').length,3);
+ await panel.ontoggle();a.equal(reads,1);
+ console.log('PASS lazy load and duplicate suppression');
+})().catch(error=>{console.error(error);process.exitCode=1});

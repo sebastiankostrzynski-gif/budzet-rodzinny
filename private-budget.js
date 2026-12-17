@@ -16,6 +16,7 @@
   const gate = document.getElementById('budget-login');
   const status = gate.querySelector('[role=status]');
   const button = gate.querySelector('button');
+  let calendarRead;
   let token = '', expires = 0, started = false, client;
   const verifiedKey = 'budget-verified-test-file-v1';
   const cacheKey = 'budget-fresh-cache-test-v1';
@@ -45,6 +46,7 @@
     }).catch(()=>{});
   }
   function clearSession() {
+    calendarRead=undefined;
     for (const storage of [sessionStorage, localStorage]) {
       try { storage.removeItem(sessionKey); } catch (_) {}
     }
@@ -102,7 +104,7 @@
   function diagnosticStore(){try{localStorage.setItem(diagnosticKey,JSON.stringify({enabled:diagnosticEnabled,rows:diagnosticRows,trial:diagnosticTrial,network:diagnosticNetwork,cache:diagnosticCache,phase:diagnosticPhase}));}catch(_){} }
   function diagnosticRecord(kind,operation,ms,ok,bytes){
     if(!diagnosticEnabled||window.budgetViewerRole!=='owner')return;
-    diagnosticRows.push({build:'fast-v30',trial:diagnosticTrial,phase:diagnosticPhase,network:diagnosticNetwork,cache:diagnosticCache,
+    diagnosticRows.push({build:'fast-v31',trial:diagnosticTrial,phase:diagnosticPhase,network:diagnosticNetwork,cache:diagnosticCache,
       kind,operation,ms:Math.max(0,Math.round(ms)),ok:!!ok,bytes:null,
       atMs:Math.round(performance.now()),mode:matchMedia('(display-mode: standalone)').matches?'pwa':'browser'});
     if(diagnosticRows.length>300)diagnosticRows.shift(); diagnosticStore();
@@ -128,7 +130,7 @@
       <p><label>Połączenie <select data-network><option value="unknown">Nieokreślone</option><option value="wifi">Wi-Fi</option><option value="cellular">LTE / 5G</option><option value="cloud">Przeglądarka chmurowa</option></select></label></p>
       <p><label>Pamięć <select data-cache><option value="unknown">Nieokreślona</option><option value="cold">Zimny start</option><option value="warm">Dane w pamięci</option></select></label></p>
       <p><label>Seria <select data-phase><option value="before">Przed</option><option value="after">Po</option></select></label></p>
-      <button type="button" data-trial>Nowa próba</button> <button type="button" data-export>Eksportuj pomiary</button> <button type="button" data-clear>Wyczyść pomiary</button><p data-count></p><p>Po „Nowa próba” wykonaj jedną czynność. Dla startu zamknij i otwórz PWA. Powtórz pięć razy na każdej sieci. Nie twórz fikcyjnych płatności. Etapy bez znacznika pozostają niezmierzone. Wersja fast-v30.</p>`;
+      <button type="button" data-trial>Nowa próba</button> <button type="button" data-export>Eksportuj pomiary</button> <button type="button" data-clear>Wyczyść pomiary</button><p data-count></p><p>Po „Nowa próba” wykonaj jedną czynność. Dla startu zamknij i otwórz PWA. Powtórz pięć razy na każdej sieci. Nie twórz fikcyjnych płatności. Etapy bez znacznika pozostają niezmierzone. Wersja fast-v31.</p>`;
     diagnosticPanel.hidden=!new URLSearchParams(location.search).has('diagnostyka');
     document.body.append(diagnosticPanel);
     const q=x=>diagnosticPanel.querySelector(x);
@@ -3284,7 +3286,17 @@
     const monthSummary=BudgetPlan.readMonthSummary(data,summaryRows(summaryPlan),summaryRows(execution));
     return {...data,wolneSrodki:(neutral-flow)/100,fundsBasis:{version:1,cents:neutral,forecastCents:forecast},monthSummary};
   }
+
   window.budgetPlanApi = {
+    async paymentDays(){
+      if(window.budgetViewerRole!=='owner'||!token||Date.now()>=expires)throw Error('Sesja wygasła.');
+      if(calendarRead?.session===token && Date.now()-calendarRead.time<60000)return calendarRead.rows;
+      const session=token;
+      const result=await queueSheets(encodeURIComponent("'Planowanie'!A2:M25")+'?valueRenderOption=UNFORMATTED_VALUE');
+      if(session!==token||Date.now()>=expires||window.budgetViewerRole!=='owner')throw Error('Sesja wygasła.');
+      calendarRead={session,time:Date.now(),rows:result.values};
+      return result.values;
+    },
     pending(){return JSON.parse(localStorage.getItem(planReceiptKey)||'null');},
     async read() {
       const rows=(await queueSheets(encodeURIComponent("'Decyzje budżetowe'!A2:B"))).values||[];
