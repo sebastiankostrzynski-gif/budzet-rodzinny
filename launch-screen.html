@@ -19,7 +19,7 @@
 <section id="budget-login" aria-label="Otwieranie prywatnego budżetu"><div class="gate-card">
 <header><h1>Budżet <span id="budget-gate-year"></span></h1></header>
 <img class="gate-wallet" src="./icons/start-wallet.webp" alt="" fetchpriority="high" width="800" height="822">
-<div class="gate-actions"><p role="status" id="wallet-login-status">Otwieranie budżetu…</p><button type="button" disabled>Zaloguj przez Google</button><button type="button" data-file hidden>Wybierz arkusz</button></div></div></section>
+<div class="gate-actions"><p role="status" id="wallet-login-status">Otwieranie budżetu…</p><button type="button" disabled>Zaloguj się przez Google</button><button type="button" data-file hidden>Wybierz arkusz</button></div></div></section>
 <script>
 (() => {
   const status = document.getElementById('wallet-login-status');
@@ -34,7 +34,7 @@
   const update = () => {
     const message = messages.get(status.textContent);
     if (message) status.textContent = message;
-    status.hidden = status.textContent.startsWith('Dotknij „Zaloguj przez Google”');
+    status.hidden = status.textContent.startsWith('Dotknij „Zaloguj się przez Google”');
   };
   new MutationObserver(update).observe(status, { childList: true, subtree: true, characterData: true });
   update();

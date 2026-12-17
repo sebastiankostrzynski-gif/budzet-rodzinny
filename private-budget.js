@@ -80,7 +80,7 @@
   function lock(message) {
     document.documentElement.classList.add('budget-locked');
     gate.hidden=false;status.textContent=message;
-    button.textContent=sessionValid()&&remembered()?'Ponów otwarcie budżetu':accountHint()?'Odnów dostęp Google':'Zaloguj przez Google';
+    button.textContent=sessionValid()&&remembered()?'Ponów otwarcie budżetu':'Zaloguj się przez Google';
     button.disabled=!client;
     const switchAccount=gate.querySelector('[data-switch-account]');
     if(switchAccount) {
@@ -180,7 +180,7 @@
     const res = await fetch(endpoint,{method:'POST',credentials:'omit',cache:'no-store',redirect:'error',
       headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
       body:JSON.stringify({function:method,parameters:args})});
-    if(res.status===401){token='';expires=0;clearSession();lock('Sesja Google wygasła. Odnów dostęp.');}
+    if(res.status===401){token='';expires=0;clearSession();lock('Sesja wygasła. Zaloguj się ponownie.');}
     const data=await res.json();
     if(!res.ok || data.error) {
       const error=Error(data.error?.details?.[0]?.errorMessage || data.error?.message || 'Błąd połączenia z budżetem.');
@@ -4566,7 +4566,7 @@
       client.requestAccessToken({prompt:'select_account'});
     };
     if (!startupSessionRestored) {
-      lock('Otwórz prywatny budżet za pomocą Google.');
+      lock(accountHint() ? 'Witaj ponownie' : 'Witaj w budżecie rodzinnym');
     } else {
       // The SDK may finish while the startup read is still running.
       // Avoid duplicate requests if the user taps while it is in flight.

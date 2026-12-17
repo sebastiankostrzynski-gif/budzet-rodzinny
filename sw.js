@@ -1,4 +1,4 @@
-const SHELL_CACHE = 'budzet-rodzinny-shell-manual-catalog-v26';
+const SHELL_CACHE = 'budzet-rodzinny-shell-login-v27';
 const RUNTIME_CACHE = 'budzet-rodzinny-runtime-v8';
 
 const APP_SHELL = [
