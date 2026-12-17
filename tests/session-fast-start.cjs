@@ -21,7 +21,7 @@ let message='',disabled=false;
 const switchAccount={hidden:true,disabled:false},button={textContent:'',disabled:false};
 const gate={hidden:true,querySelector:q=>q==='[data-switch-account]'?switchAccount:null};
 const document={documentElement:{classList:{add(){}}}};
-const window={budgetViewerRole:'owner'};
+const window={budgetViewerRole:'owner',dispatchEvent(e){this.lastEvent=e.type}};
 let token='still-valid',expires=Date.now()+240000,client={};
 const mockFetch=async()=>({ok:true,json:async()=>({email:'verified@example.com',email_verified:true})});
 const create=new Function('document','window','localStorage','sessionStorage','gate','button','status','testFileId','verifiedKey','fetch','initialToken','initialExpires','client',
@@ -33,6 +33,7 @@ assert.equal(state.sessionValid(),true);
 assert.equal(state.accountHint(),'owner@example.com');
 state.rememberSession();assert(session.has('budget-google-session-v1'));
 state.lock('Chwilowa awaria');
+assert.equal(window.lastEvent,'budget-reserve-lock');
 assert.equal(button.textContent,'Ponów otwarcie budżetu');
 assert.equal(switchAccount.hidden,false);
 state.clearSession();

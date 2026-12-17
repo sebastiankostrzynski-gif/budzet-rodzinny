@@ -5929,7 +5929,11 @@ function savingsWithReserve_(p){
    items:[...cash.items,{name:'Rezerwacja z budżetu',value:reserve}]}}};
 }
 function savingsRefresh_(automatic=false){
- if(activeView_==='savings')refreshSavingsPlan_();
+ if(activeView_==='savings'){
+  refreshSavingsPlan_();
+  const panel=document.getElementById('buffer-panel');
+  if(panel?.open&&!document.hidden)reserveOpen_(panel,!automatic);
+ }
  if(savingsBusy_ || (automatic && !balanceNeedsRead_(savingsData_,savingsError_)))return;
  if(!navigator.onLine){savingsError_='Brak internetu';if(activeView_==='savings')renderSavings_();return;}
  savingsBusy_=true;savingsError_='';if(!savingsData_&&activeView_==='savings')renderSavings_();else savingsStatus_();
@@ -6133,6 +6137,188 @@ function openBalances_() {
   restoreWallet();
   refresh();
 }
+// The allocation view and the wallet view overlap. Never add their balances.
+const reserveKey_='budget-owner-buffer-v1';
+function reserveMonth_(now=new Date()){
+ return new Intl.DateTimeFormat('sv-SE',{year:'numeric',month:'2-digit',timeZone:'Europe/Warsaw'}).format(now);
+}
+function reserveAmount_(text){
+ const s=String(text).trim().replace(/[ \u00a0\u202f]/g,'').replace(',','.');
+ if(!/^\d{1,9}(?:\.\d{1,2})?$/.test(s))return null;
+ return Math.round(Number(s)*100);
+}
+function reserveGoals_(raw){
+ if(raw===null)return {target:0,goals:[]};
+ try{
+  const x=JSON.parse(raw);
+  const valid=n=>Number.isSafeInteger(n)&&n>=0&&n<1e11;
+  if(!valid(x.target)||!Array.isArray(x.goals)||x.goals.length>20)return null;
+  const labels=new Set();
+  for(const g of x.goals){
+   if(typeof g.name!=='string'||!g.name.trim()||g.name.length>60||!valid(g.cents)||!g.cents)return null;
+   labels.add(g.name.trim().toLocaleLowerCase('pl'));
+  }
+  return labels.size===x.goals.length?x:null;
+ }catch{return null;}
+}
+function reserveEstimate_(data,plan,now){
+ const stamp=Date.parse(data?.readAt);
+ if(!plan||!data?.walletVerified||data.walletFallback||data.walletPartial||data.source==='workbook'||
+    !Number.isFinite(stamp)||stamp>now+30000||now-stamp>300000||!Array.isArray(data.accounts))return null;
+ function one(label){
+  const found=data.accounts.filter(r=>(r.currency==null||r.currency==='PLN')&&
+   (r.name===label||String(r.name).startsWith(label+' · ')));
+  const r=found[0];
+  if(found.length!==1||r.sourceConflict||!Number.isFinite(r.amount)||
+     /uzgodnieni|sprzeczne|ostatni odczyt|oczekuje|oczekiwanie|do sprawdzenia|szacowan|szacunek/i.test(r.name))return null;
+  return Math.round(r.amount*100);
+ }
+ const erste=one('Konto oszczędnościowe'),trade=one('Trade Republic · moje środki');
+ const other=one('Trade Republic · środki taty'),total=one('Trade Republic · razem');
+ if(![erste,trade,other,total].every(Number.isSafeInteger)||trade+other!==total)return null;
+ const liquid=erste+trade,earmarked=plan.goals.reduce((s,g)=>s+g.cents,0);
+ const net=liquid-earmarked;
+ return {erste,trade,liquid,earmarked,net,shortfall:Math.max(0,plan.target-net),stamp};
+}
+function reserveLine_(label,cents){
+ return '<div class="buffer-line"><span>'+escapeHtml(label)+'</span><strong>'+formatPLN(cents/100)+'</strong></div>';
+}
+function reservePanel_(p){
+ const g=p.groups,owner=window.budgetViewerRole==='owner'&&p.key===reserveMonth_();
+ const cash=Math.round(g.cash.value*100),saved=Math.round(BudgetPlan.reservedSavings(p.key)*100);
+ return `<details class="buffer-panel" data-sav-disclosure="allocation"><summary>Podział oszczędności</summary>
+ ${reserveLine_('Część gotówkowa w budżecie',cash)}
+ ${saved?'<div class="buffer-included">'+reserveLine_('W tym odłożone z budżetu',saved)+'</div>':''}
+ ${reserveLine_('Obligacje',Math.round(g.bonds.value*100))}
+ ${reserveLine_('Akcje i ETF',Math.round(g.investments.value*100))}
+ ${reserveLine_('Emerytura',Math.round(g.retirement.value*100))}
+ ${reserveLine_('Środki dzieci',Math.round(g.children.value*100))}
+ <p>Zmiana wartości portfela może obejmować wpłaty, wypłaty i zmianę wyceny.</p></details>
+ ${owner?'<details id="buffer-panel" class="buffer-panel" data-sav-disclosure="buffer" data-period="'+p.key+'"><summary>Poduszka i cele</summary><div data-buffer-body></div><div class="buffer-actions"><button type="button" data-goals>Ustaw cele</button><button type="button" data-reload>Odśwież salda</button></div></details>':''}`;
+}
+let reserveSnapshot_,reserveFlight_,reserveEpoch_=0;
+function resetReserve_(){
+ reserveEpoch_++;reserveSnapshot_=null;reserveFlight_=null;
+}
+function reserveDraw_(panel,failed=false){
+ const body=panel.querySelector('[data-buffer-body]');
+ let plan;
+ try{plan=reserveGoals_(localStorage.getItem(reserveKey_));}catch{}
+ panel.querySelector('[data-goals]').disabled=!plan;
+ if(!plan){body.textContent='Nie można odczytać celów na tym urządzeniu. Wyliczenie wstrzymane.';return;}
+ const est=reserveEstimate_(reserveSnapshot_,plan,Date.now());
+ let html=est?'<div class="buffer-figure">'+(est.net<0?'Brakuje na cele':'Po odjęciu rezerw na cele')+'<strong>'+formatPLN(Math.abs(est.net)/100)+'</strong></div>':
+    '<p role="status">'+(failed?'Brak spójnych sald obu rachunków. Sprawdź zakładkę Salda.':'Sprawdzam salda…')+'</p>';
+ if(est){
+  html+=reserveLine_('Erste · oszczędnościowe',est.erste)+reserveLine_('Trade Republic · własne PLN',est.trade)+
+    reserveLine_('Razem na dwóch rachunkach',est.liquid);
+ }
+ html+=reserveLine_('Zarezerwowane na cele',plan.goals.reduce((sum,g)=>sum+g.cents,0))+
+   '<div class="buffer-included">'+plan.goals.map(g=>reserveLine_(g.name,g.cents)).join('')+'</div>';
+ if(plan.target){
+  html+=reserveLine_('Docelowa poduszka',plan.target);
+  if(est){
+   const ratio=Math.max(0,Math.min(100,est.net/plan.target*100));
+   html+='<progress aria-label="Realizacja celu poduszki" max="100" value="'+ratio+'"></progress>'+
+     (est.shortfall?reserveLine_('Brakuje do pełnego pokrycia celów i poduszki',est.shortfall):reserveLine_('Ponad cel poduszki',est.net-plan.target));
+  }
+ }else html+='<p>Ustaw docelową poduszkę i kwoty zarezerwowane na inne cele.</p>';
+ if(est)html+='<p>Odczyt aplikacji · '+new Date(est.stamp).toLocaleString('pl-PL')+'</p>';
+ html+='<p>Szacunek wyłącznie z dwóch rachunków w PLN. Kwoty odłożonej w budżecie nie doliczamy ponownie. Środki dzieci, taty i inwestycje są poza wyliczeniem.</p><p>Cele są zapisane tylko na tym urządzeniu.</p>';
+ body.innerHTML=html;
+}
+async function reserveOpen_(panel,force=false){
+ if(document.documentElement.classList.contains('budget-locked')||!panel.isConnected||!panel.open||window.budgetViewerRole!=='owner'||activeView_!=='savings')return;
+ if(panel.dataset.period!==reserveMonth_()){panel.hidden=true;return;}
+ if(panel.dataset.reading==='yes'&&reserveFlight_)return;
+ if(force)reserveSnapshot_=null;
+ const fresh=reserveSnapshot_&&Date.now()-Date.parse(reserveSnapshot_.readAt)<60000;
+ if(!fresh)reserveSnapshot_=null;
+ reserveDraw_(panel);
+ if(fresh)return;
+ panel.dataset.reading='yes';
+ const epoch=reserveEpoch_;
+ const button=panel.querySelector('[data-reload]');
+ button.disabled=true;
+ try{
+  const data=await (reserveFlight_ ||= window.budgetRpc('getAccountBalances',[]));
+  if(epoch!==reserveEpoch_||window.budgetViewerRole!=='owner'||document.documentElement.classList.contains('budget-locked'))return;
+  reserveSnapshot_=reserveEstimate_(data,{goals:[],target:0},Date.now())?
+    {walletVerified:true,readAt:data.readAt,accounts:data.accounts.filter(r=>/^(Konto oszczędnościowe|Trade Republic · (?:moje środki|środki taty|razem))( · |$)/.test(r.name))}:null;
+ }catch{if(epoch===reserveEpoch_)reserveSnapshot_=null;}
+ finally{
+  if(epoch===reserveEpoch_)reserveFlight_=null;
+  if(epoch===reserveEpoch_){button.disabled=false;delete panel.dataset.reading;}
+  if(panel.isConnected&&panel.open&&epoch===reserveEpoch_&&window.budgetViewerRole==='owner')reserveDraw_(panel,true);
+ }
+}
+function reserveEdit_(){
+ if(window.budgetViewerRole!=='owner'||document.body.classList.contains('amounts-hidden'))return;
+ let raw,plan;
+ try{raw=localStorage.getItem(reserveKey_);plan=reserveGoals_(raw);}catch{}
+ if(!plan||document.getElementById('reserve-editor'))return;
+ const dialog=document.createElement('dialog');
+ dialog.id='reserve-editor';dialog.setAttribute('aria-labelledby','reserve-title');
+ dialog.innerHTML=`<form><h2 id="reserve-title">Poduszka i cele</h2><p>Plan tylko na tym urządzeniu. Zapis nie wykonuje przelewów i nie zmienia budżetu.</p>
+ <label>Docelowa poduszka w zł<input name="target" inputmode="decimal" placeholder="Bez celu"></label>
+ <h3>Rezerwy z obu rachunków</h3><p>Wpisz kwoty już przeznaczone na inne cele. Każdą uwzględnij tylko raz.</p>
+ <div data-rows></div><button type="button" data-add>＋ Dodaj cel</button><p role="alert"></p>
+ <footer><button type="button" data-cancel>Anuluj</button><button type="submit">Zapisz cele</button></footer></form>`;
+ const form=dialog.querySelector('form'),rows=form.querySelector('[data-rows]'),error=form.querySelector('[role=alert]');
+ const amount=n=>n?(n/100).toFixed(2).replace('.',','):'';
+ form.elements.namedItem('target').value=amount(plan.target);
+ function add(g){
+  if(rows.children.length>=20){error.textContent='Możesz ustawić do 20 celów.';return;}
+  const row=document.createElement('div');
+  row.innerHTML='<label>Nazwa<input maxlength="60" placeholder="Np. wakacje"></label><label>Kwota w zł<input inputmode="decimal" placeholder="0,00"></label><button type="button" aria-label="Usuń cel">×</button>';
+  const [name,value]=row.querySelectorAll('input');
+  name.value=g?.name||'';value.value=amount(g?.cents);
+  row.querySelector('button').onclick=()=>row.remove();rows.append(row);
+  if(!g)name.focus();
+ }
+ plan.goals.forEach(add);
+ form.querySelector('[data-add]').onclick=()=>add();
+ form.querySelector('[data-cancel]').onclick=()=>dialog.close();
+ form.onsubmit=e=>{
+  e.preventDefault();
+  if(window.budgetViewerRole!=='owner'||activeView_!=='savings')return dialog.close();
+  const target=reserveAmount_(form.elements.namedItem('target').value.trim()||'0');
+  const goals=Array.from(rows.children,row=>{
+   const [label,value]=row.querySelectorAll('input');
+   return {name:label.value.trim(),cents:reserveAmount_(value.value)};
+  });
+  const next=JSON.stringify({target,goals});
+  if(!reserveGoals_(next)){error.textContent='Sprawdź kwoty i nazwy. Każdy cel musi mieć inną nazwę i dodatnią kwotę.';return;}
+  try{
+   if(localStorage.getItem(reserveKey_)!==raw){error.textContent='Cele zmieniono w innym oknie. Otwórz je ponownie.';return;}
+   localStorage.setItem(reserveKey_,next);
+  }catch{error.textContent='Zapis na tym urządzeniu nie powiódł się.';return;}
+  dialog.close();
+  const panel=document.getElementById('buffer-panel');
+  if(panel)reserveDraw_(panel,!reserveFlight_);
+ };
+ dialog.onclose=()=>dialog.remove();document.body.append(dialog);dialog.showModal();
+}
+function reserveMount_(){
+ const panel=document.getElementById('buffer-panel');
+ if(!panel)return;
+ panel.ontoggle=()=>reserveOpen_(panel);
+ panel.querySelector('[data-goals]').onclick=reserveEdit_;
+ panel.querySelector('[data-reload]').onclick=()=>reserveOpen_(panel,true);
+ if(panel.open)reserveOpen_(panel);
+}
+window.addEventListener('budget-assignment-saved',()=>{
+ resetReserve_();const panel=document.getElementById('buffer-panel');
+ if(panel?.open)reserveOpen_(panel);
+});
+window.addEventListener('budget-reserve-lock',()=>{
+ resetReserve_();document.getElementById('reserve-editor')?.close();
+ document.getElementById('buffer-panel')?.remove();
+});
+document.addEventListener('visibilitychange',()=>{
+ if(!document.hidden&&activeView_==='savings')reserveMount_();
+});
+window.addEventListener('storage',e=>{if(e.key===reserveKey_)reserveMount_();});
 function openSavings_(){
  cleanupDetailSticky_();activeView_='savings';activeCategory_=null;setBudgetTab_('savings');
  savingsRestore_();renderSavings_();savingsRefresh_(true);window.scrollTo(0,0);
@@ -6323,9 +6509,11 @@ function renderSavingsContentV24_(){
  <div class="sav-status"><span id="savings-status" role="status"></span><button id="savings-refresh" onclick="savingsRefresh_()" aria-label="Odśwież oszczędności">↻</button></div>
  <section class="sav-hero savings-hero"><div>${title}</div><strong class="savings-total ${savingsPLN_(value).length>15?'savings-total-long':''}">${savingsPLN_(value)}</strong><span class="savings-change">${changeLine}</span>${(!savingsGroup_ || savingsGroup_==='cash') && BudgetPlan.reservedSavings(p.key) ? '<small>W tym rezerwacja z budżetu · '+savingsPLN_(BudgetPlan.reservedSavings(p.key))+'</small>' : ''}</section>
 
+ ${savingsGroup_?"":reservePanel_(p)}
  ${content}${savingsChart_()}
  ${(savingsData_.warnings||[]).length?`<details class="sav-panel" data-sav-disclosure="warnings"><summary id="sav-warnings">Niektóre dane wymagają sprawdzenia (${savingsData_.warnings.length})</summary>${savingsData_.warnings.map(x=>`<p>${escapeHtml(x)}</p>`).join('')}</details>`:''}</div>`;
  for(const el of app.querySelectorAll('details[data-sav-disclosure]'))el.open=disclosures.includes(el.dataset.savDisclosure);
+ reserveMount_();
  if(focused){const el=document.getElementById(focused);if(el&&!el.disabled)el.focus({preventScroll:true});}
  if(scroll!==null&&window.scrollY!==scroll)window.scrollTo(0,scroll);
  savingsStatus_();
