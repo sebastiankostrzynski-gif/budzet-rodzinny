@@ -40,7 +40,12 @@ vm.runInContext(section('      let postingTimer;', '      function stampText('),
   ctx.render();
   assert.equal(ctx.pendingTab.textContent,'Do przypisania · 0','never ask for the saved category again');
   assert.equal(ctx.historyTab.textContent,'Historia · 0','an accepted decision is not a completed expense');
-  const processing=ctx.list.children.find(n=>n.dataset.postingKey===row.key);
+  const group=ctx.list.children.find(n=>n.className==='compact-pending');
+  assert(group.open,'open on error');
+  const processing=group.children.find(n=>n.dataset.postingKey===row.key);
+  state.postingCycle[3]='OK';ctx.render();
+  assert.equal(ctx.list.children.find(n=>n.className==='compact-pending').open,false,'collapse normal processing');
+  state.postingCycle[3]='BŁĄD';
   assert(processing,'the accepted operation remains visible as a read-only processing card');
   assert(processing.children.some(n=>n.textContent.includes('Mikołajki')),'preserve the chosen position');
   assert(processing.children.some(n=>n.textContent.includes('zgłosiło błąd')),'show worker failure from the fresh control row');

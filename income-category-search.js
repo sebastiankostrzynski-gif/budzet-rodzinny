@@ -61,7 +61,8 @@ const IncomeCategorySearch = (() => {
     }
     function draw() {
       const query = normalize(input.value);
-      matches = entries.filter(e => !query || normalize(e.label).includes(query));
+      matches = entries.filter(e => !query || (normalize(e.label).includes(query) ||
+        (/→ - 800\+$/.test(e.value) && ['zus','zus 800+', '800 plus','świadczenie wychowawcze'].some(alias=>normalize(alias).startsWith(query)))));
       if (query) matches.sort((a, b) => Number(normalize(b.label).startsWith(query)) - Number(normalize(a.label).startsWith(query)));
       matches = matches.slice(0, 9);
       active = Math.min(active, Math.max(0, matches.length - 1));
@@ -121,7 +122,7 @@ const IncomeCategorySearch = (() => {
     root.addEventListener('focusout', event => {
       if (event.relatedTarget && !root.contains(event.relatedTarget)) close();
     });
-    return {element: root, get value() {return chosen;}, focus() {input.focus();}};
+    return {element: root, select(value){const entry=entries.find(e=>e.value===value);if(entry)choose(entry);}, get value() {return chosen;}, focus() {input.focus();}};
   }
   return {create};
 })();

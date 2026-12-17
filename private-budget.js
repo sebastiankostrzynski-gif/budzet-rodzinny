@@ -105,7 +105,7 @@
   function diagnosticStore(){try{localStorage.setItem(diagnosticKey,JSON.stringify({enabled:diagnosticEnabled,rows:diagnosticRows,trial:diagnosticTrial,network:diagnosticNetwork,cache:diagnosticCache,phase:diagnosticPhase}));}catch(_){} }
   function diagnosticRecord(kind,operation,ms,ok,bytes){
     if(!diagnosticEnabled||window.budgetViewerRole!=='owner')return;
-    diagnosticRows.push({build:'fast-v33',trial:diagnosticTrial,phase:diagnosticPhase,network:diagnosticNetwork,cache:diagnosticCache,
+    diagnosticRows.push({build:'fast-v34',trial:diagnosticTrial,phase:diagnosticPhase,network:diagnosticNetwork,cache:diagnosticCache,
       kind,operation,ms:Math.max(0,Math.round(ms)),ok:!!ok,bytes:null,
       atMs:Math.round(performance.now()),mode:matchMedia('(display-mode: standalone)').matches?'pwa':'browser'});
     if(diagnosticRows.length>300)diagnosticRows.shift(); diagnosticStore();
@@ -131,7 +131,7 @@
       <p><label>Połączenie <select data-network><option value="unknown">Nieokreślone</option><option value="wifi">Wi-Fi</option><option value="cellular">LTE / 5G</option><option value="cloud">Przeglądarka chmurowa</option></select></label></p>
       <p><label>Pamięć <select data-cache><option value="unknown">Nieokreślona</option><option value="cold">Zimny start</option><option value="warm">Dane w pamięci</option></select></label></p>
       <p><label>Seria <select data-phase><option value="before">Przed</option><option value="after">Po</option></select></label></p>
-      <button type="button" data-trial>Nowa próba</button> <button type="button" data-export>Eksportuj pomiary</button> <button type="button" data-clear>Wyczyść pomiary</button><p data-count></p><p>Po „Nowa próba” wykonaj jedną czynność. Dla startu zamknij i otwórz PWA. Powtórz pięć razy na każdej sieci. Nie twórz fikcyjnych płatności. Etapy bez znacznika pozostają niezmierzone. Wersja fast-v33.</p>`;
+      <button type="button" data-trial>Nowa próba</button> <button type="button" data-export>Eksportuj pomiary</button> <button type="button" data-clear>Wyczyść pomiary</button><p data-count></p><p>Po „Nowa próba” wykonaj jedną czynność. Dla startu zamknij i otwórz PWA. Powtórz pięć razy na każdej sieci. Nie twórz fikcyjnych płatności. Etapy bez znacznika pozostają niezmierzone. Wersja fast-v34.</p>`;
     diagnosticPanel.hidden=!new URLSearchParams(location.search).has('diagnostyka');
     document.body.append(diagnosticPanel);
     const q=x=>diagnosticPanel.querySelector(x);
@@ -3572,6 +3572,10 @@
 
   // Read the balance, control formula and posting registers together. A phone
   // publication can predate a receipt or contain an alert not yet counted in R2.
+  function compactParty(value){
+    const text=String(value||'').replace(/^(Wydatek|Wpływ) z maila:\s*/i,'').trim();
+    return /^ZUS Centrum Obsługi Świadczeń dla R\s*odzin\b/i.test(text)?'ZUS · Świadczenia dla rodzin':text;
+  }
   function settlementPeriod() {
     const current=new Intl.DateTimeFormat('sv-SE',{year:'numeric',month:'2-digit',timeZone:'Europe/Warsaw'}).format(new Date());
     return current;
@@ -3731,7 +3735,7 @@
         const residual=cents-pending;
         const state=residual!==0?'difference':resolution.items.length?'pending':'ok';
         Object.assign(panel.dataset,{raw:cents,explained:pending,assignments:pending-transfers,transfers,residual});
-        if(state!==panel.dataset.state)panel.open=state!=='ok';
+        if(state!==panel.dataset.state)panel.open=state==='difference';
         panel.dataset.state=state;
         const format=n=>(n/100).toLocaleString('pl-PL',{style:'currency',currency:'PLN',useGrouping:true});
         amount.textContent=format(state==='pending'?Math.abs(pending):residual);
@@ -3743,9 +3747,9 @@
         explanation.replaceChildren();
         if(resolution.items.length){
           const line=text=>{const p=document.createElement('p');p.textContent=text;explanation.append(p);};
-          line('Różnica przed uwzględnieniem otwartych operacji wynosi '+format(cents));
-          for(const item of resolution.items)line((item.kind==='transfer'?'Transfer własny':item.cents<0?'Wydatek':'Wpływ')+' · '+String(item.label||'R2').replace(/^(Wydatek|Wpływ) z maila:\s*/i,'')+' · '+format(item.cents));
-          line('Po uwzględnieniu tych operacji pozostało '+format(residual));
+          line('Przed rozliczeniem · '+format(cents));
+          for(const item of resolution.items)line((item.kind==='transfer'?'Transfer własny':item.cents<0?'Wydatek':'Wpływ')+' · '+compactParty(item.label||'R2')+' · '+format(item.cents));
+          line('Pozostaje · '+format(residual));
         }
         const now = new Date();
         time.dateTime = now.toISOString();
@@ -3859,11 +3863,11 @@
         progressNote.replaceChildren();
         if(waiting.length)progressNote.append(make('span',(navigator.onLine?'Trwa zapis · ':'Czeka na połączenie · ')+waiting.length));
         if(waiting.some(job=>job.phase==='serverWaiting'))progressNote.append(make('p','Serwer ponowi zapis. Możesz zamknąć aplikację.'));
-        if(!waiting.length && Date.now()<confirmationUntil)progressNote.append(make('span','✓ Potwierdzono zapis decyzji'));
+        if(!waiting.length && Date.now()<confirmationUntil)progressNote.append(make('span','✓ Zapisano wybór'));
         const data=typeof dashboardData==='undefined'?null:dashboardData;
         if(data && window.expensePreview.base(data)!==null){
           const preview=BudgetPlan.available(data);
-          if(preview!==null)progressNote.append(make('p','Wolne środki po przypisaniu · '+formatPLN(preview)+' (podgląd)'));
+          if(preview!==null && !history && !pendingPostings(state||{}).length && waiting.length)progressNote.append(make('small','Po przypisaniu · '+formatPLN(preview)));
         }
         for(const j of jobs.filter(j=>j.phase==='error')){
           const line=make('p','Do sprawdzenia · '+j.label+' · '+j.message+' ');
@@ -4052,7 +4056,7 @@
         queueMicrotask(reportView);
         const editors=keepEditors && !income && !history
           ? new Map(Array.from(list.querySelectorAll('[data-expense-key]'),card=>[card.dataset.expenseKey,card])) : new Map();
-        const incomeEditors=keepEditors && income && !history
+        const incomeEditors=income && !history
           ? new Map(Array.from(list.querySelectorAll('[data-fx-income]'),card=>[card.dataset.fxIncome,card])) : new Map();
         list.replaceChildren();
         renderCardReviews();
@@ -4083,7 +4087,11 @@
         const visible=history?saved.filter(row=>historyMatches(row,query,targets)):pendingExpenses(state);
         progress();
         if(!history && processing.size){
-          list.append(make('h3','W trakcie zapisu i księgowania · '+processing.size));
+          const group=make('details');group.className='compact-pending';
+          group.append(make('summary','W trakcie · '+processing.size));
+          group.open=!!root.showProcessing;
+          group.ontoggle=()=>{if(group.isConnected)root.showProcessing=group.open;};
+          list.append(group);
           for(const row of processing){
             const card=make('article');card.className='phone-expense';card.dataset.postingKey=row.key;
             const decision=row.decision || state.byKey.get(row.key)?.request || storedAssignment(row.key)?.request || {};
@@ -4094,7 +4102,9 @@
             const selected=[decision.sheetName||target?.sheet,decision.budgetSection||target?.sectionName,
               decision.description||target?.label].filter(Boolean).join(' → ');
             if(selected)card.append(make('small',selected));
-            card.setAttribute('role','status');list.append(card);
+            card.setAttribute('role','status');
+            if(row.targetNeedsReview||row.bridgeBlocked||expensePostingMessage(state,row).includes('zgłosiło błąd'))group.open=true;
+            group.append(card);
           }
         }
         if (!visible.length && (history || !processing.size)) list.append(make('p',history?(query?'Brak pasujących wydatków.':'Historia jest pusta.'):'Brak kolejnych wydatków do przypisania.'));
@@ -4365,16 +4375,27 @@
         pendingTab.setAttribute('aria-pressed',String(!history));historyTab.setAttribute('aria-pressed',String(history));
         const visible=history?saved.filter(row=>historyMatches(row,historySearch.value)):pending;
         if(!visible.length)list.append(make('p',history?(historySearch.value.trim()?'Brak pasujących wpływów.':'Brak zapisanych wpływów.'):'Brak wpływów do przypisania.'));
-        if(!history && data.rows.some(row=>row.incomeLinkPending))
-          list.append(make('p','Trwa uzgadnianie potwierdzenia bankowego z mailem. Kwota pojawi się do przypisania osobno, jeśli bank potwierdzi odrębny wpływ.'));
+        if(!history && !pending.length && data.rows.some(row=>row.incomeLinkPending))
+          {
+            const info=make('details');info.className='compact-pending';
+            info.append(make('summary','Weryfikacja · '+data.rows.filter(r=>r.incomeLinkPending).length),make('p','Sprawdzamy, czy to osobny wpływ. Nie musisz nic robić.'));
+            list.append(info);
+          }
         for(const row of history?historyPage(visible):visible) {
-          const editorKey=row.fx && !history && JSON.stringify([row.key,row.date,row.eur,row.amountCents,row.commission]);
+          const editable=!history&&!row.fx&&!row.cardCredit&&!row.decision&&!row.incomeLedgerReceipt&&!state.incomeCommands.has(row.key);
+          const editorKey=row.fx && !history ? JSON.stringify([row.key,row.date,row.eur,row.amountCents,row.commission]) :
+            editable && JSON.stringify([row.key,row.date,row.amountCents,row.currency,row.account,row.merchant,row.freshMailIncome,row.incomeAliases,data.categories]);
           const unavailable=!history && unavailableBudget(state.data,row);
-          if(!unavailable && editorKey && editors.has(editorKey)){list.append(editors.get(editorKey));continue;}
+          if(!unavailable && editorKey && editors.has(editorKey)){
+            const old=editors.get(editorKey);old.refreshIncome?.();list.append(old);continue;
+          }
           const card=make('article'), command=state.incomeCommands.get(row.key);
           if(editorKey)card.dataset.fxIncome=editorKey;
           card.className='phone-expense';list.append(card);
-          card.append(make('strong',row.merchant),make('b',historyMoney(row)),make('small',row.date+' · '+row.account));
+          card.append(make('strong',history?row.merchant:compactParty(row.merchant)),make('b',historyMoney(row)),make('small',row.date+' · '+row.account));
+          if(!history && compactParty(row.merchant).startsWith('ZUS ·')){
+            const more=make('details');more.style.gridColumn='1/-1';more.append(make('summary','Dane przelewu'),make('small',row.merchant));card.append(more);
+          }
           if(unavailable){card.append(make('p',unavailable));continue;}
           if(row.fx){RevolutEUR.cardActions(revolutApi,card,row,state.data,fxSaved,onFxBusy);continue;}
           if(row.cardCredit){renderCardCredit(card,row);continue;}
@@ -4393,6 +4414,7 @@
           if(command?.result?.startsWith('Błąd'))card.append(make('p',command.result));
           if(row.decision)card.append(make('p',row.decision.sheetName+' · '+row.decision.description));
           const form=make('details');form.style.gridColumn='1 / -1';card.append(form);
+          form.className='income-form';
           form.append(make('summary',row.decision?'Zmień przypisanie':'Przypisz wpływ'));
           const desc=make('input'),save=make('button','Zapisz przypisanie');
           desc.setAttribute('aria-label','Opis wpływu');desc.placeholder='Czego dotyczy wpływ?';desc.maxLength=200;
@@ -4400,12 +4422,25 @@
             data.categories.filter(name=>!name.endsWith('→ - Zwroty na kartę ujęte jako wpływ')),
             row.decision?.sheetName||'',()=>validate()
           );
-          desc.value=row.decision?.description||'';
-          const validate=()=>save.disabled=saving||!picker.value||!desc.value.trim();
-          desc.oninput=validate;validate();form.append(picker.element,desc,save);
+          const zus=compactParty(row.merchant).startsWith('ZUS ·');
+          desc.value=row.decision?.description||(zus?'ZUS · Świadczenia dla rodzin':'');
+          const hint=make('small');hint.setAttribute('role','status');
+          const validate=()=>{
+            hint.textContent=saving?'Zapisuję…':!picker.value?'Wybierz pozycję z listy.':!desc.value.trim()?'Dodaj krótki opis.':'';
+            hint.hidden=!hint.textContent;
+            save.disabled=saving||!picker.value||!desc.value.trim();
+          };
+          const benefit='T2 Bonusy i inne wpływy → - 800+';
+          if(zus&&!row.decision&&data.categories.includes(benefit)){
+            const quick=make('button','Wybierz 800+');quick.type='button';
+            quick.onclick=()=>{picker.select(benefit);quick.hidden=true;};
+            form.append(quick);
+          }
+          desc.oninput=validate;validate();form.append(picker.element,desc,hint,save);
+          card.refreshIncome=validate;
           save.onclick=async()=>{
             if(saving||!picker.value||!desc.value.trim())return;
-            saving=true;save.disabled=true;
+            saving=true;validate();form.inert=true;
             const req={key:row.key,account:row.account,date:row.date,amountCents:row.amountCents,previous:row.decision||null,sheetName:picker.value,description:desc.value.trim()};
             try {
               const reserved=await stopReservedAssignment(req.key,'incoming');
@@ -4418,8 +4453,13 @@
               const receipt=await queueSheets(queueRange('A2:D')+':append?valueInputOption=RAW&insertDataOption=INSERT_ROWS',{method:'POST',body:JSON.stringify({values:[['INCOME_V1',crypto.randomUUID(),JSON.stringify(req)]]})});
               if(receipt.updates?.updatedRows!==1)throw Error();
                 window.dispatchEvent(new Event('budget-assignment-saved'));
-              saving=false;history=true;await reload('Przyjęto decyzję do sprawdzenia w następnym cyklu.');
-            } catch(error){saving=false;await reload(error.message||'Sprawdź historię przed ponowieniem zapisu.');}
+              saving=false;history=true;await reload('Przyjęto do księgowania.');
+            } catch(error){
+              saving=false;
+              const message=error.message||'Sprawdź historię przed ponowieniem zapisu.';
+              await reload(message);
+              hint.textContent=message;hint.hidden=false;
+            }finally{form.inert=false;if(!saving && form.isConnected && !history && hint.textContent==='Zapisuję…')validate();}
           };
         }
         if(history)moreHistory(visible.length);
@@ -4433,8 +4473,8 @@
         const seq=generation;
         postingTimer=setTimeout(async()=>{
           if(seq!==generation || !root.isConnected)return;
-          if(document.hidden || saving || fxWrites){followPosting(snapshot,delay);return;}
-          const nextDelay=Math.min(60000,delay*2);
+          if(document.hidden || saving || fxWrites || (income && list.querySelector?.('.income-form[open]'))){followPosting(snapshot,delay);return;}
+          const nextDelay=Math.min(30000,delay*2);
           try{
             const fresh=await phoneQueue();
             if(seq!==generation || !root.isConnected || olderQueue(fresh,state))return;
@@ -4442,7 +4482,7 @@
               !snapshot.rows.find(old=>old.key===row.key)?.postedEvidence);
             if(posted){
               window.dispatchEvent(new CustomEvent('budget-assignment-saved',{detail:{snapshot:fresh}}));
-              status.textContent='Koszt zaksięgowany.';
+              status.textContent='Zaksięgowano.';
               return;
             }
             state=fresh;render(true);refreshExpenseCount(fresh);followPosting(fresh,nextDelay);
@@ -4469,7 +4509,7 @@
       const onQueueRead=event=>{
         if(!root.isConnected){window.removeEventListener('budget-queue-read',onQueueRead);return;}
         const next=event.detail;
-        if(!next || state===next || saving || fxWrites || olderQueue(next,state))return;
+        if(!next || state===next || saving || fxWrites || (root.querySelector('.income-form[open]')?.matches?.(':focus-within')) || olderQueue(next,state))return;
         state=next;
         render(true);
         followPosting(next);

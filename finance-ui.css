@@ -286,3 +286,12 @@ button,input,select,textarea{font-family:inherit}
 #planning33 .annual-total{padding:12px;background:#eff5ef;border-radius:14px;margin-top:12px}
 #planning33 [role=status]{position:sticky;bottom:0;background:#fffefa;padding:6px 0}
 .amounts-hidden #planning33,.budget-locked #planning33{visibility:hidden}
+.assignment-wrap .compact-pending{margin:4px 0 10px;color:#51665a;font-size:14px}
+.assignment-wrap .compact-pending>summary,.phone-expense .income-form>summary{cursor:pointer;line-height:1.4;padding:12px 0;min-height:44px;box-sizing:border-box}
+.assignment-wrap .compact-pending>summary{font-weight:550;border-bottom:1px solid #dfe6de}
+.assignment-wrap .income-form input,.assignment-wrap .income-form button{box-sizing:border-box;width:100%;min-height:44px;font-size:16px}
+.assignment-wrap .income-form input{border:1px solid #cddbd2;border-radius:12px;padding:10px;background:white}
+.assignment-wrap .income-form small:not([hidden]){display:block;color:#54665c;margin:8px 0;line-height:1.4}
+.assignment-wrap .income-form button:last-child:not(:disabled){background:#14553f;color:white;margin-top:8px}
+.assignment-wrap .income-form button:disabled{opacity:.52}
+.assignment-wrap .income-form [hidden]{display:none}
