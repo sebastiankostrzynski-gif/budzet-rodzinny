@@ -4,10 +4,13 @@ for(const m of h.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/g))new Function(m
 function fn(name,next){return h.slice(h.indexOf('    function '+name),h.indexOf('    function '+next,h.indexOf('    function '+name)));}
 let requests=[];const c={Date,Math,Number,String,JSON,Object,Array,queueMicrotask:()=>{},monthCache:{},entryViewsV22_:new Map(),categoryDetailsCache:{},categoryDetailsInflight:{},categorySnapshotEpoch_:{},CATEGORY_DETAILS_CACHE_TTL_MS:21600000,persistCategoryDetailsCache_:()=>{},scheduleMonthDashboardCacheBackup_:()=>{},snapshotTimestamp_:()=>Date.now(),budgetApi:{script:{get run(){let ok,fail;return {withSuccessHandler(f){ok=f;return this},withFailureHandler(f){fail=f;return this},getCategoryDetails(){requests.push({ok,fail})}}}}}};
 vm.createContext(c);
+vm.runInContext(h.slice(h.indexOf('    let categoryCacheReady_'),h.indexOf('    const categoryDetailsInflight')),c);
+let restores=0;
+c.restoreCategoryDetailsCache_=()=>{restores++;c.categoryDetailsCache['2026-11']={categories:{Stale:{timestamp:Date.now()}}};};
 for(const [x,y] of [['monthCacheKey','getCachedMonth'],['categoryEpoch_','categoryMatchesDashboard_'],['categoryMatchesDashboard_','invalidateCategoryMonth_'],['invalidateCategoryMonth_','refreshOpenCategorySnapshot_'],['setCachedMonth','fetchMonthData'],['categoryDetailsCacheKey','categoryDetailKey'],['categoryDetailKey','getCachedCategoryDetailFromFastCache'],['getCachedCategoryDetailFromFastCache','setCachedCategoryDetail'],['setCachedCategoryDetail','fetchCategoryDetail'],['fetchCategoryDetail','getCachedCategoryBundle']])vm.runInContext(fn(x,y),c);
 c.refreshOpenCategorySnapshot_=()=>{};
 const snap=n=>({year:2026,monthNumber:11,categories:[{name:'Food',execution:n,budget:500}]});const detail=n=>({category:'Food',execution:n,budget:500});
-c.setCachedMonth(snap(100));c.setCachedCategoryDetail('Food',2026,11,detail(100));a(c.getCachedCategoryDetailFromFastCache('Food',2026,11).isFresh);
+c.setCachedMonth(snap(100));a.equal(restores,0);c.setCachedCategoryDetail('Food',2026,11,detail(100));a(c.getCachedCategoryDetailFromFastCache('Food',2026,11).isFresh);a.equal(restores,1);a.equal(c.categoryDetailsCache['2026-11'].categories.Stale.timestamp,0);
 c.setCachedMonth(snap(120));a(!c.getCachedCategoryDetailFromFastCache('Food',2026,11).isFresh);a(!c.categoryMatchesDashboard_(detail(100),'Food',2026,11));
 let result=[],errors=[];c.fetchCategoryDetail('Food',2026,11,d=>result.push(d.execution),e=>errors.push(e.message));c.fetchCategoryDetail('Food',2026,11,d=>result.push(d.execution),e=>errors.push(e.message));a.equal(requests.length,1);
 c.setCachedMonth(snap(140));requests[0].ok(detail(120));a.equal(result.length,0);a.equal(requests.length,2);requests[1].ok(detail(140));a.deepEqual(result,[140,140]);

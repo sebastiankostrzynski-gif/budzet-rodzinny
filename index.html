@@ -5,6 +5,9 @@
   <meta charset="utf-8">
   <link rel="preload" as="script" href="https://accounts.google.com/gsi/client">
   <link rel="preconnect" href="https://script.googleapis.com" crossorigin>
+  <link rel="preconnect" href="https://sheets.googleapis.com" crossorigin>
+  <link rel="preload" as="style" href="./finance-ui.css">
+  <link rel="preload" as="script" href="./budget-plan.js">
   <link rel="preload" as="script" href="./private-budget.js">
   <link rel="manifest" href="./manifest-santa-2026.webmanifest">
   <link rel="apple-touch-icon" sizes="180x180" href="./icons/wallet-santa-2026-180.png">
@@ -1934,8 +1937,9 @@ const budgetDisk = (() => {
   function migrate(pkg) {
     if (!pkg) return;
     Object.entries(keys).forEach(([field,key]) => {
-      const current = parse(readLocalStorage_(key)), incoming = pkg[field];
+      const incoming = pkg[field];
       if (!incoming) return;
+      const current = parse(readLocalStorage_(key));
       const stamp = field === 'dashboardCache' ? 'timestamp' : 'savedAt';
       if (!current || Number(incoming[stamp] || 0) > Number(current[stamp] || 0)) {
         writeLocalStorage_(key,JSON.stringify(incoming));
@@ -1970,7 +1974,7 @@ const budgetDisk = (() => {
       }
     } catch (_) {} finally { writing = false; }
   }
-  function schedule() { clearTimeout(timer); timer = setTimeout(flush,100); }
+  function schedule() { clearTimeout(timer); timer = setTimeout(flush,350); }
   addEventListener('pagehide',flush);
   return {migrateLocal,restore,schedule,flush};
 })();
@@ -2001,6 +2005,7 @@ const budgetDisk = (() => {
     
     const monthCache = {};
     const monthInflight = {};
+    let monthReadVersion_ = 0;
 
     const MONTH_CACHE_TTL_MS = 5 * 60 * 1000;
     const FRONTEND_BUILD_VERSION = '2026-10-14-PERFORMANCE-DEV-V23';
@@ -2190,33 +2195,6 @@ const budgetDisk = (() => {
           }
         );
       }, 180);
-    }
-
-    function sendPwaDashboardSnapshot_(data) {
-      try {
-        const app = document.getElementById('app');
-        if (!app) {
-          return;
-        }
-
-        const css = Array.prototype.map.call(
-          document.querySelectorAll('style'),
-          function(styleNode) {
-            return styleNode.textContent || '';
-          }
-        ).join('\n');
-
-        postToPwa_(
-          'BUDZET_PWA_DASHBOARD_SNAPSHOT',
-          {
-            savedAt: Date.now(),
-            year: Number(data && data.year) || Number(selectedYear) || null,
-            month: Number(data && data.monthNumber) || Number(selectedMonth) || null,
-            html: app.innerHTML,
-            css: css
-          }
-        );
-      } catch (e) {}
     }
 
     function notifyPwaReady_(view) {
@@ -2510,6 +2488,18 @@ const budgetDisk = (() => {
       openCategory(name, true);
     }
     const categoryDetailsCache = {};
+    let categoryCacheReady_ = false;
+    function ensureCategoryCache_() {
+      if(categoryCacheReady_)return;
+      categoryCacheReady_=true;
+      restoreCategoryDetailsCache_();
+      // A newer dashboard may already have invalidated a month before lazy restore.
+      for(const key of Object.keys(categoryDetailsCache)){
+        if(categorySnapshotEpoch_[key])for(const entry of Object.values(categoryDetailsCache[key]?.categories||{})){
+          if(entry)entry.timestamp=0;
+        }
+      }
+    }
     const categoryDetailsInflight = {};
     const categoryBundleInflight = {};
     const categoryDetailPreloadRunning = {};
@@ -2537,6 +2527,7 @@ const budgetDisk = (() => {
     }
 
     function flushCategoryDetailsCache_() {
+      ensureCategoryCache_();
       try {
         pruneCategoryDetailsCache_();
         writeLocalStorage_(
@@ -2622,6 +2613,7 @@ const budgetDisk = (() => {
     }
 
     function clearCategoryDetailsCaches_() {
+      categoryCacheReady_=true;
       Object.keys(categoryDetailsCache).forEach(
         function(key) {
           delete categoryDetailsCache[key];
@@ -2635,6 +2627,7 @@ const budgetDisk = (() => {
 
 
     function markCategoryDetailsStale_() {
+      ensureCategoryCache_();
       Object.keys(monthCache).forEach(key => {
         const data = monthCache[key]?.data;
         if (data) invalidateCategoryMonth_(data.year, data.monthNumber);
@@ -2854,20 +2847,30 @@ const budgetDisk = (() => {
       queueMicrotask(refreshOpenCategorySnapshot_);
     }
 
-    function fetchMonthData(year, month, success, failure, forceFresh) {
+    function fetchMonthData(year, month, success, failure, forceFresh, supersede=false) {
       // Oddzielna kolejka dla ręcznego/tylnego odświeżenia zapobiega
       // mieszaniu odpowiedzi cache z odpowiedzią świeżą.
-      const key = monthCacheKey(year, month) + (forceFresh ? '|fresh' : '');
+      const readVersion=monthReadVersion_;
+      const key = monthCacheKey(year, month) + (forceFresh ? '|fresh' : '')+'|'+readVersion;
 
       if (monthInflight[key]) {
-        monthInflight[key].push({ success: success, failure: failure });
+        monthInflight[key].push({ success, failure, supersede });
         return;
       }
 
-      monthInflight[key] = [{ success: success, failure: failure }];
+      monthInflight[key] = [{ success, failure, supersede }];
 
       const runner = budgetApi.script.run
         .withSuccessHandler(function(data) {
+          if(readVersion!==monthReadVersion_){
+            const waiting=monthInflight[key]||[];
+            delete monthInflight[key];
+            for(const handler of waiting){
+              if(handler.supersede)handler.failure?.({superseded:true});
+              else fetchMonthData(year,month,handler.success,handler.failure,true);
+            }
+            return;
+          }
           adoptSnapshotMetadata_(data);
           setCachedMonth(data);
 
@@ -2892,7 +2895,7 @@ const budgetDisk = (() => {
     }
 
     function fetchMonthDataFresh_(year, month, success, failure) {
-      fetchMonthData(year, month, success, failure, true);
+      fetchMonthData(year, month, success, failure, true, true);
     }
 
     function preloadMonth(year, month) {
@@ -2929,6 +2932,7 @@ const budgetDisk = (() => {
       year,
       month
     ) {
+      ensureCategoryCache_();
 
       const monthKey =
         categoryDetailsCacheKey(year, month);
@@ -2968,6 +2972,7 @@ const budgetDisk = (() => {
       data,
       error
     ) {
+      ensureCategoryCache_();
 
       const key =
         categoryDetailsCacheKey(year, month);
@@ -3087,6 +3092,7 @@ const budgetDisk = (() => {
     }
 
     function getCachedCategoryBundle(year, month) {
+      ensureCategoryCache_();
       
       
       const key = categoryDetailsCacheKey(year, month);
@@ -3873,6 +3879,7 @@ function formatHistoryValue(value) {
     }
 
     window.addEventListener('budget-assignment-saved', () => {
+      monthReadVersion_++;
       expenseChangePending_ = true;
       invalidateExpenseDetails_();
       markMonthDashboardCacheStale_();
@@ -3919,10 +3926,10 @@ function formatHistoryValue(value) {
 
           silentRefreshInFlight = false;
           if (!options) invalidateExpenseDetails_();
+          if(expenseChangePending_)scheduleExpenseRefresh_();
           if (selectedYear !== refreshYear_ || selectedMonth !== refreshMonth_) return;
 
           if(pendingAtStart)window.expensePreview?.settle(data,previewRevision);
-          if(expenseChangePending_)scheduleExpenseRefresh_();
           maxYear = Number(data.maxYear);
           maxMonth = Number(data.maxMonth);
 
@@ -3937,10 +3944,11 @@ function formatHistoryValue(value) {
           updateFreshnessIndicator_('ok');
           if (activeView_ === 'dashboard') window.budgetDiagnosticMark?.('budget-current');
         },
-        function() {
+        function(error) {
 
           silentRefreshInFlight = false;
           expenseChangePending_ ||= pendingAtStart;
+          if(error?.superseded){scheduleExpenseRefresh_();return;}
           updateFreshnessIndicator_('error');
 
           // Przy błędzie zachowujemy ostatni poprawny ekran.
@@ -4566,8 +4574,7 @@ function alerty24Start_() {
 
       `;
 
-      // PWA zapisuje gotowy widok dashboardu poza iframe. Przy kolejnym
-      // zimnym starcie może go pokazać natychmiast, zanim Apps Script się pobierze.
+      // Restore disclosure state. budgetDisk backs up data, not HTML or CSS.
       const outlookNode=app.querySelector('#month-outlook');if(outlookNode)outlookNode.open=outlookWasOpen;
       if(window.budgetPlanApi)BudgetPlan.mount(app.querySelector('#surplus-plan'),data,window.budgetPlanApi);
       const transfersNode=app.querySelector('[data-own-transfers]');if(transfersNode)transfersNode.open=transfersWereOpen;
@@ -4576,7 +4583,6 @@ function alerty24Start_() {
       const pinsNode=app.querySelector('details.category-pins');if(pinsNode)pinsNode.open=pinsWasOpen;
       if(dashboardWasVisible){if(savedDashboardFocus){const el=document.getElementById(savedDashboardFocus);if(el)el.focus({preventScroll:true});}window.scrollTo(0,savedDashboardY);}
       // Current card alerts are handled by the bank cycle, not a dashboard request.
-      sendPwaDashboardSnapshot_(data);
       notifyPwaReady_('dashboard');
       scheduleBalanceReads_();
     }
@@ -5804,7 +5810,6 @@ function toggleHolidayTrips() {
     }
 
     function tryRestoreStartupCaches_(opening) {
-      restoreCategoryDetailsCache_();
       restoreMonthDashboardCache_();
 
       const restored =
@@ -5870,8 +5875,17 @@ function scheduleBalanceReads_(){
  scheduleBalanceReads_.started=true;
  const warm=(restore,read)=>{if(!navigator.onLine || document.visibilityState!=='visible' || activeView_!=='dashboard' || navigator.connection?.saveData)return;
  restore();read();};
- setTimeout(()=>warm(savingsRestore_,()=>savingsRefresh_(true)),700);
- setTimeout(()=>warm(debtRestore_,()=>debtRefresh_(true)),1800);
+ // Keep background module reads away from startup verification and foreground saves.
+ function later(restore,read,delay){
+   const run=()=>{
+     if(silentRefreshInFlight || isMonthLoading || expenseChangePending_ || refreshStateRequestInFlight ||
+        navigator.connection?.effectiveType?.includes('2g'))return;
+     warm(restore,read);
+   };
+   setTimeout(()=>window.requestIdleCallback?window.requestIdleCallback(run,{timeout:2000}):run(),delay);
+ }
+ later(savingsRestore_,()=>savingsRefresh_(true),4000);
+ later(debtRestore_,()=>debtRefresh_(true),7500);
 }
 function savingsAdopt_(x) {
  if(!savingsValid_(x)) return false;

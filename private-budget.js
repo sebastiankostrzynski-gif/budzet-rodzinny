@@ -102,7 +102,7 @@
   function diagnosticStore(){try{localStorage.setItem(diagnosticKey,JSON.stringify({enabled:diagnosticEnabled,rows:diagnosticRows,trial:diagnosticTrial,network:diagnosticNetwork,cache:diagnosticCache,phase:diagnosticPhase}));}catch(_){} }
   function diagnosticRecord(kind,operation,ms,ok,bytes){
     if(!diagnosticEnabled||window.budgetViewerRole!=='owner')return;
-    diagnosticRows.push({build:'fast-v28',trial:diagnosticTrial,phase:diagnosticPhase,network:diagnosticNetwork,cache:diagnosticCache,
+    diagnosticRows.push({build:'fast-v29',trial:diagnosticTrial,phase:diagnosticPhase,network:diagnosticNetwork,cache:diagnosticCache,
       kind,operation,ms:Math.max(0,Math.round(ms)),ok:!!ok,bytes:null,
       atMs:Math.round(performance.now()),mode:matchMedia('(display-mode: standalone)').matches?'pwa':'browser'});
     if(diagnosticRows.length>300)diagnosticRows.shift(); diagnosticStore();
@@ -128,7 +128,7 @@
       <p><label>Połączenie <select data-network><option value="unknown">Nieokreślone</option><option value="wifi">Wi-Fi</option><option value="cellular">LTE / 5G</option><option value="cloud">Przeglądarka chmurowa</option></select></label></p>
       <p><label>Pamięć <select data-cache><option value="unknown">Nieokreślona</option><option value="cold">Zimny start</option><option value="warm">Dane w pamięci</option></select></label></p>
       <p><label>Seria <select data-phase><option value="before">Przed</option><option value="after">Po</option></select></label></p>
-      <button type="button" data-trial>Nowa próba</button> <button type="button" data-export>Eksportuj pomiary</button> <button type="button" data-clear>Wyczyść pomiary</button><p data-count></p><p>Po „Nowa próba” wykonaj jedną czynność. Dla startu zamknij i otwórz PWA. Powtórz pięć razy na każdej sieci. Nie twórz fikcyjnych płatności. Etapy bez znacznika pozostają niezmierzone. Wersja fast-v28.</p>`;
+      <button type="button" data-trial>Nowa próba</button> <button type="button" data-export>Eksportuj pomiary</button> <button type="button" data-clear>Wyczyść pomiary</button><p data-count></p><p>Po „Nowa próba” wykonaj jedną czynność. Dla startu zamknij i otwórz PWA. Powtórz pięć razy na każdej sieci. Nie twórz fikcyjnych płatności. Etapy bez znacznika pozostają niezmierzone. Wersja fast-v29.</p>`;
     diagnosticPanel.hidden=!new URLSearchParams(location.search).has('diagnostyka');
     document.body.append(diagnosticPanel);
     const q=x=>diagnosticPanel.querySelector(x);
@@ -3729,9 +3729,11 @@
       historySearch.type='search';historySearch.hidden=true;historySearch.className='expense-history-search';
       historySearch.placeholder='Szukaj sklepu, pozycji lub kwoty';historySearch.setAttribute('aria-label',historySearch.placeholder);
       let searchFrame;
+      const searches=['',''];
       historySearch.oninput=()=>{
+        searches[Number(income)]=historySearch.value;
         cancelAnimationFrame(searchFrame);
-        searchFrame=requestAnimationFrame(()=>{if(history && !income && root.isConnected)render();});
+        searchFrame=requestAnimationFrame(()=>{if(history && root.isConnected)render();});
       };
       root.append(modes,tabs,historySearch,list,status,advanced);
       function fxSaved(message){
@@ -3801,7 +3803,11 @@
       root.addEventListener('budget-control-rendered',reportView);
       function switchMode(next) {
         if(saving || next===income)return;
-        income=next;history=false;head.textContent=income?'Przypisz wpływy':'Przypisz wydatki';
+        income=next;history=false;
+        historySearch.value=searches[Number(income)];
+        historySearch.placeholder=income?'Szukaj wpływu, konta lub kwoty':'Szukaj sklepu, pozycji lub kwoty';
+        historySearch.setAttribute('aria-label',historySearch.placeholder);
+        head.textContent=income?'Przypisz wpływy':'Przypisz wydatki';
         incomes.setAttribute('aria-pressed',String(income));expenses.setAttribute('aria-pressed',String(!income));
         for(const btn of expenseTools)btn.hidden=income;
         if(state)render();
@@ -3946,7 +3952,7 @@
           list.append(swaps);
         }
         renderBankAlertArchive();
-        historySearch.hidden=income || !history;
+        historySearch.hidden=!history;
         if(income){progress();renderIncome(incomeEditors);return;}
         if(history)list.append(tradeFundingPanel());
         const pending = new Set(state.pending);
@@ -3956,17 +3962,8 @@
         historyTab.textContent='Historia · '+saved.length;
         pendingTab.setAttribute('aria-pressed',String(!history));historyTab.setAttribute('aria-pressed',String(history));
         const query=BudgetPicker.fold(historySearch.value);
-        const targets=new Map((state.data.existingRows||[]).map(t=>[t.key,t]));
-        const visible = history?saved.filter(row=>{
-          if(!query)return true;
-          const d=row.decision || state.byKey.get(row.key)?.request || {};
-          const terms=[row.description,row.date,(row.amountCents/100).toFixed(2),row.postedEvidence?.target,row.internalTransfer,d.sheetName,d.description,d.category,d.person];
-          for(const part of d.parts || d.splits || [d]){
-            const target=targets.get(part.targetManualKey);
-            terms.push(target?.picker?.group,target?.sectionName,target?.label,part.description,part.person,part.sheetName);
-          }
-          return BudgetPicker.fold(terms.filter(Boolean).join(' ')).includes(query.replace(/(\d),(\d)/g,'$1.$2'));
-        }):pendingExpenses(state);
+        const targets=history || processing.size ? new Map((state.data.existingRows||[]).map(t=>[t.key,t])) : new Map();
+        const visible=history?saved.filter(row=>historyMatches(row,query,targets)):pendingExpenses(state);
         progress();
         if(!history && processing.size){
           list.append(make('h3','W trakcie zapisu i księgowania · '+processing.size));
@@ -3986,14 +3983,15 @@
         if (!visible.length && (history || !processing.size)) list.append(make('p',history?(query?'Brak pasujących wydatków.':'Historia jest pusta.'):'Brak kolejnych wydatków do przypisania.'));
         const pickerMonths=new Map();
         const ordered=visible.slice().sort((a,b)=>b.date.localeCompare(a.date));
-        for (const row of history?ordered:focusExpense(ordered)) {
+        const rowsToShow=history?historyPage(ordered):focusExpense(ordered);
+        for (const row of rowsToShow) {
           const unavailable=!history && unavailableBudget(state.data,row);
-          const version=JSON.stringify([row.date,row.amountCents,row.description,row.currency,row.accountLabel,row.assignmentEpoch,row.transferReview,unavailable]);
+          const version=history?'':JSON.stringify([row.date,row.amountCents,row.description,row.currency,row.accountLabel,row.assignmentEpoch,row.transferReview,unavailable]);
           if(!unavailable && editors.get(row.key)?.dataset.rowVersion===version){list.append(editors.get(row.key));continue;}
           const card=make('article'), command=state.byKey.get(row.key);
           if(!history){card.dataset.expenseKey=row.key;card.dataset.rowVersion=version;}
           card.className='phone-expense';
-          card.append(make('strong',row.description), make('b',new Intl.NumberFormat('pl-PL',{style:'currency',currency:row.currency||'PLN',useGrouping:true}).format(row.amountCents/100)), make('small',[row.date,row.accountLabel||row.account||row.sourceLabel].filter(Boolean).join(' · ')));
+          card.append(make('strong',row.description), make('b',historyMoney(row)), make('small',[row.date,row.accountLabel||row.account||row.sourceLabel].filter(Boolean).join(' · ')));
           if(unavailable){card.append(make('p',unavailable));list.append(card);continue;}
           if(row.fx){
             RevolutEUR.cardActions(revolutApi,card,row,state.data,fxSaved,onFxBusy);
@@ -4126,6 +4124,47 @@
           }
           list.append(card);
         }
+        if(history)moreHistory(ordered.length);
+      }
+      function historyMoney(row){
+        const currency=row.currency||'PLN';
+        const formats=historyMoney.formats ||= new Map();
+        if(!formats.has(currency))formats.set(currency,new Intl.NumberFormat('pl-PL',{style:'currency',currency,useGrouping:true}));
+        return formats.get(currency).format(row.amountCents/100);
+      }
+      function historyMatches(row,query,targets){
+        if(!query)return true;
+        const d=row.decision || (income?state.incomeCommands:state.byKey)?.get(row.key)?.request || {};
+        const terms=[row.description,row.merchant,row.accountLabel,row.account,row.date,
+          (row.amountCents/100).toFixed(2),row.postedEvidence?.target,row.postedEvidence?.caption,
+          row.internalTransfer,d.sheetName,d.description,d.category,d.person,row.choice];
+        for(const part of d.parts || d.splits || [d]){
+          const target=targets?.get(part.targetManualKey);
+          terms.push(target?.picker?.group,target?.sectionName,target?.label,part.description,part.person,part.sheetName);
+        }
+        const text=BudgetPicker.fold(terms.filter(Boolean).join(' '));
+        return BudgetPicker.fold(query).replace(/(\d),(\d)/g,'$1.$2').split(/\s+/).every(word=>text.includes(word));
+      }
+      function historyPage(rows){
+        if(rows.length<=25)return rows;
+        const key=Number(income)+'|'+historySearch.value;
+        if(historyPage.key!==key){historyPage.key=key;historyPage.limit=25;}
+        return rows.slice(0,historyPage.limit);
+      }
+      function moreHistory(total){
+        const shown=historyPage.limit||25;
+        if(total<=shown)return;
+        const more=make('button','Pokaż kolejne '+Math.min(25,total-shown)+' · widoczne '+shown+' z '+total);
+        more.type='button';more.style.cssText='width:100%;min-height:48px;margin:12px 0';
+        more.onclick=()=>{
+          if(!more.isConnected || !history)return;
+          const before=list.querySelectorAll('article.phone-expense').length;
+          historyPage.limit=shown+25;
+          render();
+          const first=list.querySelectorAll('article.phone-expense')[before];
+          if(first){first.tabIndex=-1;first.focus({preventScroll:true});}
+        };
+        list.append(more);
       }
       function renderCardCredit(card,row) {
         const bankStatus = {AUTORYZACJA:'Autoryzacja z maila',ZAKSIĘGOWANY:'Zaksięgowano',ANULOWANY:'Anulowano'};
@@ -4201,24 +4240,24 @@
       function renderIncome(editors) {
         const data=state.data.income;
         if(state.data.creditReadFailed)list.append(make('p','Nie udało się odczytać zwrotów na kartę. Odśwież listę.'));
-        if(!data){pendingTab.textContent='Do przypisania';historyTab.textContent='Zapisane';list.append(make('p','Oczekiwanie na odczyt wpływów. Odśwież po następnym cyklu.'));return;}
+        if(!data){pendingTab.textContent='Do przypisania';historyTab.textContent='Historia';list.append(make('p','Oczekiwanie na odczyt wpływów. Odśwież po następnym cyklu.'));return;}
         const unreflected=row=>!row.decision && incomeReceiptActive(state.incomeCommands.get(row.key));
         const pending=pendingIncome(state);
         const saved=data.rows.filter(row=>row.internalTransfer||row.ownCardTransfer||row.entrustedBank||row.tradeTransfer||row.settledRedemption||row.decision||unreflected(row));
         pendingTab.textContent='Do przypisania · '+pending.length;historyTab.textContent='Historia · '+saved.length;
         pendingTab.setAttribute('aria-pressed',String(!history));historyTab.setAttribute('aria-pressed',String(history));
-        const visible=history?saved:pending;
-        if(!visible.length)list.append(make('p',history?'Brak zapisanych wpływów.':'Brak wpływów do przypisania.'));
+        const visible=history?saved.filter(row=>historyMatches(row,historySearch.value)):pending;
+        if(!visible.length)list.append(make('p',history?(historySearch.value.trim()?'Brak pasujących wpływów.':'Brak zapisanych wpływów.'):'Brak wpływów do przypisania.'));
         if(!history && data.rows.some(row=>row.incomeLinkPending))
           list.append(make('p','Trwa uzgadnianie potwierdzenia bankowego z mailem. Kwota pojawi się do przypisania osobno, jeśli bank potwierdzi odrębny wpływ.'));
-        for(const row of visible) {
+        for(const row of history?historyPage(visible):visible) {
           const editorKey=row.fx && !history && JSON.stringify([row.key,row.date,row.eur,row.amountCents,row.commission]);
           const unavailable=!history && unavailableBudget(state.data,row);
           if(!unavailable && editorKey && editors.has(editorKey)){list.append(editors.get(editorKey));continue;}
           const card=make('article'), command=state.incomeCommands.get(row.key);
           if(editorKey)card.dataset.fxIncome=editorKey;
           card.className='phone-expense';list.append(card);
-          card.append(make('strong',row.merchant),make('b',new Intl.NumberFormat('pl-PL',{style:'currency',currency:row.currency||'PLN'}).format(row.amountCents/100)),make('small',row.date+' · '+row.account));
+          card.append(make('strong',row.merchant),make('b',historyMoney(row)),make('small',row.date+' · '+row.account));
           if(unavailable){card.append(make('p',unavailable));continue;}
           if(row.fx){RevolutEUR.cardActions(revolutApi,card,row,state.data,fxSaved,onFxBusy);continue;}
           if(row.cardCredit){renderCardCredit(card,row);continue;}
@@ -4266,6 +4305,7 @@
             } catch(error){saving=false;await reload(error.message||'Sprawdź historię przed ponowieniem zapisu.');}
           };
         }
+        if(history)moreHistory(visible.length);
       }
       let postingTimer;
       function followPosting(snapshot,delay=5000) {
