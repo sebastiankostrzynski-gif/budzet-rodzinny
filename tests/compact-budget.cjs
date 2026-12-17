@@ -1,0 +1,31 @@
+const fs=require('node:fs'),vm=require('node:vm'),a=require('node:assert/strict');
+const h=fs.readFileSync('index.html','utf8'),p=fs.readFileSync('private-budget.js','utf8');
+function part(s,start,end){const i=s.indexOf(start),j=s.indexOf(end,i);a(i>=0&&j>i);return s.slice(i,j)}
+const categories=['B','A','C'].map((name,i)=>({name,execution:i*5,budget:10}));
+const list={children:categories.map(({name})=>({dataset:{category:name}})),insertBefore(n,b){this.children.splice(this.children.indexOf(n),1);this.children.splice(this.children.indexOf(b),0,n)}};
+const originals=[...list.children],count={},ctx=vm.createContext({dashboardData:{categories},categorySort_:'spending',categoryPins_:[],app:{querySelector:q=>q==='#budget-list'?list:count,querySelectorAll:()=>[]},escapeHtml:s=>s});
+vm.runInContext(part(h,'function formatPLN(value)','function formatHistoryValue')+part(h,'function remainingText_','function renderDashboard(data)')+part(h,'function categoryCompare_', 'function categoryControls_')+h.split('\n').find(l=>l.startsWith('function categoryControls_')),ctx);
+a.match(ctx.categoryControls_(),/Sortuj i przypinaj/);
+ctx.setCategorySort_('alphabet');a.equal(list.children[0],originals[1]);
+ctx.pinCategory_('C');a.equal(list.children[0],originals[2]);a.equal(count.textContent,' · 1');
+ctx.pinCategory_('C');ctx.setCategorySort_('spending');a.deepEqual(list.children,[...originals].reverse());
+a.equal(ctx.remainingText_(3194.35,3200),'Zostało 5,65 zł');
+a.equal(ctx.remainingText_(900,900),'Plan wykorzystany');
+a.equal(ctx.remainingText_(900.01,900),'Przekroczono o 0,01 zł');
+const top={},body=[],summary={firstElementChild:{remove(){}},prepend(n){this.node=n}},d={querySelector:()=>summary};
+ctx.document={createElement:()=>({append:n=>body.push(n)})};
+vm.runInContext(part(h,'function compactEntry_','function initSubEntriesV23_'),ctx);
+ctx.compactEntry_({classList:{add(){}},querySelector:()=>top,querySelectorAll:()=>['bar','status'],prepend:n=>a.equal(n,d)},d);
+a.deepEqual(body,[top,'bar','status']);a.equal(summary.node.className,'sub-overview');
+let reads=0,controls=0,renders=0;
+Object.assign(ctx,{generation:0,progressNote:{},setTimeout,clearTimeout,CustomEvent:class{},root:{isConnected:true,contains:()=>true,querySelector:()=>({dispatchEvent(){controls++}})},phoneQueue:async()=>({stamp:++reads}),olderQueue:()=>false,render(){renders++},followPosting(){},refreshExpenseCount(){}});
+vm.runInContext('let state;'+part(p,'let confirmedTimer;', "window.addEventListener('budget-assignment-saved',onConfirmed)"),ctx);
+(async()=>{
+ const wait=()=>new Promise(r=>setTimeout(r,90));
+ for(let i=0;i<5;i++)ctx.onConfirmed({});
+ await wait();a.deepEqual([reads,controls,renders],[1,1,1]);
+ ctx.onConfirmed({});ctx.onConfirmed({detail:{snapshot:{stamp:2}}});await wait();
+ a.deepEqual([reads,controls,renders],[1,2,2]);
+ ctx.onConfirmed({});ctx.generation++;await wait();a.equal(reads,1);
+ console.log('PASS compact rows, totals, sort, pins, batched confirmation reads and supersession');
+})().catch(e=>{console.error(e);process.exitCode=1});

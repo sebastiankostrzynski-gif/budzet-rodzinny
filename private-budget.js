@@ -102,7 +102,7 @@
   function diagnosticStore(){try{localStorage.setItem(diagnosticKey,JSON.stringify({enabled:diagnosticEnabled,rows:diagnosticRows,trial:diagnosticTrial,network:diagnosticNetwork,cache:diagnosticCache,phase:diagnosticPhase}));}catch(_){} }
   function diagnosticRecord(kind,operation,ms,ok,bytes){
     if(!diagnosticEnabled||window.budgetViewerRole!=='owner')return;
-    diagnosticRows.push({build:'fast-v29',trial:diagnosticTrial,phase:diagnosticPhase,network:diagnosticNetwork,cache:diagnosticCache,
+    diagnosticRows.push({build:'fast-v30',trial:diagnosticTrial,phase:diagnosticPhase,network:diagnosticNetwork,cache:diagnosticCache,
       kind,operation,ms:Math.max(0,Math.round(ms)),ok:!!ok,bytes:null,
       atMs:Math.round(performance.now()),mode:matchMedia('(display-mode: standalone)').matches?'pwa':'browser'});
     if(diagnosticRows.length>300)diagnosticRows.shift(); diagnosticStore();
@@ -128,7 +128,7 @@
       <p><label>Połączenie <select data-network><option value="unknown">Nieokreślone</option><option value="wifi">Wi-Fi</option><option value="cellular">LTE / 5G</option><option value="cloud">Przeglądarka chmurowa</option></select></label></p>
       <p><label>Pamięć <select data-cache><option value="unknown">Nieokreślona</option><option value="cold">Zimny start</option><option value="warm">Dane w pamięci</option></select></label></p>
       <p><label>Seria <select data-phase><option value="before">Przed</option><option value="after">Po</option></select></label></p>
-      <button type="button" data-trial>Nowa próba</button> <button type="button" data-export>Eksportuj pomiary</button> <button type="button" data-clear>Wyczyść pomiary</button><p data-count></p><p>Po „Nowa próba” wykonaj jedną czynność. Dla startu zamknij i otwórz PWA. Powtórz pięć razy na każdej sieci. Nie twórz fikcyjnych płatności. Etapy bez znacznika pozostają niezmierzone. Wersja fast-v29.</p>`;
+      <button type="button" data-trial>Nowa próba</button> <button type="button" data-export>Eksportuj pomiary</button> <button type="button" data-clear>Wyczyść pomiary</button><p data-count></p><p>Po „Nowa próba” wykonaj jedną czynność. Dla startu zamknij i otwórz PWA. Powtórz pięć razy na każdej sieci. Nie twórz fikcyjnych płatności. Etapy bez znacznika pozostają niezmierzone. Wersja fast-v30.</p>`;
     diagnosticPanel.hidden=!new URLSearchParams(location.search).has('diagnostyka');
     document.body.append(diagnosticPanel);
     const q=x=>diagnosticPanel.querySelector(x);
@@ -3596,7 +3596,7 @@
     const button = panel.querySelector('button');
     let dirty=false,nextSnapshot;
     async function read(event) {
-      if(event?.detail?.snapshot)nextSnapshot=event.detail.snapshot;
+      if(event)nextSnapshot=event.detail?.snapshot;
       if (button.disabled){dirty=true;return;}
       const supplied=nextSnapshot;nextSnapshot=null;
       dirty=false;
@@ -3616,7 +3616,7 @@
           resolution={value:result.values?.[0]?.[0],items:[]};
         }
         if(!Number.isFinite(resolution.value))throw Error('Brak kwoty');
-        if(!panel.isConnected)return;
+        if(!panel.isConnected || dirty)return;
         const cents=Math.sign(resolution.value)*Math.round(Math.abs(resolution.value)*100);
         const pending=resolution.items.reduce((sum,item)=>sum+item.cents,0);
         const transfers=resolution.items.filter(item=>item.kind==='transfer').reduce((sum,item)=>sum+item.cents,0);
@@ -3782,11 +3782,20 @@
         if(state)showExpenseCount(state);
       }
       window.addEventListener(assignmentEvent,onJobChanged);
+      let confirmedTimer;
       function onConfirmed(event){
-        if(!root.isConnected || !root.contains(progressNote)){window.removeEventListener('budget-assignment-saved',onConfirmed);return;}
-        root.querySelector('.u47-control')?.dispatchEvent(new CustomEvent('refresh-settlement',{detail:{snapshot:event.detail?.snapshot}}));
+        clearTimeout(confirmedTimer);
         const seq=++generation;
-        const read=event.detail?.snapshot?Promise.resolve(event.detail.snapshot):phoneQueue();
+        const snapshot=event.detail?.snapshot;
+        // Only coalesce view reads. Financial commands and receipts stay independent.
+        if(snapshot)refreshConfirmed(seq,snapshot);
+        else confirmedTimer=setTimeout(()=>refreshConfirmed(seq),60);
+      }
+      function refreshConfirmed(seq,snapshot){
+        if(seq!==generation)return;
+        if(!root.isConnected || !root.contains(progressNote)){window.removeEventListener('budget-assignment-saved',onConfirmed);return;}
+        root.querySelector('.u47-control')?.dispatchEvent(new CustomEvent('refresh-settlement',{detail:{snapshot}}));
+        const read=snapshot?Promise.resolve(snapshot):phoneQueue();
         read.then(next=>{
           if(seq!==generation || !root.isConnected || !root.contains(progressNote) || olderQueue(next,state))return;
           state=next;render(true);followPosting(next);refreshExpenseCount(next);

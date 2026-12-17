@@ -1710,6 +1710,36 @@ body.amounts-hidden .history-chart{visibility:hidden}
 @media(max-width:350px){.entry-group>summary{grid-template-columns:minmax(0,1fr) 12px}.entry-group>summary strong{grid-row:2}.entry-group>summary>span:last-child{grid-column:2;grid-row:1}.entry-row{grid-template-columns:minmax(0,1fr)}.entry-row strong{text-align:right}}
 
 
+#app .category-pins{margin:0 0 6px}
+#app .category-pins summary{justify-content:space-between;color:#396247;font-size:14px}
+#app .category-pins summary::-webkit-details-marker{display:none}
+#app .category-pins[open] summary span{transform:rotate(180deg)}
+#app .category-pins[open]{margin-bottom:16px}
+#app .category-pins .category-controls{flex-wrap:wrap}
+#app .categories-title{margin:16px 0 0;font-size:18px}
+#app #budget-list .category-card{padding:10px 12px;grid-template-columns:38px minmax(0,1fr);column-gap:10px;margin-bottom:7px;border-radius:14px;box-shadow:none}
+#app #budget-list .category-icon{width:38px;height:38px;min-width:0}
+#app #budget-list .category-name{font-size:14px;overflow-wrap:anywhere}
+#app #budget-list .category-remaining{font-size:13px;font-weight:600}
+#app #budget-list .category-amount{font-size:13px;margin-top:3px}
+#app #budget-list .category-progress{margin-top:5px}
+#app #budget-list .progress-background{height:5px}
+#app #budget-list .category-bottom{margin-top:3px}
+#app #budget-list .category-bottom .category-bottom-percent{font-size:12px;font-weight:500}
+#app #budget-list .no-limit{display:none}
+#app .entry-subcategories .compact-entry{padding:0 12px;border-radius:14px;margin-bottom:7px;box-shadow:none}
+#app .compact-entry .entry-subdetails:not(.annual-trips){padding:0;border:0;margin:0}
+#app .compact-entry .entry-subdetails:not(.annual-trips)>summary{gap:10px;padding:11px 0}
+#app .compact-entry .sub-overview{flex:1;min-width:0}
+#app .compact-entry .subcategory-top{margin:0;gap:4px 10px;flex-wrap:wrap;align-items:baseline}
+#app .compact-entry .subcategory-name{overflow-wrap:anywhere;flex:1 1 124px}
+#app .compact-entry .subcategory-values{margin-left:auto;white-space:normal;font-variant-numeric:tabular-nums}
+#app .compact-entry .subcategory-execution{font-size:15px;white-space:nowrap}
+#app .compact-entry .subcategory-budget{font-size:13px;margin-top:1px}
+#app .compact-entry .subcategory-progress{height:4px;margin:6px 0}
+#app .compact-entry .entry-subcontent{border-top:1px solid #e3e9e5;padding:6px 0}
+#app .sub-result{display:flex;justify-content:space-between;color:#486054;font-size:13px;gap:6px;flex-wrap:wrap}
+#app #budget-list [data-over=true],#app .sub-result[data-over=true]{color:#963e2b}
 .entry-subcategories{border:0;background:transparent;padding:0;margin:0}
 .entry-subdetails{margin-top:12px;border-top:1px solid #e3e9e5;padding-top:10px}
 .entry-subdetails>summary{display:flex;justify-content:space-between;align-items:center;min-height:44px;cursor:pointer;color:#417c59;font-size:14px;list-style:none}
@@ -3577,21 +3607,8 @@ const budgetDisk = (() => {
     
 
     function formatPLN(value) {
-
-      const number =
-        Number(value) || 0;
-
-      return (
-        number.toLocaleString(
-          'pl-PL',
-          {
-            useGrouping: true,
-            minimumFractionDigits: 2,
-            maximumFractionDigits: 2
-          }
-        ) +
-        ' zł'
-      );
+      formatPLN.pln ||= new Intl.NumberFormat('pl-PL',{useGrouping:true,minimumFractionDigits:2,maximumFractionDigits:2});
+      return formatPLN.pln.format(Number(value)||0)+' zł';
     }
 function formatHistoryValue(value) {
 
@@ -4031,9 +4048,31 @@ function categoryCompare_(a,b){
  if(categorySort_==='percent')return (n(b.budget)>0?n(b.execution)/n(b.budget):-1)-(n(a.budget)>0?n(a.execution)/n(a.budget):-1);
  return n(b.execution)-n(a.execution);
 }
-function setCategorySort_(value){categorySort_=value;try{localStorage.setItem('budget-category-sort',value);}catch(_){}const y=window.scrollY;renderDashboard(dashboardData);window.scrollTo(0,y);}
-function pinCategory_(name){categoryPins_=categoryPins_.includes(name)?categoryPins_.filter(x=>x!==name):[...categoryPins_,name];try{localStorage.setItem('budget-category-pins',JSON.stringify(categoryPins_));}catch(_){}const y=window.scrollY;renderDashboard(dashboardData);window.scrollTo(0,y);}
-function categoryControls_(){return `<div class="category-controls"><label for="category-sort">Kolejność</label><select id="category-sort" onchange="setCategorySort_(this.value)">${[['spending','Największe wydatki'],['over','Największe przekroczenia'],['percent','% budżetu'],['alphabet','Alfabetycznie']].map(([v,l])=>`<option value="${v}" ${categorySort_===v?'selected':''}>${l}</option>`).join('')}</select></div><details class="category-pins"><summary>Przypięte kategorie${categoryPins_.length?' · '+categoryPins_.length:''}</summary><div>${dashboardData.categories.map(c=>`<button type="button" data-category="${escapeHtml(c.name)}" onclick="pinCategory_(this.dataset.category)" aria-pressed="${categoryPins_.includes(c.name)}">${escapeHtml(c.name)}</button>`).join('')}</div></details>`;}
+function reorderCategories_(){
+ const list=app.querySelector('#budget-list');
+ if(!list)return;
+ const cards=new Map(Array.from(list.children,node=>[node.dataset.category,node]));
+ const sorted=[...dashboardData.categories].sort(categoryCompare_);
+ if(cards.size!==sorted.length||sorted.some(c=>!cards.has(c.name)))return renderDashboard(dashboardData);
+ sorted.forEach((c,i)=>{
+   const node=cards.get(c.name);
+   if(list.children[i]!==node)list.insertBefore(node,list.children[i]);
+ });
+}
+function setCategorySort_(value){
+ categorySort_=value;
+ try{localStorage.setItem('budget-category-sort',value);}catch(_){}
+ reorderCategories_();
+}
+function pinCategory_(name){
+ categoryPins_=categoryPins_.includes(name)?categoryPins_.filter(x=>x!==name):[...categoryPins_,name];
+ try{localStorage.setItem('budget-category-pins',JSON.stringify(categoryPins_));}catch(_){}
+ for(const button of app.querySelectorAll('.category-pins button[data-category]'))
+   button.setAttribute('aria-pressed',String(categoryPins_.includes(button.dataset.category)));
+ app.querySelector('#pin-count').textContent=categoryPins_.length?' · '+categoryPins_.length:'';
+ reorderCategories_();
+}
+function categoryControls_(){return `<details class="category-pins"><summary>Sortuj i przypinaj <span aria-hidden="true">⌄</span></summary><div class="category-controls"><label for="category-sort">Kolejność</label><select id="category-sort" onchange="setCategorySort_(this.value)">${[['spending','Największe wydatki'],['over','Największe przekroczenia'],['percent','% budżetu'],['alphabet','Alfabetycznie']].map(([v,l])=>`<option value="${v}" ${categorySort_===v?'selected':''}>${l}</option>`).join('')}</select></div><p>Przypięte na górze<span id="pin-count">${categoryPins_.length?' · '+categoryPins_.length:''}</span></p><div>${dashboardData.categories.map(c=>`<button type="button" data-category="${escapeHtml(c.name)}" onclick="pinCategory_(this.dataset.category)" aria-pressed="${categoryPins_.includes(c.name)}">${escapeHtml(c.name)}</button>`).join('')}</div></details>`;}
 
 // Alerty24 DEV: cache is local only. The bridge itself has no write method.
 const ALERTY24_CACHE_KEY = 'budzet-alerty24-card-dev-v1';
@@ -4119,6 +4158,10 @@ function alerty24Start_() {
   if (ALERTY24_DIRECT_ENABLED) alerty24Refresh_(false);
 }
 
+    function remainingText_(spent,plan){
+      const left=Math.round(plan*100)-Math.round(spent*100);
+      return left===0?'Plan wykorzystany':(left<0?'Przekroczono o ':'Zostało ')+formatPLN(Math.abs(left)/100);
+    }
     function usageLabel_(spent,plan) {
       if(!(plan>0))return '—';
       const ratio=Math.round(spent/plan*100);
@@ -4322,7 +4365,7 @@ function alerty24Start_() {
           categoriesHtml += `
 
             <div
-              role="button" tabindex="0" aria-label="${escapeHtml(category.name)} — pokaż szczegóły" onkeydown="if(event.target===this&&(event.key==='Enter'||event.key===' ')){event.preventDefault();this.click()}"
+              role="button" tabindex="0" data-category="${escapeHtml(category.name)}" aria-label="${escapeHtml(category.name)} — pokaż szczegóły"
               class="category-card${
                 isNonExpandable
                   ? ' non-expandable'
@@ -4331,7 +4374,7 @@ function alerty24Start_() {
               ${
                 isNonExpandable
                   ? ''
-                  : `onclick='openCategory(${JSON.stringify(category.name)})'`
+                  : `onclick='openCategory(this.dataset.category)'`
               }
             >
 
@@ -4358,9 +4401,9 @@ function alerty24Start_() {
                       ${escapeHtml(category.name)}
                     </div>
 
-                  <span class="category-remaining">
+                  <span class="category-remaining" data-over="${budget>0 && execution>budget}">
                     ${
-                      budget<=0 ? 'Bez ustalonego budżetu' : execution > budget
+                      budget<=0 ? 'Bez ustalonego budżetu' : Math.round(execution*100)===Math.round(budget*100) ? 'Plan wykorzystany' : execution > budget
                         ? 'Przekroczono o ' +
                           formatPLN(
                             Math.abs(remaining)
@@ -4567,7 +4610,7 @@ function alerty24Start_() {
 
 
         ${categoryControls_()}
-        ${categoriesHtml}
+        <div id="budget-list">${categoriesHtml}</div>
 
 
 
@@ -5012,10 +5055,7 @@ function alerty24Start_() {
             const subExecution =
               Number(sub.execution) || 0;
 
-            const subRemaining =
-              hasSubBudget
-                ? subBudget - subExecution
-                : null;
+        
 
             const subPercent =
               hasSubBudget && subBudget > 0
@@ -5194,7 +5234,7 @@ tripsHtml = `
                 </div>
 
                 <div
-                  class="subcategory-progress" ${!hasSubBudget?'hidden':''}
+                  class="subcategory-progress" ${!(subBudget>0)?'hidden':''}
                 >
 
                   <div
@@ -5209,50 +5249,10 @@ tripsHtml = `
 
                 </div>
 
-                <div
-                  style="
-                    display:flex;
-                    justify-content:space-between;
-                    margin-top:7px;
-                    font-size:12px;
-                    color:#596860;
-                  "
-                >
-
-                  <span>
-
-                    ${
-                      !hasSubBudget
-                        ? ''
-                        : subExecution >
-                          subBudget
-                          ? 'Przekroczono o ' +
-                            formatPLN(
-                              Math.abs(
-                                subRemaining
-                              )
-                            )
-                          : 'Pozostało ' +
-                            formatPLN(
-                              subRemaining
-                            )
-                    }
-
-                  </span>
-
-                  <span>
-
-                    ${
-                      hasSubBudget &&
-                      subBudget > 0
-                        ? usageLabel_(subExecution,subBudget)
-                        : '—'
-                    }
-
-                  </span>
-
+                <div class="sub-result" data-over="${subBudget>0 && subExecution>subBudget}">
+                  <span>${subBudget>0 ? remainingText_(subExecution,subBudget) : ''}</span>
+                  <span>${subBudget>0 ? usageLabel_(subExecution,subBudget) : ''}</span>
                 </div>
-
                 ${tripsHtml}
 
               </div>
@@ -6611,6 +6611,19 @@ function entryMatchesV23_(category,name,group){
  if(c.includes('ubrania')&&n.startsWith('ubrania '))return g.includes('ubrania')&&g.split(' ').includes(n.slice(8));
  return g.includes(n)||n.startsWith(g)|| (n.startsWith('stale koszty mieszkania')&&g.startsWith('stale koszty mieszkania'));
 }
+function compactEntry_(card,d){
+ const top=card.querySelector('.subcategory-top');
+ if(!top)return;
+ card.classList.add('compact-entry');
+ const summary=d.querySelector('summary');
+ summary.firstElementChild.remove();
+ const body=document.createElement('div');
+ body.className='sub-overview';
+ body.append(top);
+ for(const node of card.querySelectorAll('.subcategory-progress,.sub-result'))body.append(node);
+ summary.prepend(body);
+ card.prepend(d);
+}
 function initSubEntriesV23_(){
  const el=document.getElementById('entry-panel');if(!el)return;
  if(el.dataset.category==='Wyżywienie i chemia'){el.removeAttribute('id');return;}
@@ -6643,7 +6656,7 @@ function initSubEntriesV23_(){
   state.expanded.add('sub:'+name);
   matchedGroups.forEach(g=>state.expanded.delete('group:'+g.name));
  }
- d.open=state.expanded.has('sub:'+name);d.ontoggle=()=>{if(d.open){state.expanded.add('sub:'+name);entryRenderV22_(el,state);entryFetchV22_(el,false);}else state.expanded.delete('sub:'+name);};card.append(d);
+ d.open=state.expanded.has('sub:'+name);d.ontoggle=()=>{if(d.open){state.expanded.add('sub:'+name);entryRenderV22_(el,state);entryFetchV22_(el,false);}else state.expanded.delete('sub:'+name);};compactEntry_(card,d);
  });
  renderSubEntriesV23_(el,state);
  if(!el.querySelector('.entry-subdetails')||el.querySelector('.entry-subdetails[open]'))entryFetchV22_(el,false);
@@ -6695,6 +6708,7 @@ function renderSubEntriesV23_(el,state){
   el.innerHTML=data.groups.map((g,i)=>`<div class="subcategory-card"><div class="subcategory-top"><div class="subcategory-name">${escapeHtml(g.name)}</div><strong>${formatPLN(g.items.reduce((s,x)=>s+x.amount,0))}</strong></div><details class="entry-subdetails" data-direct-group="${i}"><summary><span>Zestawienie wydatków</span><span class="entry-chevron">⌄</span></summary><div class="entry-subcontent"></div></details></div>`).join('')||'<p class="entry-muted">Brak zapisanych wydatków.</p>';
   details=[...el.querySelectorAll('.entry-subdetails')];
   details.forEach(d=>{
+   compactEntry_(d.parentElement,d);
    const key='group:'+data.groups[Number(d.dataset.directGroup)].name;
    d.open=state.expanded.has(key);
    d.ontoggle=()=>{
