@@ -102,7 +102,7 @@
   function diagnosticStore(){try{localStorage.setItem(diagnosticKey,JSON.stringify({enabled:diagnosticEnabled,rows:diagnosticRows,trial:diagnosticTrial,network:diagnosticNetwork,cache:diagnosticCache,phase:diagnosticPhase}));}catch(_){} }
   function diagnosticRecord(kind,operation,ms,ok,bytes){
     if(!diagnosticEnabled||window.budgetViewerRole!=='owner')return;
-    diagnosticRows.push({build:'perf-20261119-v119',trial:diagnosticTrial,phase:diagnosticPhase,network:diagnosticNetwork,cache:diagnosticCache,
+    diagnosticRows.push({build:'fast-v28',trial:diagnosticTrial,phase:diagnosticPhase,network:diagnosticNetwork,cache:diagnosticCache,
       kind,operation,ms:Math.max(0,Math.round(ms)),ok:!!ok,bytes:null,
       atMs:Math.round(performance.now()),mode:matchMedia('(display-mode: standalone)').matches?'pwa':'browser'});
     if(diagnosticRows.length>300)diagnosticRows.shift(); diagnosticStore();
@@ -128,7 +128,7 @@
       <p><label>Połączenie <select data-network><option value="unknown">Nieokreślone</option><option value="wifi">Wi-Fi</option><option value="cellular">LTE / 5G</option><option value="cloud">Przeglądarka chmurowa</option></select></label></p>
       <p><label>Pamięć <select data-cache><option value="unknown">Nieokreślona</option><option value="cold">Zimny start</option><option value="warm">Dane w pamięci</option></select></label></p>
       <p><label>Seria <select data-phase><option value="before">Przed</option><option value="after">Po</option></select></label></p>
-      <button type="button" data-trial>Nowa próba</button> <button type="button" data-export>Eksportuj pomiary</button> <button type="button" data-clear>Wyczyść pomiary</button><p data-count></p><p>Po „Nowa próba” wykonaj jedną czynność. Dla startu zamknij i otwórz PWA. Powtórz pięć razy na każdej sieci. Nie twórz fikcyjnych płatności. Etapy bez znacznika pozostają niezmierzone. Wersja perf-20261119-v119.</p>`;
+      <button type="button" data-trial>Nowa próba</button> <button type="button" data-export>Eksportuj pomiary</button> <button type="button" data-clear>Wyczyść pomiary</button><p data-count></p><p>Po „Nowa próba” wykonaj jedną czynność. Dla startu zamknij i otwórz PWA. Powtórz pięć razy na każdej sieci. Nie twórz fikcyjnych płatności. Etapy bez znacznika pozostają niezmierzone. Wersja fast-v28.</p>`;
     diagnosticPanel.hidden=!new URLSearchParams(location.search).has('diagnostyka');
     document.body.append(diagnosticPanel);
     const q=x=>diagnosticPanel.querySelector(x);
@@ -1612,9 +1612,13 @@
   }
   async function stopReservedAssignment(key,side){
     if(typeof key!=='string'||!(/^(?:alerty24-queue|external-mail|bank-n26)\|/.test(key)||/\|\d{4}-\d{2}-\d{2}\/\d+\/\d+$/.test(key)))return;
-    if(await ownTransferReserved(key,side))return ownTransferCaption;
+    // Independent read-only guards. Never dispatch if either check is unavailable.
+    const [own,internal]=await Promise.allSettled([ownTransferReserved(key,side),Promise.resolve().then(()=>readInternalLegs())]);
+    if(own.status==='rejected')throw own.reason;
+    if(own.value)return ownTransferCaption;
+    if(internal.status==='rejected')throw internal.reason;
     const direction=side==='outgoing'?'DBIT':'CRDT';
-    const evidence=await readInternalLegs();
+    const evidence=internal.value;
     if(evidence.conflictedKeys?.has(key))throw Error('Sprzeczne kopie alertu. Zapis czeka na uzgodnienie operacji.');
     const leg=evidence.legs.find(leg=>leg.direction===direction&&leg.ids.has(key));
     if(leg)return leg.caption;
@@ -1648,11 +1652,11 @@
     }
     return pairs;
   }
-  async function readOwnCardTransfers(ledger, movements) {
+  async function readOwnCardTransfers(ledger, movements, controlsFromBatch) {
     if (!ledger.some(row => row[6] === 'R1_REVOLUT_TRANSFER_V1')) return [];
     const read = range => queueSheets(encodeURIComponent(range) + '?valueRenderOption=UNFORMATTED_VALUE')
       .then(result => result.values || []);
-    const [controls, incoming] = await Promise.all([read("'Kontrola alertów karty TEST'!A2:I"),
+    const [controls, incoming] = await Promise.all([controlsFromBatch ?? read("'Kontrola alertów karty TEST'!A2:I"),
       movements || read("'Ruchy zewnętrzne R2 TEST'!A2:G")]);
     return verifiedOwnCardTransfers(ledger, controls, incoming);
   }
@@ -2637,6 +2641,8 @@
       throw Error('Niepełny odczyt kolejki.');
     const bytes = Uint8Array.from(atob(chunks.slice(0,+parts).join('')), c => c.charCodeAt(0));
     const data = await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).json();
+    // Currency records depend only on income categories, never on the position grid.
+    const fxRead=RevolutEUR.records(revolutApi,data.income?.categories).catch(()=>null);
     try{await readPhysicalPositions(data,positionScope,Boolean(positionScope));}
     catch(error){
       if(positionScope)throw error;
@@ -2649,7 +2655,7 @@
     const noticeProof=WalletEvidence.canonicalNotices(notices.values||[]);
     notices.values=noticeProof.rows;
     const sourceMovements=uniqueR2Movements(movements.values||[]);
-    const revolut=await RevolutEUR.records(revolutApi,data.income?.categories).catch(()=>null);
+    const revolut=await fxRead;
     const fxRows = revolut?.items || [];
     if (!data.income && (credits?.length || fxRows.some(r=>r.type==='Wpływ'))) data.income={rows:[],categories:[]};
     data.creditReadFailed = !credits;
@@ -2673,7 +2679,7 @@
     mergeExternalMailDebits(data,sources,byKey);
     mergeR2SplitReceipts(data,sources);
     mergeEntrustedBankRows(data,entrustedBankPairs(sources.handoffs,sources.movements));
-    projectOwnCardTransfers(data, await readOwnCardTransfers(sources.cardBookings, sources.movements));
+    projectOwnCardTransfers(data, await readOwnCardTransfers(sources.cardBookings, sources.movements, transferRanges[4]?.values));
     const transferEvidence=await verifiedInternalLegs(transferRanges.slice(0,4),sources.notices,transfers,data.bridge,sources.cashAlerts,sources.movements);
     mergeCurrentCardPurchases(data,sources,transferEvidence.purchases,transferRanges[4]?.values,credits,transfers,byKey);
     BudgetTransfers.project(data,transferEvidence.legs);
@@ -2737,6 +2743,7 @@
       }
     }
     const until = Date.now() + 240000;
+    let firstCheck=true;
     while (Date.now() < until) {
       const result = await queueSheets(formSheet(row + ':' + row));
       const [id,,,status,,...chunks] = result.values?.[0] || [];
@@ -2747,7 +2754,10 @@
         const bytes = Uint8Array.from(atob(chunks.join('')), c=>c.charCodeAt(0));
         return new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).json();
       }
-      await new Promise(resolve=>setTimeout(resolve,4500));
+      // Move one receipt check forward. No extra write, no tight polling under contention.
+      const delay=status==='RETRY_LOCK'?4500:firstCheck?1200:4500;
+      firstCheck=false;
+      await new Promise(resolve=>setTimeout(resolve,delay));
     }
     throw Error('Brak potwierdzenia. Wróć do formularza, aby sprawdzić wynik.');
   }
@@ -2946,6 +2956,8 @@
   function recordAssignment(job){
     localStorage.setItem(assignmentPrefix+jobKey(job),JSON.stringify(job));
     trackPreview(job);
+    if(job.phase==='confirmed' && typeof diagnosticRecord==='function' && Number.isFinite(job.startedAt))
+      diagnosticRecord('milestone','assignment-confirmed',Date.now()-job.startedAt,true,0);
     window.dispatchEvent(new CustomEvent(assignmentEvent,{detail:{key:jobKey(job),phase:job.phase}}));
   }
   function assignmentGuard(data,req){
@@ -3716,7 +3728,11 @@
       const historySearch=make('input');
       historySearch.type='search';historySearch.hidden=true;historySearch.className='expense-history-search';
       historySearch.placeholder='Szukaj sklepu, pozycji lub kwoty';historySearch.setAttribute('aria-label',historySearch.placeholder);
-      historySearch.oninput=()=>render();
+      let searchFrame;
+      historySearch.oninput=()=>{
+        cancelAnimationFrame(searchFrame);
+        searchFrame=requestAnimationFrame(()=>{if(history && !income && root.isConnected)render();});
+      };
       root.append(modes,tabs,historySearch,list,status,advanced);
       function fxSaved(message){
         status.textContent=message;
@@ -3731,9 +3747,9 @@
         const jobs=assignments();
         const waiting=jobs.filter(j=>!['error','confirmed'].includes(j.phase));
         progressNote.replaceChildren();
-        if(waiting.length)progressNote.append(make('span','Trwa zapis · '+waiting.length));
+        if(waiting.length)progressNote.append(make('span',(navigator.onLine?'Trwa zapis · ':'Czeka na połączenie · ')+waiting.length));
         if(waiting.some(job=>job.phase==='serverWaiting'))progressNote.append(make('p','Serwer ponowi zapis. Możesz zamknąć aplikację.'));
-        if(Date.now()<confirmationUntil)progressNote.append(make('span','✓ Zapisano'));
+        if(!waiting.length && Date.now()<confirmationUntil)progressNote.append(make('span','✓ Potwierdzono zapis decyzji'));
         const data=typeof dashboardData==='undefined'?null:dashboardData;
         if(data && window.expensePreview.base(data)!==null){
           const preview=BudgetPlan.available(data);
@@ -3754,6 +3770,10 @@
           confirmationUntil=Date.now()+3500;
           clearTimeout(confirmationTimer);confirmationTimer=setTimeout(progress,3600);
         }
+        // The row already left the editable list at 'ready'. Keep adjacent forms intact.
+        if(phase==='sending' || phase==='waiting' || phase==='serverWaiting'){
+          progress();return;
+        }
         if(state && !income && !history && phase){
           render(true);
         }else progress();
@@ -3761,12 +3781,12 @@
       }
       window.addEventListener(assignmentEvent,onJobChanged);
       function onConfirmed(event){
-        if(!root.contains(progressNote)){window.removeEventListener('budget-assignment-saved',onConfirmed);return;}
-        root.querySelector('.u47-control')?.dispatchEvent(new Event('refresh-settlement'));
+        if(!root.isConnected || !root.contains(progressNote)){window.removeEventListener('budget-assignment-saved',onConfirmed);return;}
+        root.querySelector('.u47-control')?.dispatchEvent(new CustomEvent('refresh-settlement',{detail:{snapshot:event.detail?.snapshot}}));
         const seq=++generation;
         const read=event.detail?.snapshot?Promise.resolve(event.detail.snapshot):phoneQueue();
         read.then(next=>{
-          if(seq!==generation || !root.contains(progressNote) || olderQueue(next,state))return;
+          if(seq!==generation || !root.isConnected || !root.contains(progressNote) || olderQueue(next,state))return;
           state=next;render(true);followPosting(next);refreshExpenseCount(next);
         }).catch(()=>{});
       }
@@ -3949,7 +3969,7 @@
         }):pendingExpenses(state);
         progress();
         if(!history && processing.size){
-          list.append(make('h3','W trakcie księgowania · '+processing.size));
+          list.append(make('h3','W trakcie zapisu i księgowania · '+processing.size));
           for(const row of processing){
             const card=make('article');card.className='phone-expense';card.dataset.postingKey=row.key;
             const decision=row.decision || state.byKey.get(row.key)?.request || storedAssignment(row.key)?.request || {};
@@ -4185,7 +4205,7 @@
         const unreflected=row=>!row.decision && incomeReceiptActive(state.incomeCommands.get(row.key));
         const pending=pendingIncome(state);
         const saved=data.rows.filter(row=>row.internalTransfer||row.ownCardTransfer||row.entrustedBank||row.tradeTransfer||row.settledRedemption||row.decision||unreflected(row));
-        pendingTab.textContent='Do przypisania · '+pending.length;historyTab.textContent='Zapisane · '+saved.length;
+        pendingTab.textContent='Do przypisania · '+pending.length;historyTab.textContent='Historia · '+saved.length;
         pendingTab.setAttribute('aria-pressed',String(!history));historyTab.setAttribute('aria-pressed',String(history));
         const visible=history?saved:pending;
         if(!visible.length)list.append(make('p',history?'Brak zapisanych wpływów.':'Brak wpływów do przypisania.'));
@@ -4324,13 +4344,16 @@
     });
   }
   function expensePostingMessage(snapshot,row) {
-    if(row.bridgeBlocked || row.targetNeedsReview)return 'Kategoria zapisana. Księgowanie wymaga sprawdzenia.';
+    const job=storedAssignment(row.key);
+    if(!row.decision && !snapshot.byKey?.get(row.key)?.result && job && !['confirmed','error'].includes(job.phase))
+      return 'Czekam na potwierdzenie zapisu. Nie musisz wybierać ponownie.';
+    if(row.bridgeBlocked || row.targetNeedsReview)return 'Księgowanie wymaga sprawdzenia. Wybór kategorii został zachowany.';
     const cycle=snapshot.postingCycle||[],since=Date.parse(row.decision?.at || row.postingSince || '');
     if(cycle[3]==='BŁĄD' && (!Number.isFinite(since) || Date.parse(cycle[1])>=since))
-      return 'Automatyczne księgowanie zgłosiło błąd. Wybrana kategoria została zachowana.';
+      return 'Ostatnie automatyczne księgowanie zgłosiło błąd. Sprawdzam potwierdzenie tej operacji.';
     if(Number.isFinite(since) && Date.now()-since>15*60000)
-      return 'Kategoria zapisana. Księgowanie jest opóźnione; aplikacja ponowi je automatycznie.';
-    return 'Kategoria zapisana. Trwa księgowanie.';
+      return 'Księgowanie trwa dłużej. Nie musisz wybierać kategorii ponownie.';
+    return row.decision || job?.phase==='confirmed' ? 'Kategoria zapisana. Trwa księgowanie.' : 'Czekam na potwierdzenie zapisu.';
   }
   function showExpenseCount(snapshot) {
     const badge = document.getElementById('pending-count');

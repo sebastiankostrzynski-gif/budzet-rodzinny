@@ -291,7 +291,15 @@ const BudgetPicker=(()=>{
       const q=input.value.trim();
       if(q){
         const matches=search(scope,q,hints.frequency);options('Wyniki',matches,limit);
-        if(!matches.length)results.append(el('p','Brak pasujących pozycji.'));
+        if(!matches.length){
+          const outside=scope.length<items.length?search(items,q,hints.frequency):[];
+          if(outside.length){
+            results.append(el('p','Brak wyników w tej kategorii.'));
+            options('W innych kategoriach',outside,limit);
+          }else{
+            results.append(el('p',refund?'Nie znaleziono pasującego zakupu.':'Brak pasujących pozycji. Sprawdź datę operacji lub skróć nazwę.'));
+          }
+        }
         addNew(scope);return;
       }
       const ordinary=scope.filter(i=>i.area==='Wydatki');
