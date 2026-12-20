@@ -32,7 +32,7 @@
   // Only remember the email verified by Google after successful owner/viewer validation.
   // Never send the bearer token to GitHub Pages or use a guessed email as login_hint.
   function rememberAccountHint() {
-    if(accountHint() || !sessionValid() || !['owner','viewer'].includes(window.budgetViewerRole))return;
+    if(!sessionValid() || !['owner','viewer'].includes(window.budgetViewerRole))return;
     const issued=token;
     fetch('https://www.googleapis.com/oauth2/v3/userinfo',{
       headers:{Authorization:'Bearer '+issued},cache:'no-store',credentials:'omit',redirect:'error'
@@ -40,36 +40,35 @@
       if(!response.ok)return;
       const identity=await response.json();
       const email=String(identity.email||'');
-      if(identity.email_verified!==true || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ||
+      if(![true,'true'].includes(identity.email_verified) || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ||
          email.length>=250 || token!==issued || !sessionValid())return;
       try{localStorage.setItem(accountHintKey,email);}catch(_){}
     }).catch(()=>{});
   }
   function clearSession() {
     calendarRead=undefined;
-    for (const storage of [sessionStorage, localStorage]) {
-      try { storage.removeItem(sessionKey); } catch (_) {}
+    for (const name of ['sessionStorage','localStorage']) {
+      try { window[name].removeItem(sessionKey); } catch (_) {}
     }
   }
   function rememberSession() {
     const saved=JSON.stringify({token, expires});
     // Keep the short-lived Google token across iOS PWA restarts. It is never
     // sent to GitHub Pages and is discarded as soon as it expires.
-    for (const storage of [sessionStorage, localStorage]) {
-      try { storage.setItem(sessionKey, saved); } catch (_) {}
+    for (const name of ['sessionStorage','localStorage']) {
+      try { window[name].setItem(sessionKey, saved); } catch (_) {}
     }
   }
   function restoreSession() {
-    for (const storage of [sessionStorage, localStorage]) {
+    let best=null;
+    for (const name of ['sessionStorage','localStorage']) {
       try {
-        const saved=JSON.parse(storage.getItem(sessionKey)||'null');
-        if(saved && typeof saved.token==='string' && saved.token && Number(saved.expires)>Date.now()+30000) {
-          token=saved.token; expires=Number(saved.expires);
-          rememberSession(); // Move a prior sessionStorage-only session to the new short-lived store.
-          return true;
-        }
+        const saved=JSON.parse(window[name].getItem(sessionKey)||'null');
+        if(saved && typeof saved.token==='string' && saved.token && Number(saved.expires)>Date.now()+30000 &&
+          (!best || Number(saved.expires)>Number(best.expires)))best=saved;
       } catch (_) {}
     }
+    if(best){token=best.token;expires=Number(best.expires);rememberSession();return true;}
     clearSession(); return false;
   }
   const remembered = () => { try { return localStorage.getItem(verifiedKey) === testFileId; } catch (_) { return false; } };
@@ -83,7 +82,7 @@
     document.documentElement.classList.add('budget-locked');
     window.dispatchEvent(new Event('budget-reserve-lock'));
     gate.hidden=false;status.textContent=message;
-    button.textContent=sessionValid()&&remembered()?'Ponów otwarcie budżetu':'Zaloguj się przez Google';
+    button.textContent=sessionValid()?'Ponów otwarcie budżetu':accountHint()||remembered()?'Otwórz budżet':'Zaloguj się przez Google';
     button.disabled=!client;
     const switchAccount=gate.querySelector('[data-switch-account]');
     if(switchAccount) {
@@ -105,7 +104,7 @@
   function diagnosticStore(){try{localStorage.setItem(diagnosticKey,JSON.stringify({enabled:diagnosticEnabled,rows:diagnosticRows,trial:diagnosticTrial,network:diagnosticNetwork,cache:diagnosticCache,phase:diagnosticPhase}));}catch(_){} }
   function diagnosticRecord(kind,operation,ms,ok,bytes){
     if(!diagnosticEnabled||window.budgetViewerRole!=='owner')return;
-    diagnosticRows.push({build:'fast-v42',trial:diagnosticTrial,phase:diagnosticPhase,network:diagnosticNetwork,cache:diagnosticCache,
+    diagnosticRows.push({build:'fast-v43',trial:diagnosticTrial,phase:diagnosticPhase,network:diagnosticNetwork,cache:diagnosticCache,
       kind,operation,ms:Math.max(0,Math.round(ms)),ok:!!ok,bytes:null,
       atMs:Math.round(performance.now()),mode:matchMedia('(display-mode: standalone)').matches?'pwa':'browser'});
     if(diagnosticRows.length>300)diagnosticRows.shift(); diagnosticStore();
@@ -131,7 +130,7 @@
       <p><label>Połączenie <select data-network><option value="unknown">Nieokreślone</option><option value="wifi">Wi-Fi</option><option value="cellular">LTE / 5G</option><option value="cloud">Przeglądarka chmurowa</option></select></label></p>
       <p><label>Pamięć <select data-cache><option value="unknown">Nieokreślona</option><option value="cold">Zimny start</option><option value="warm">Dane w pamięci</option></select></label></p>
       <p><label>Seria <select data-phase><option value="before">Przed</option><option value="after">Po</option></select></label></p>
-      <button type="button" data-trial>Nowa próba</button> <button type="button" data-export>Eksportuj pomiary</button> <button type="button" data-clear>Wyczyść pomiary</button><p data-count></p><p>Po „Nowa próba” wykonaj jedną czynność. Dla startu zamknij i otwórz PWA. Powtórz pięć razy na każdej sieci. Nie twórz fikcyjnych płatności. Etapy bez znacznika pozostają niezmierzone. Wersja fast-v42.</p>`;
+      <button type="button" data-trial>Nowa próba</button> <button type="button" data-export>Eksportuj pomiary</button> <button type="button" data-clear>Wyczyść pomiary</button><p data-count></p><p>Po „Nowa próba” wykonaj jedną czynność. Dla startu zamknij i otwórz PWA. Powtórz pięć razy na każdej sieci. Nie twórz fikcyjnych płatności. Etapy bez znacznika pozostają niezmierzone. Wersja fast-v43.</p>`;
     diagnosticPanel.hidden=!new URLSearchParams(location.search).has('diagnostyka');
     document.body.append(diagnosticPanel);
     const q=x=>diagnosticPanel.querySelector(x);
@@ -757,16 +756,63 @@
   const portfolioMonths = 'styczeń luty marzec kwiecień maj czerwiec lipiec sierpień wrzesień październik listopad grudzień'.split(' ');
   // Read all closed periods together on first archive visit, without delaying startup.
   const archiveSheets=["T5 Mieszkanie","T6 Transport","T7 Wyżywienie i chemia","T8 Rachunki i inne opłaty","T9 Dzieci","T10 Taniec Julki","T11 Zdrowie i uroda","T12 Ubrania i prezenty","T13 Urlop, hobby i rozrywka","T14 Inne wydatki","T15 Jednorazowe wydatki"];
+  // Read only the fixed expense sources already shared with authorised budget viewers.
+  // Never reuse the owner-only financial writer or expose the full assignment queue.
+  const expenseReadAllowed=()=>['owner','viewer'].includes(window.budgetViewerRole)&&sessionValid()&&gate.hidden;
+  async function expenseRead(path){
+    if(!expenseReadAllowed())throw Error('Sesja budżetu wygasła.');
+    const issued=token;
+    const res=await fetch('https://sheets.googleapis.com/v4/spreadsheets/'+testFileId+path,
+      {method:'GET',headers:{Authorization:'Bearer '+issued},cache:'no-store',credentials:'omit',redirect:'error'});
+    if(!res.ok){const e=Error('Nie udało się odczytać wydatków.');e.status=res.status;throw e;}
+    const data=await res.json();
+    if(issued!==token||!expenseReadAllowed())throw Error('Sesja budżetu zmieniła się.');
+    return data;
+  }
+  let viewerDecemberRead,viewerDecemberAt=0,viewerDecemberSession;
+  window.largeExpenseDecember=()=>{
+    if(!expenseReadAllowed())return Promise.reject(Error('Sesja budżetu wygasła.'));
+    if(viewerDecemberRead&&viewerDecemberSession===token&&Date.now()-viewerDecemberAt<60000)return viewerDecemberRead;
+    const issued=token;
+    viewerDecemberSession=issued;viewerDecemberAt=Date.now();
+    const ranges=["'Kolejka iPhone TEST'!1:1","'Automat konta R2 DEV'!A2:F","'Automat karty DEV'!A9:F",
+      "'Konta ręczne DEV'!A3:A","'Zwroty na kartę TEST'!A2:J","'Zwroty wydatków TEST'!A2:F"];
+    const query=new URLSearchParams({valueRenderOption:'UNFORMATTED_VALUE'});
+    for(const range of ranges)query.append('ranges',range);
+    const task=expenseRead('/values:batchGet?'+query).then(async response=>{
+      if(!Array.isArray(response.valueRanges)||response.valueRanges.length!==ranges.length)throw Error('Niepełny odczyt wydatków.');
+      const [snapshot,bank,card,manual,refunds,expenseRefunds]=response.valueRanges.map(x=>x.values||[]);
+      const [tag,stamp,parts,...chunks]=snapshot[0]||[];
+      if(tag!=='QUEUE_V1'||!Number.isFinite(Date.parse(stamp))||!Number.isInteger(+parts)||+parts<1||chunks.length<+parts)throw Error('Niepełny odczyt historii.');
+      const bytes=Uint8Array.from(atob(chunks.slice(0,+parts).join('')),c=>c.charCodeAt(0));
+      const data=await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).json();
+      if(issued!==token||!expenseReadAllowed()||!Array.isArray(data.rows))throw Error('Niepełny odczyt historii.');
+      const posted=r=>/^POSTED_TEST(?:_|$)/.test(r[3])&&/^T(?:[5-9]|1[0-5]) .+!M/.test(String(r[5]))&&r2Day(r[1]).startsWith('2026-12-');
+      const b=bank.filter(posted),c=card.filter(posted);
+      const ids=new Set([...b,...c].flatMap(r=>[r[0],'alerty24-queue|'+r[0]]));
+      const decisions=data.rows.filter(x=>ids.has(x.key)).map(x=>[x.key,x.date,x.amountCents,x.decision?.description,x.decision?.sheetName,x.decision?.budgetSection,x.decision?.category,x.decision?.person]);
+      const receipts=manual.flatMap(([raw])=>{try{
+        const x=JSON.parse(raw),d=x.budgetDecision;
+        if(x.kind!=='WYDATEK'||x.budgetStatus!=='POSTED_TEST_BUDGET'||x.cancelled||!String(x.date).startsWith('2026-12-')||!/^T(?:[5-9]|1[0-5]) /.test(d?.sheetName))return [];
+        return [[JSON.stringify({id:x.id,date:x.date,cents:x.cents,kind:x.kind,budgetStatus:x.budgetStatus,description:x.description,budgetDecision:{sheetName:d.sheetName,description:d.description,category:d.category,t10Section:d.t10Section,targetManualKey:d.targetManualKey}})]];
+      }catch{return [];}});
+      const credits=cardCredits(refunds).filter(x=>String(x.choice).includes('|2026-12 · ')).map(x=>({id:x.id,choice:x.choice,stage:x.stage,bank:Boolean(x.bank),amountCents:x.amountCents}));
+      return {decisions,bank:b,card:c,manual:receipts,credits,expenseRefunds:expenseRefunds.filter(r=>String(r[4]).startsWith('2026-12'))};
+    });
+    viewerDecemberRead=task;
+    task.catch(()=>{if(viewerDecemberRead===task)viewerDecemberRead=null;});
+    return task;
+  };
   let archiveRead,archiveStamp=0,archiveSession;
   window.largeExpenseArchive=()=>{
-    if(window.budgetViewerRole!=='owner'||!token||Date.now()>=expires)return Promise.reject();
+    if(!expenseReadAllowed())return Promise.reject(Error('Sesja budżetu wygasła.'));
     if(archiveSession===token&&archiveRead&&Date.now()-archiveStamp<60000)return archiveRead;
     archiveStamp=Date.now();archiveSession=token;
     const q=new URLSearchParams({fields:'sheets(properties(title),data(startRow,startColumn,rowData(values(userEnteredValue,effectiveValue))) )'.replace(/\s/g,'')});
     for(const sheet of archiveSheets)for(const range of ['A3:A','J3:L'])q.append('ranges',"'"+sheet+"'!"+range);
     const session=token;
-    const task=portfolioRequest('?'+q).then(({sheets})=>{
-      if(session!==token||window.budgetViewerRole!=='owner'||!Array.isArray(sheets)||sheets.length!==archiveSheets.length)throw Error('Niepełny odczyt');
+    const task=expenseRead('?'+q).then(({sheets})=>{
+      if(session!==token||!expenseReadAllowed()||!Array.isArray(sheets)||sheets.length!==archiveSheets.length)throw Error('Niepełny odczyt');
       const value=v=>v?.numberValue??v?.stringValue??v?.formulaValue??null;
       return archiveSheets.map(sheet=>{
         const grids=sheets.find(s=>s.properties.title===sheet)?.data;
@@ -1067,7 +1113,7 @@
     ikzeS: {group:'retirement',name:'IKZE — Sebastian',tab:portfolioTab,header:37,capital:47,gain:88,rate:1,label:'IKZE - wpłata',labelRow:47},
     ikzeE: {group:'retirement',name:'IKZE — Ewa',tab:portfolioTab,header:37,capital:50,gain:89,rate:1,label:'IKZE - wpłata',labelRow:50},
     ppk: {group:'retirement',name:'PPK — Sebastian',tab:portfolioTab,header:37,gain:85,employee:39,employer:40,employeeRate:1,label:'PPK - SEBA',labelRow:38},
-    ppe: {group:'retirement',name:'PPE — Ewa',tab:portfolioTab,header:37,gain:99,employee:43,employer:44,employeeRate:.7,label:'PPE - EWA',labelRow:42}
+    ppe: {group:'retirement',name:'PPE — Ewa',tab:portfolioTab,header:37,gain:99,employee:43,employer:44,employeeRate:1,label:'PPE - EWA',labelRow:42}
   };
   function savingsColumnV1(index) {
     let s='';for(let n=index+1;n;n=Math.floor((n-1)/26))s=String.fromCharCode(65+(n-1)%26)+s;return s;
@@ -1085,9 +1131,18 @@
     if(!(rows[a.labelRow-1]?.values||[]).some(c=>c.formattedValue===a.label))throw Error('Układ arkusza zmienił się. Zapis wstrzymany.');
     const value=r=>{const n=cell(r,col).effectiveValue?.numberValue;if(!Number.isFinite(n))throw Error('Brak wartości liczbowej w arkuszu.');return n;};
     const previous=r=>{const n=cell(r,col-1).effectiveValue?.numberValue;if(!Number.isFinite(n))throw Error('Brak poprzedniego miesiąca.');return n;};
-    const capital=a.capital?value(a.capital):id==='ppk'?value(84):value(43)/.7+value(44)/.7;
+    const gross=Boolean(a.employee&&period>='2025-12');
+    if(gross){
+      const label=String(cell(a.employer,26).formattedValue||'');
+      if(!label.includes('100% od XII 2025'))throw Error('Nie potwierdzono nowego modelu składek. Odśwież później.');
+      const current=value(a.employee)+value(a.employer)+value(id==='ppk'?41:45);
+      const full=id==='ppk'?value(85)+value(83):value(99);
+      if(Math.abs(current-full)>.015||Math.abs(value(id==='ppk'?38:42)-full)>.015)throw Error('Wycena i składki wymagają uzgodnienia.');
+    }
+    const employeeRate=gross||id==='ppk'?1:.7,employerRate=gross?1:.7;
+    const capital=a.capital?value(a.capital):id==='ppk'?value(84):value(43)/employeeRate+value(44)/employerRate;
     const price=a.capital?capital+value(a.gain)/a.rate:id==='ppk'?value(85)+value(83):value(99);
-    return {a,id,period,col,letter,sheetId:sheet.properties.sheetId,cell,value,previous,capital,price};
+    return {a,id,period,col,letter,sheetId:sheet.properties.sheetId,cell,value,previous,capital,price,gross,employeeRate,employerRate};
   }
   function savingsReplacementV1(q,mode,cents) {
     const {a,id,letter:c}=q;
@@ -1096,13 +1151,19 @@
       // The literal baseline is intentional: a new deposit must not reduce gain.
       const base=Math.round(q.capital*100);
       if(a.capital)return {row:a.gain,formula:'=('+cents+'-'+base+')/100*'+Math.round(a.rate*100)+'%'};
-      if(id==='ppk')return {row:85,formula:'='+c+'84+('+cents+'-'+Math.round((q.capital+q.value(83))*100)+')/100'};
-      return {row:99,formula:'='+cents+'/100+('+c+'43-'+Math.round(q.value(43)*1000000)+'/1000000)/70%+('+c+'44-'+Math.round(q.value(44)*1000000)+'/1000000)/70%'};
+      if(!q.gross)throw Error('Dawne dane emerytalne pozostają w archiwalnym modelu.');
+      // The bank/provider valuation is independent of the optional contribution breakdown.
+      if(id==='ppk')return {row:85,formula:'='+cents+'/100-'+c+'83'};
+      return {row:99,formula:'='+cents+'/100'};
     }
-    const row=mode==='employee'?a.employee:mode==='employer'?a.employer:0;
+    const row=mode.startsWith('employee')?a.employee:mode.startsWith('employer')?a.employer:0;
     if(!row)throw Error('Ten produkt nie obsługuje takiej składki.');
-    const rate=mode==='employee'?a.employeeRate:.7;
-    return {row,formula:'='+savingsColumnV1(q.col-1)+row+'+'+cents+'/100*'+Math.round(rate*100)+'%'};
+    if(!q.gross||q.period==='2025-12')throw Error('Archiwalne saldo otwarcia zachowujemy bez zmian.');
+    if(mode.endsWith('Total')){
+      if(cents<Math.round(q.previous(row)*100))throw Error('Kwota narastająco jest niższa od poprzedniego miesiąca. Sprawdź dane instytucji.');
+      return {row,formula:'='+cents+'/100'};
+    }
+    return {row,formula:'='+savingsColumnV1(q.col-1)+row+'+'+cents+'/100'};
   }
   function openSavingsAssetV1(group,period) {
     if(window.budgetViewerRole!=='owner'||document.body.classList.contains('amounts-hidden')||document.getElementById('savings-asset-dialog'))return;
@@ -1114,18 +1175,20 @@
     form.querySelectorAll('input,select').forEach(x=>x.style.cssText='display:block;box-sizing:border-box;width:100%;padding:12px;margin:8px 0 18px;border:1px solid #9aafa5;border-radius:12px;font:inherit;font-size:16px');
     Object.entries(savingsAssetsV1).filter(([,a])=>a.group===group).forEach(([id,a])=>asset.add(new Option(a.name,id)));
     let q,busy=false,seq=0;
-    const valid=()=>save.disabled=busy||!q||portfolioCents(amount.value)===null;
+    const valid=()=>save.disabled=busy||!q||(q.a.employee&&(!q.gross||(mode.value!=='valuation'&&q.period==='2025-12')))||portfolioCents(amount.value)===null;
     function display(){
       if(!q)return;
       const a=q.a,contribution=mode.value!=='valuation';
       amount.value='';
-      form.querySelector('.amount-label').firstChild.textContent=contribution?'Łączna składka za wybrany miesiąc, przed pomniejszeniami (zł)':'Wartość rachunku przed pomniejszeniami (zł)';
-      form.querySelector('.summary').textContent='Wartość rachunku: '+scheduleMoney(Math.round(q.price*100))+(a.employee?' · Składki narastająco: pracownik '+scheduleMoney(Math.round(q.value(a.employee)/a.employeeRate*100))+' · pracodawca '+scheduleMoney(Math.round(q.value(a.employer)/.7*100)):' · Wpłaty narastająco: '+scheduleMoney(Math.round(q.capital*100)));
-      form.querySelector('.explanation').textContent=contribution?'Wpisz sumę składek za ten miesiąc, nie pojedynczą dopłatę. Zapis zastępuje miesięczną składkę. Zachowujemy obecne współczynniki arkusza.':'Wpisz aktualną pełną wartość, obejmującą pokazane wpłaty. Późniejsze zaksięgowane wpłaty zwiększą wartość osobno. W podsumowaniu pozostają obecne pomniejszenia z arkusza.';
-      if(contribution){const row=mode.value==='employee'?a.employee:a.employer;const rate=mode.value==='employee'?a.employeeRate:.7;amount.value=((q.value(row)-q.previous(row))/rate).toFixed(2).replace('.',',');}
+      const cumulative=mode.value.endsWith('Total');
+      form.querySelector('.amount-label').firstChild.textContent=contribution?(cumulative?'Pełna suma składek narastająco (zł)':'Łączna składka za wybrany miesiąc (zł)'):'Pełna wartość rachunku (zł)';
+      form.querySelector('.summary').textContent='Wartość rachunku: '+scheduleMoney(Math.round(q.price*100))+(a.employee?(contribution?' · Składki narastająco: pracownik '+scheduleMoney(Math.round(q.value(a.employee)/q.employeeRate*100))+' · pracodawca '+scheduleMoney(Math.round(q.value(a.employer)/q.employerRate*100)):''):' · Wpłaty narastająco: '+scheduleMoney(Math.round(q.capital*100)));
+      form.querySelector('.explanation').textContent=a.employee?(contribution?(cumulative?'Opcjonalnie: wpisz stan narastająco z zestawienia instytucji. Nie zmieni to wyceny rachunku.':'Opcjonalnie: wpisz pełną sumę składek za miesiąc. Nie zmieni to ostatniej wyceny rachunku.'):'Wystarczy pełna wartość rachunku z aplikacji PPK lub PPE. Nie musisz rozdzielać wpłat, aby zaktualizować inwestycje.'):'Wpisz aktualną pełną wartość rachunku, obejmującą pokazane wpłaty.';
+      if(contribution){const employee=mode.value.startsWith('employee'),row=employee?a.employee:a.employer,rate=employee?q.employeeRate:q.employerRate;amount.value=((q.value(row)-(cumulative?0:q.previous(row)))/rate).toFixed(2).replace('.',',');}
+      else if(a.employee)amount.value=q.price.toFixed(2).replace('.',',');
       valid();
     }
-    async function load(){const generation=++seq;q=null;valid();status.textContent='Pobieram dane…';mode.replaceChildren(new Option('Wycena rachunku','valuation'));if(savingsAssetsV1[asset.value].employee){mode.add(new Option('Składka pracownika','employee'));mode.add(new Option('Składka pracodawcy','employer'));}try{const next=await savingsAssetReadV1(asset.value,period);if(generation!==seq||!dialog.open)return;q=next;display();status.textContent='';}catch(e){if(generation===seq)status.textContent=e.message;}}
+    async function load(){const generation=++seq;q=null;valid();status.textContent='Pobieram dane…';mode.replaceChildren(new Option('Wycena rachunku','valuation'));if(savingsAssetsV1[asset.value].employee){mode.add(new Option('Składka pracownika (opcjonalnie)','employee'));mode.add(new Option('Składka pracodawcy (opcjonalnie)','employer'));mode.add(new Option('Wpłaty pracownika narastająco','employeeTotal'));mode.add(new Option('Wpłaty pracodawcy narastająco','employerTotal'));}try{const next=await savingsAssetReadV1(asset.value,period);if(generation!==seq||!dialog.open)return;q=next;display();status.textContent='';}catch(e){if(generation===seq)status.textContent=e.message;}}
     asset.onchange=load;mode.onchange=()=>{try{display();}catch(e){status.textContent=e.message;save.disabled=true;}};amount.oninput=valid;
     close.onclick=()=>dialog.close();dialog.onclose=()=>{seq++;dialog.remove();};dialog.oncancel=e=>{if(busy)e.preventDefault();};
     form.onsubmit=async e=>{
@@ -1151,7 +1214,7 @@
   function mountSavingsAssetsV1(){
     if(window.budgetViewerRole!=='owner'||typeof savingsGroup_==='undefined'||activeView_!=='savings'||!['children','retirement'].includes(savingsGroup_))return;
     const hero=document.querySelector('#app .savings-hero');if(!hero||hero.querySelector('[data-savings-edit]'))return;
-    const button=document.createElement('button');button.type='button';button.className='back-button';button.dataset.savingsEdit='';button.textContent=savingsGroup_==='children'?'Zaktualizuj wycenę dzieci':'Wycena i składki emerytalne';button.style.cssText='display:block;margin-top:16px;background:white;color:#25473b';button.onclick=()=>openSavingsAssetV1(savingsGroup_,savingsPeriod_);hero.append(button);
+    const button=document.createElement('button');button.type='button';button.className='back-button';button.dataset.savingsEdit='';button.textContent=savingsGroup_==='children'?'Zaktualizuj wycenę dzieci':'Zaktualizuj wycenę emerytalną';button.style.cssText='display:block;margin-top:16px;background:white;color:#25473b';button.onclick=()=>openSavingsAssetV1(savingsGroup_,savingsPeriod_);hero.append(button);
   }
   new MutationObserver(mountSavingsAssetsV1).observe(document.getElementById('app'),{childList:true});
   portfolioStyle.textContent+='body.amounts-hidden [data-savings-edit]{display:none!important}#savings-asset-dialog::backdrop{background:rgb(17 36 29 / 35%)}';
@@ -4816,16 +4879,42 @@
       return current(entry) ? entry : null;
     } catch { return null; }
   }
+  let fileVerifiedToken='';
+  async function verifyBudgetFile(){
+    const issued=token;
+    if(!sessionValid())throw Error('Sesja wygasła.');
+    if(fileVerifiedToken===issued)return true;
+    const check=await fetch('https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(testFileId)+'?fields=id',
+      {headers:{Authorization:'Bearer '+issued},cache:'no-store',redirect:'error',credentials:'omit'});
+    if(issued!==token)throw Error('Sesja zmieniła się.');
+    if(check.status===401){token='';expires=0;clearSession();throw Error('Sesja wygasła.');}
+    if(check.status===403||check.status===404){
+      gate.querySelector('[data-file]').hidden=false;
+      lock('Wybierz udostępniony arkusz budżetu.');
+      return false;
+    }
+    if(!check.ok)throw Error('Chwilowo nie udało się sprawdzić dostępu. Spróbuj ponownie.');
+    if((await check.json()).id!==testFileId||issued!==token)throw Error('Nie potwierdzono arkusza budżetu.');
+    fileVerifiedToken=issued;
+    try{localStorage.setItem(verifiedKey,testFileId);}catch(_){}
+    return true;
+  }
   async function showBudget() {
     const issued = token, now = new Date();
+    if(!await verifyBudgetFile())return;
+    gate.querySelector('[data-file]').hidden=true;
     const args = [now.getFullYear(), now.getMonth() + 1];
     const cached = savedOpeningDashboard(...args);
     status.textContent = cached ? 'Sprawdzanie dostępu…' : 'Otwieranie bieżącego miesiąca…';
     const result = cached ? {role: await rpc('getViewerRole', [])} : await rpc('getBudgetStartup', args);
     if (token !== issued || !sessionValid()) throw Error('Sesja zmieniła się. Otwórz budżet ponownie.');
     if (!['owner','viewer'].includes(result?.role)) throw Error('To konto nie ma dostępu do tego wdrożenia.');
+    const previousRole=window.budgetViewerRole;
     window.budgetViewerRole = result.role;
+    try{localStorage.setItem(verifiedKey,testFileId);}catch(_){}
     rememberAccountHint();
+    // A changed role requires a new application instance, not the previous role's controls.
+    if(started&&previousRole!==result.role){location.reload();return;}
     if (cached) {
       window.budgetOpeningDashboard = cached;
       startBudgetApp();
@@ -4841,8 +4930,10 @@
     try {
       if(localStorage.getItem(cacheKey)!==testFileId) {
         for(const key of ['budzet-last-dashboard-v1','budzet-month-dashboard-cache-v1','budzet-category-details-v1','budzet-last-refresh-state-v1','budzet-pwa-dashboard-cache-v1','budzet-pwa-month-cache-v1','budzet-pwa-category-cache-v1','budzet-pwa-refresh-state-v1']) localStorage.removeItem(key);
-        const runtime=await caches.open('budzet-rodzinny-runtime-v8');
-        for(const path of ['./__budget_runtime_v10__.json','./__budget_runtime_v8__.json']) await runtime.delete(new URL(path,location.href).href);
+        // Cache cleanup cannot invalidate a verified Google grant.
+        try{const runtime=await caches.open('budzet-rodzinny-runtime-v8');
+          for(const path of ['./__budget_runtime_v10__.json','./__budget_runtime_v8__.json']) await runtime.delete(new URL(path,location.href).href);
+        }catch(_){} 
       }
       localStorage.setItem('budzet-last-dashboard-v1',JSON.stringify({timestamp:stamp,data:fresh}));
       localStorage.setItem(verifiedKey,testFileId);
@@ -4877,6 +4968,7 @@
           const file=await check.json();
           if(file.id!==testFileId)throw Error('Odpowiedź Google Drive dotyczy innego arkusza.');
           // The exact file was checked with Drive; remember this grant even if the budget API is temporarily unavailable.
+          fileVerifiedToken=token;
           try { localStorage.setItem(verifiedKey,testFileId); } catch (_) {}
           status.textContent='Otwieranie budżetu…';
           await openBudgetOnce();
@@ -4889,7 +4981,7 @@
   };
   lock('Łączenie z Google…');
   // A valid session can verify access without waiting for the login UI library.
-  const startupSessionRestored = restoreSession() && remembered();
+  const startupSessionRestored = restoreSession();
   if (startupSessionRestored) {
     gate.querySelector('[data-file]').hidden=true;
     status.textContent='Otwieranie budżetu…';
@@ -4905,26 +4997,11 @@
       error_callback:()=>lock('Logowanie zostało przerwane. Możesz spróbować ponownie.'),
       callback:async result=>{
         if(result.error || !result.access_token){lock('Google nie udzielił dostępu.');return;}
+        if(!window.google.accounts.oauth2.hasGrantedAllScopes(result,'https://www.googleapis.com/auth/drive.file')){lock('Google nie udzielił dostępu do pliku budżetu.');return;}
         token=result.access_token;expires=Date.now()+(Number(result.expires_in)-30)*1000;rememberSession();
         status.textContent='Sprawdzanie dostępu…';
         try {
-          // The exact file grant was verified on first selection. A returning
-          // owner can open the cached dashboard without a redundant Drive call.
-          if(remembered()) {
-            gate.querySelector('[data-file]').hidden=true;
-            await openBudgetOnce();
-            return;
-          }
-          const check=await fetch('https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(testFileId)+'?fields=id,name',
-            {headers:{Authorization:'Bearer '+token},cache:'no-store'});
-          if(check.ok && (await check.json()).id===testFileId) {
-            try { localStorage.setItem(verifiedKey,testFileId); } catch (_) {}
-            gate.querySelector('[data-file]').hidden=true;
-            await openBudgetOnce();
-          } else {
-            gate.querySelector('[data-file]').hidden=false;
-            status.textContent='Wybierz arkusz budżetu.';
-          }
+          await openBudgetOnce();
         } catch(err) { report(err); }
       }});
     // Google requires a user gesture for browser token authorization on iOS.
@@ -4932,20 +5009,20 @@
     button.onclick=()=>{
       if(button.disabled)return;
       button.disabled=true;
-      if(sessionValid() && remembered()) {
+      if(sessionValid()) {
         openBudgetOnce().catch(err=>report(err));
         return;
       }
       const hint=accountHint();
-      const options={prompt:remembered()?'':'select_account'};
-      if(hint && remembered())options.login_hint=hint;
+      const options={prompt:(remembered()||hint)?'':'select_account'};
+      if(hint)options.login_hint=hint;
       client.requestAccessToken(options);
     };
     const switchAccount=gate.querySelector('[data-switch-account]');
     if(switchAccount)switchAccount.onclick=()=>{
       // Explicit account change only. No account guessing or automatic bypass.
-      try{localStorage.removeItem(accountHintKey);}catch(_){}
-      clearSession();token='';expires=0;
+      try{for(const key of [accountHintKey,verifiedKey,cacheKey])localStorage.removeItem(key);}catch(_){}
+      fileVerifiedToken='';clearSession();token='';expires=0;
       button.disabled=true;switchAccount.disabled=true;
       client.requestAccessToken({prompt:'select_account'});
     };
