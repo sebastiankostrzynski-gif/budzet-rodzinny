@@ -105,7 +105,7 @@
   function diagnosticStore(){try{localStorage.setItem(diagnosticKey,JSON.stringify({enabled:diagnosticEnabled,rows:diagnosticRows,trial:diagnosticTrial,network:diagnosticNetwork,cache:diagnosticCache,phase:diagnosticPhase}));}catch(_){} }
   function diagnosticRecord(kind,operation,ms,ok,bytes){
     if(!diagnosticEnabled||window.budgetViewerRole!=='owner')return;
-    diagnosticRows.push({build:'fast-v40',trial:diagnosticTrial,phase:diagnosticPhase,network:diagnosticNetwork,cache:diagnosticCache,
+    diagnosticRows.push({build:'fast-v41',trial:diagnosticTrial,phase:diagnosticPhase,network:diagnosticNetwork,cache:diagnosticCache,
       kind,operation,ms:Math.max(0,Math.round(ms)),ok:!!ok,bytes:null,
       atMs:Math.round(performance.now()),mode:matchMedia('(display-mode: standalone)').matches?'pwa':'browser'});
     if(diagnosticRows.length>300)diagnosticRows.shift(); diagnosticStore();
@@ -131,7 +131,7 @@
       <p><label>Połączenie <select data-network><option value="unknown">Nieokreślone</option><option value="wifi">Wi-Fi</option><option value="cellular">LTE / 5G</option><option value="cloud">Przeglądarka chmurowa</option></select></label></p>
       <p><label>Pamięć <select data-cache><option value="unknown">Nieokreślona</option><option value="cold">Zimny start</option><option value="warm">Dane w pamięci</option></select></label></p>
       <p><label>Seria <select data-phase><option value="before">Przed</option><option value="after">Po</option></select></label></p>
-      <button type="button" data-trial>Nowa próba</button> <button type="button" data-export>Eksportuj pomiary</button> <button type="button" data-clear>Wyczyść pomiary</button><p data-count></p><p>Po „Nowa próba” wykonaj jedną czynność. Dla startu zamknij i otwórz PWA. Powtórz pięć razy na każdej sieci. Nie twórz fikcyjnych płatności. Etapy bez znacznika pozostają niezmierzone. Wersja fast-v40.</p>`;
+      <button type="button" data-trial>Nowa próba</button> <button type="button" data-export>Eksportuj pomiary</button> <button type="button" data-clear>Wyczyść pomiary</button><p data-count></p><p>Po „Nowa próba” wykonaj jedną czynność. Dla startu zamknij i otwórz PWA. Powtórz pięć razy na każdej sieci. Nie twórz fikcyjnych płatności. Etapy bez znacznika pozostają niezmierzone. Wersja fast-v41.</p>`;
     diagnosticPanel.hidden=!new URLSearchParams(location.search).has('diagnostyka');
     document.body.append(diagnosticPanel);
     const q=x=>diagnosticPanel.querySelector(x);
@@ -739,6 +739,22 @@
   };
   const portfolioTab = 'Lokaty - środki własne';
   const portfolioMonths = 'styczeń luty marzec kwiecień maj czerwiec lipiec sierpień wrzesień październik listopad grudzień'.split(' ');
+  // Read all closed periods together on first archive visit, without delaying startup.
+  const archiveSheets=["T5 Mieszkanie","T6 Transport","T7 Wyżywienie i chemia","T8 Rachunki i inne opłaty","T9 Dzieci","T10 Taniec Julki","T11 Zdrowie i uroda","T12 Ubrania i prezenty","T13 Urlop, hobby i rozrywka","T14 Inne wydatki","T15 Jednorazowe wydatki"];
+  let archiveRead,archiveStamp=0,archiveSession;
+  window.largeExpenseArchive=()=>{
+    if(window.budgetViewerRole!=='owner'||!token||Date.now()>=expires)return Promise.reject();
+    if(archiveSession===token&&archiveRead&&Date.now()-archiveStamp<300000)return archiveRead;
+    archiveStamp=Date.now();archiveSession=token;
+    const ranges=archiveSheets.flatMap(s=>['A3:A','J3:L'].map(r=>encodeURIComponent("'"+s+"'!"+r)));
+    const task=portfolioRequest('/values:batchGet?valueRenderOption=FORMULA&'+ranges.map(r=>'ranges='+r).join('&')).then(({valueRanges:v})=>{
+      if(v.length!==ranges.length)throw Error('Niepełny odczyt');
+      return archiveSheets.map((sheet,i)=>({sheet,names:v[i*2].values,cols:v[i*2+1].values}));
+    });
+    archiveRead=task;
+    task.catch(()=>{if(archiveRead===task)archiveRead=null;});
+    return task;
+  };
   async function portfolioRequest(path, options = {}) {
     if (window.budgetViewerRole !== 'owner' || !token || Date.now() >= expires)
       throw Error('Zaloguj się ponownie jako właściciel budżetu.');
@@ -2747,7 +2763,7 @@
       throw Error('Niepełny odczyt kolejki.');
     const bytes = Uint8Array.from(atob(chunks.slice(0,+parts).join('')), c => c.charCodeAt(0));
     const data = await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).json();
-    const decPurchases=decView?{targets:data.existingRows.slice(),manual:manualLedger?.values||[],bank:bookings.values||[],card:cardBookings.values||[]}:null;
+    const decPurchases=decView?{decisions:data.rows.map(x=>[x.key,x.date,x.amountCents,x.decision?.description,x.decision?.sheetName,x.decision?.budgetSection]),manual:manualLedger?.values||[],bank:bookings.values||[],card:cardBookings.values||[]}:null;
     // Currency records depend only on income categories, never on the position grid.
     const fxRead=RevolutEUR.records(revolutApi,data.income?.categories).catch(()=>null);
     try{await readPhysicalPositions(data,positionScope,Boolean(positionScope));}

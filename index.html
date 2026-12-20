@@ -4220,36 +4220,71 @@ function alerty24Start_() {
       return ratio+'%';
     }
 
-// December pilot. Display only, based on individual ledger entries.
+// Display only. Isolate preferences by budget month.
 const bigDec = (() => {
- const key='large-purchases-2026-12-v1', thresholds=[300,500,750,1000];
+ const thresholds=[300,500,750,1000];
  let prefs={}, items=null, total=0, failed=false;
- try {prefs=JSON.parse(localStorage.getItem(key))||{};} catch {}
- let limit=thresholds.includes(prefs.limit)?prefs.limit:500;
- const choices=new Map(Array.isArray(prefs.choices)?prefs.choices.filter(x=>Array.isArray(x)&&typeof x[1]==='boolean'):[]);
- function collect({targets,card,bank,manual}){
-  const labels=new Map(), seen=new Set(), list=[];
-  for(const t of targets){
-   if(t.month==='2026-12')labels.set(t.sheet+'!M'+t.key.split('|')[2],t);
+ function archived(tables,m){
+  const out=[];
+  for(const {sheet,names,cols} of tables){
+   if(!Array.isArray(cols)||!Array.isArray(names)||+cols[0]?.[m-9]!==[46266,46296,46327][m-9])throw Error('Okres');
+   const end=cols.findIndex((r,i)=>i>0&&+r[0]===46266);
+   if(end<1)throw Error('Brak granicy wykonania');
+   for(let j=1;j<end;j++){
+    const name=String(names[j]?.[0]||'').trim(), raw=cols[j]?.[m-9];
+    if(!name||!raw||/^(razem|suma|plan|wykonanie|uzgodnienie)/i.test(name))continue;
+    // Keep individual positive terms. Never treat a SUM or a reference as a purchase.
+    let expr=typeof raw==='number'?String(raw):String(raw).replace(/^=/,'').split(/-IF\(AND\('Zwroty na kartę TEST'/)[0];
+    if(/-\s*\(\s*\d+[.,]?\d*\s*[-+]/.test(expr))continue;
+    expr=expr.replace(/[()\s]/g,'').replaceAll(',','.');
+    if(!/^[+-]?\d+(?:\.\d+)?(?:\/100)?(?:[+-]\d+(?:\.\d+)?(?:\/100)?)*$/.test(expr))continue;
+    const terms=expr.match(/[+-]?\d+(?:\.\d+)?(?:\/100)?/g);
+    terms.forEach((v,n)=>{
+     const cents=Math.round(parseFloat(v)*(v.endsWith('/100')?1:100));
+     if(cents>0)out.push([sheet+'|'+j+'|'+n+'|'+cents,'',cents,sheet,name]);
+    });
+   }
   }
+  return out;
+ }
+ let month=0, epoch=0, latest=null, key,limit,choices;
+ function switchPeriod(m){
+  if(month===m&&!failed)return;
+  month=m;const job=++epoch;
+  key='large-purchases-2026-'+String(m).padStart(2,'0')+'-v1';
+  prefs={};items=null;failed=false;
+  try {prefs=JSON.parse(localStorage.getItem(key))||{};} catch {}
+  limit=thresholds.includes(prefs.limit)?prefs.limit:500;
+  choices=new Map(Array.isArray(prefs.choices)?prefs.choices.filter(x=>Array.isArray(x)&&typeof x[1]==='boolean'):[]);
+  if(m===12){items=latest;return;}
+  window.largeExpenseArchive().then(t=>{
+   if(job!==epoch)return;
+   items=collect({archive:archived(t,m)});refresh();
+  }).catch(()=>{if(job===epoch){failed=true;refresh();}});
+ }
+ function collect({decisions=[],card=[],bank=[],manual=[],archive=[]}){
+  const seen=new Set(), list=[], links=new Map(decisions.map(d=>[d[0],d]));
   function add(id,date,amount,ref,description='',section=''){
-   if(!id||!/^2026-12-(0[1-9]|[12]\d|3[01])$/.test(date)||!Number.isSafeInteger(amount)||amount<=0||seen.has(id))return;
+   if(!id||(date&& !/^2026-12-(0[1-9]|[12]\d|3[01])$/.test(date))||!Number.isSafeInteger(amount)||amount<=0||seen.has(id))return;
    const sheet=ref.split('!')[0], cat=sheet.replace(/^T\d+\s+/,'');
    if(!/^T(?:[5-9]|1[0-9])\s/.test(sheet))return;
-   const target=labels.get(ref);
-   const name=String(description||target?.label||cat).replace(/^[*\s–-]+|[*\s]+$/g,'')||cat;
-   const context=[cat,section||target?.sectionName,name].join(' ').toLowerCase();
-   const routine=/czynsz|hipotecz|\brat[ayę]\b|leasing|wynajem|abonament|subskr|regularne|open classes|zajęcia dodatkowe|sport i zajęcia|basen olek|przedszkol|paliwo|tankowan|energia elektryczna|internet|telefony|czesne|karnet|ubezpieczen|dojazdy|prestige$/.test(context);
+   const name=String(description||cat).replace(/^[*\s–-]+|[*\s]+$/g,'')||cat;
+   const context=[cat,section,name].join(' ').toLowerCase();
+   const routine=/skoda octavia|volkswagen financial|chat ?gpt|openai|czynsz|hipotecz|\brat[ayę]\b|leasing|wynajem|abonament|subskr|regularne|open classes|zajęcia dodatkowe|sport i zajęcia|basen olek|przedszkol|paliwo|tankowan|energia elektryczna|internet|telefony|czesne|karnet|ubezpieczen|dojazdy|prestige$/.test(context);
    const unusual=/ob[oó]z|obozy|str[oó]j|stroje|opon|serwis|napraw|prezent|zawody|warsztaty|wyjazd|hotel|elektronik|sprzęt|remont|meble|wakacje/.test(context);
    const auto=!routine && !/^T7 /.test(sheet) && (unusual||!/^T(?:5|8|9|10) /.test(sheet));
    seen.add(id);list.push({id,date,amount,cat,name,auto});
   }
-  for(const [id,date,title,status,zl,addr] of [...card,...bank]){
+  for(const row of archive)add(...row);
+  for(const [id,day,title,status,zl,addr] of [...card,...bank]){
    if(!/^POSTED_TEST(?:_|$)/.test(status)||typeof addr!=='string'||!addr.includes('!M'))continue;
    const multi=/\|\s*T\d+ /.test(addr);
    const ref=addr.split(/ · | \| /)[0];
-   const desc=multi?title:addr.split(' · ')[1]?.replace(/\s*\([\d ,.\u00a0]+ zł\)$/,'')||(!labels.has(ref)?title:'');
-   add(id,date,Math.round(Math.abs(zl)*100),ref,desc,multi?'Podział':'');
+   const date=typeof day==='number'&&day>40000&&day<60000?new Date((Math.floor(day)-25569)*86400000).toISOString().slice(0,10):day;
+   const linked=links.get(id)||links.get('alerty24-queue|'+id);
+   const match=linked&&linked[1]===date&&linked[2]===Math.round(Math.abs(zl)*100)&&linked[4]===ref.split('!')[0]?linked:null;
+   const desc=multi?title:match?.[3]||addr.split(' · ')[1]?.replace(/\s*\([\d ,.\u00a0]+ zł\)$/,'')||title;
+   add(id,date,Math.round(Math.abs(zl)*100),ref,desc,multi?'Podział':match?.[5]);
   }
   for(const [json] of manual){
    try{
@@ -4262,7 +4297,8 @@ const bigDec = (() => {
  }
  const money=n=>formatPLN(n/100).replace(',00 zł',' zł');
  function html(data){
-  if(window.budgetViewerRole!=='owner'||+data.year!==2026||+data.monthNumber!==12)return '';
+  if(window.budgetViewerRole!=='owner'||+data.year!==2026||![9,10,11,12].includes(+data.monthNumber))return '';
+  switchPeriod(+data.monthNumber);
   total=Math.round(Number(data.wydatki)*100);
   const old=document.getElementById('big-dec');
   return '<details id="big-dec" '+(old?.open?'open':'')+'>'+body(old?.querySelector('details')?.open)+'</details>';
@@ -4271,11 +4307,11 @@ const bigDec = (() => {
   if(!items)return '<summary>Większe wydatki <small>'+(failed?'Brak danych':'Wczytuję…')+'</small></summary><p>Lista pojawi się po odświeżeniu historii.</p>';
   const selected=i=>choices.get(i.id)??(i.auto&&i.amount>=limit*100);
   const rows=items.filter(selected), sum=rows.reduce((s,i)=>s+i.amount,0);
-  const row=i=>'<span class="big-name">'+escapeHtml(i.name)+'<small>'+Number(i.date.slice(-2))+' gru · '+escapeHtml(i.cat)+'</small></span><b>'+money(i.amount)+'</b>';
+  const row=i=>'<span class="big-name">'+escapeHtml(i.name)+'<small>'+(i.date?Number(i.date.slice(-2))+' gru':['wrz','paź','lis'][month-9])+' · '+escapeHtml(i.cat)+'</small></span><b>'+money(i.amount)+'</b>';
   return '<summary><span>Większe wydatki <em>'+rows.length+'</em></span><b>'+money(sum)+'</b></summary>'+
     '<div class="big-tools">Jednorazowe od <select aria-label="Próg wydatków">'+thresholds.map(n=>'<option value="'+n+'" '+(n===limit?'selected':'')+'>'+n+' zł</option>').join('')+'</select></div>'+
     (rows.map(i=>'<div class="big-line">'+row(i)+'</div>').join('')||'<p>Brak wydatków spełniających kryteria.</p>')+
-    (total>0&&sum?'<p>'+Number((100*sum/total).toFixed(1)).toLocaleString('pl-PL')+'% grudniowych wydatków · kwoty zakupów przed zwrotami</p>':'')+
+    (total>0&&sum?'<p>'+Number((100*sum/total).toFixed(1)).toLocaleString('pl-PL')+'% wydatków miesiąca · kwoty zakupów przed zwrotami</p>':'')+
     '<details '+(edit?'open':'')+'><summary>Dostosuj listę</summary><p>Zaznacz zakupy, które chcesz widzieć. Wybór na tym urządzeniu ma pierwszeństwo przed progiem.</p>'+
     items.map((i,n)=>'<label class="big-line"><input type="checkbox" data-n="'+n+'" '+(selected(i)?'checked':'')+'>'+row(i)+'</label>').join('')+
     '<button type="button" data-auto>Przywróć automatyczny wybór</button></details>';
@@ -4301,10 +4337,10 @@ const bigDec = (() => {
  document.addEventListener('click',e=>{if(e.target.matches('#big-dec [data-auto]')){choices.clear();refresh(true);}});
  window.addEventListener('budget-queue-read',e=>{
   const raw=e.detail?.decPurchases;if(!raw)return;
-  const next=collect(raw);
+  const next=collect(raw);latest=next;if(month!==12)return;failed=false;
   if(JSON.stringify(next)!==JSON.stringify(items)){items=next;refresh();}
  });
- window.addEventListener('dec-history-error',()=>{failed=true;if(!items)refresh();});
+ window.addEventListener('dec-history-error',()=>{if(month!==12)return;failed=true;if(!items)refresh();});
  return {html};
 })();
 
