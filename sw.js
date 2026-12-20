@@ -1,4 +1,4 @@
-const SHELL_CACHE = 'budzet-rodzinny-shell-fast-v38';
+const SHELL_CACHE = 'budzet-rodzinny-shell-fast-v39';
 const RUNTIME_CACHE = 'budzet-rodzinny-runtime-v8';
 
 const APP_SHELL = [
