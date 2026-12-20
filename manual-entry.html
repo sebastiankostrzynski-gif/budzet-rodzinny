@@ -21,7 +21,7 @@
 <h2 id="receiptStatus" role="status" tabindex="-1"></h2><p id="receiptSummary"></p>
 <button type="button" id="anotherExpense">Dodaj kolejny wydatek</button>
 </section><form id="form" aria-label="Nowa operacja">
-<label for="account">Konto</label><select id="account"></select>
+<label for="account">Konto</label><select id="account"></select><small id="purchaseGoal" class="muted" role="status" hidden></small>
 <label for="kind">Operacja</label><select id="kind"><option value="WYDATEK">Wydatek</option><option value="PRZYCHOD">Przychód</option><option value="BO">Saldo początkowe — tylko gdy konto go nie ma</option></select>
 <label for="date">Data operacji</label><input id="date" type="date" required>
 <label for="amount">Kwota w PLN</label><input id="amount" inputmode="decimal" required placeholder="0,00">
@@ -69,6 +69,7 @@ function renderState(data, keepForm=false){
  if(!keepForm){
  renderChoices(data);
  }
+ manualPurchaseGoal();
  $('bankAge').textContent='Dane bankowe z: '+new Date(data.bankSourceAt).toLocaleString('pl-PL',{timeZone:'Europe/Warsaw'})+'. Późniejsze przelewy pojawią się po odświeżeniu wymiany.';
  $('transfers').replaceChildren();(data.transfers||[]).forEach(t=>{let li=document.createElement('li');li.textContent=t.date+' · '+t.account+' · '+(t.deltaCents>=0?'+':'−')+money(Math.abs(t.deltaCents))+' · '+t.description;$('transfers').append(li);});
  $('withdrawals').replaceChildren();(data.withdrawals||[]).forEach(w=>{let li=document.createElement('li');li.textContent=w.date+' · '+w.description+' · +'+money(w.amountCents);$('withdrawals').append(li);});
@@ -82,7 +83,18 @@ function renderState(data, keepForm=false){
    $('history').append(li);
  });
 }
+function manualPurchaseGoal(){
+ const goal=$('purchaseGoal'),name=$('account').value;
+ const show=name==='Trade Republic · Ewa' && $('kind').value==='WYDATEK';
+ goal.hidden=!show;
+ if(!show){goal.textContent='';return;}
+ const rows=state?.rows;
+ if(!Array.isArray(rows)){goal.textContent='';return;}
+ const count=new Set(rows.filter(r=>r.id && r.account===name && r.kind==='WYDATEK' && r.budgetStatus==='POSTED_TEST_BUDGET').map(r=>r.id)).size;
+ goal.textContent='Zapisane zakupy · '+Math.min(count,5)+' z 5';
+}
 function renderControls(){
+ manualPurchaseGoal();
  const expense=$('kind').value==='WYDATEK',clothes=expense&&mode==='NEW_ROW'&&/^T12\b/.test($('category').value)&&$('section').value==='CLOTHES';
  $('categoryBlock').hidden=!expense;$('newMode').setAttribute('aria-pressed',mode==='NEW_ROW');$('existingMode').setAttribute('aria-pressed',mode==='EXISTING_ROW');
  $('targetBlock').hidden=!expense||mode!=='EXISTING_ROW';$('newBlock').hidden=!expense||mode!=='NEW_ROW';
@@ -240,7 +252,7 @@ window.parent.manualExpenses?.choices?.(window).then(choices=>{
 <script>
 (function(){
 var el=id=>document.getElementById(id),p=el('kkPanel'),i=el('kkItem'),d=el('kkDest'),m=el('kkMsg'),b=el('kkSave'),rows=[];
-function targets(){d.replaceChildren(new Option('Wybierz konto',''));['Julka','Millennium','Alior','Gotówka wspólna'].filter(x=>rows[i.selectedIndex]&&x!==rows[i.selectedIndex].account).forEach(x=>d.add(new Option(x,x)))}
+function targets(){d.replaceChildren(new Option('Wybierz konto',''));['Julka','Millennium','Alior','Gotówka wspólna','Trade Republic · Ewa'].filter(x=>rows[i.selectedIndex]&&x!==rows[i.selectedIndex].account).forEach(x=>d.add(new Option(x,x)))}
 function fail(e){m.textContent=e.message||String(e);b.disabled=false}
 p.ontoggle=()=>{if(!p.open)return;b.disabled=true;m.textContent='Pobieram wydatki…';google.script.run.withFailureHandler(fail).withSuccessHandler(r=>{rows=r;i.replaceChildren();r.forEach(x=>i.add(new Option(x.label,x.id)));targets();m.textContent=r.length?'':'Brak wydatków.';b.disabled=!r.length}).kkListaTest()};
 i.onchange=targets;b.onclick=()=>{var x=rows[i.selectedIndex];if(!x||!d.value)return;b.disabled=true;google.script.run.withFailureHandler(fail).withSuccessHandler(s=>{m.textContent=s;b.disabled=true}).kkPrzeniesTest(x.id,x.account,d.value)};

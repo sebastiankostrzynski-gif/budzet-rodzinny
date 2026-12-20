@@ -105,7 +105,7 @@
   function diagnosticStore(){try{localStorage.setItem(diagnosticKey,JSON.stringify({enabled:diagnosticEnabled,rows:diagnosticRows,trial:diagnosticTrial,network:diagnosticNetwork,cache:diagnosticCache,phase:diagnosticPhase}));}catch(_){} }
   function diagnosticRecord(kind,operation,ms,ok,bytes){
     if(!diagnosticEnabled||window.budgetViewerRole!=='owner')return;
-    diagnosticRows.push({build:'fast-v36',trial:diagnosticTrial,phase:diagnosticPhase,network:diagnosticNetwork,cache:diagnosticCache,
+    diagnosticRows.push({build:'fast-v37',trial:diagnosticTrial,phase:diagnosticPhase,network:diagnosticNetwork,cache:diagnosticCache,
       kind,operation,ms:Math.max(0,Math.round(ms)),ok:!!ok,bytes:null,
       atMs:Math.round(performance.now()),mode:matchMedia('(display-mode: standalone)').matches?'pwa':'browser'});
     if(diagnosticRows.length>300)diagnosticRows.shift(); diagnosticStore();
@@ -131,7 +131,7 @@
       <p><label>Połączenie <select data-network><option value="unknown">Nieokreślone</option><option value="wifi">Wi-Fi</option><option value="cellular">LTE / 5G</option><option value="cloud">Przeglądarka chmurowa</option></select></label></p>
       <p><label>Pamięć <select data-cache><option value="unknown">Nieokreślona</option><option value="cold">Zimny start</option><option value="warm">Dane w pamięci</option></select></label></p>
       <p><label>Seria <select data-phase><option value="before">Przed</option><option value="after">Po</option></select></label></p>
-      <button type="button" data-trial>Nowa próba</button> <button type="button" data-export>Eksportuj pomiary</button> <button type="button" data-clear>Wyczyść pomiary</button><p data-count></p><p>Po „Nowa próba” wykonaj jedną czynność. Dla startu zamknij i otwórz PWA. Powtórz pięć razy na każdej sieci. Nie twórz fikcyjnych płatności. Etapy bez znacznika pozostają niezmierzone. Wersja fast-v36.</p>`;
+      <button type="button" data-trial>Nowa próba</button> <button type="button" data-export>Eksportuj pomiary</button> <button type="button" data-clear>Wyczyść pomiary</button><p data-count></p><p>Po „Nowa próba” wykonaj jedną czynność. Dla startu zamknij i otwórz PWA. Powtórz pięć razy na każdej sieci. Nie twórz fikcyjnych płatności. Etapy bez znacznika pozostają niezmierzone. Wersja fast-v37.</p>`;
     diagnosticPanel.hidden=!new URLSearchParams(location.search).has('diagnostyka');
     document.body.append(diagnosticPanel);
     const q=x=>diagnosticPanel.querySelector(x);
@@ -455,6 +455,11 @@
   };
   function mergeWalletEuroBalances(rows, accounts) {
     const result = accounts.filter(account => !walletEuroName(account.name));
+    const separate=rows.filter(([label])=>label==='Trade Republic · Ewa');
+    if(separate.length===1 && !result.some(a=>a.name===separate[0][0])){
+      const [name,value]=separate[0];
+      result.push({name,amount:Number.isFinite(value)?Math.round(value*100)/100:null,currency:'PLN'});
+    }
     for (const name of walletEuroNames.keys()) {
       const native = accounts.find(account => walletEuroName(account.name) === name &&
         account.currency === 'EUR' && Number.isFinite(account.amount));
@@ -1586,7 +1591,8 @@
       const cents=cancelled?Math.round(Math.abs(Number(original))*100)*sign:Math.round(Number(value)*100);
       if (!id || !Number.isSafeInteger(cents) || !cents) continue;
       const destination = String(cents>0 ? to : from);
-      if (!/^Trade Republic(?:\s*[-–·]\s*środki własne)?$/i.test(destination)) continue;
+      const manualTrade=destination==='Trade Republic · Ewa';
+      if (!manualTrade && !/^Trade Republic(?:\s*[-–·]\s*środki własne)?$/i.test(destination)) continue;
       const source = String(cents>0 ? from : to);
       const account = /\bR2\b/i.test(source) ? 'R2' : /\b(R1|9073)\b/i.test(source) ? 'R1' : '';
       if (!account) continue;
@@ -1599,7 +1605,8 @@
         for (const prefix of ['','api|','bank-n26|']) aliases.add(prefix+key);
       }
       const day = typeof date==='number' ? new Date((date-25569)*86400000).toISOString().slice(0,10) : String(date);
-      entries.push({id,aliases,account,date:day,cents,phase});
+      if(manualTrade && (account!=='R1'||!gmail||id!=='mail|'+gmail))continue;
+      entries.push({id,aliases,account,date:day,cents,phase,manualTrade});
     }
     return entries;
   }
@@ -4033,6 +4040,10 @@
               const label=make('label'), select=make('select'), status=make('small');
               status.setAttribute('role','status');
               const amount=(entry.cents/100).toLocaleString('pl-PL',{style:'currency',currency:'PLN'});
+              if(entry.manualTrade){
+                body.append(make('p',entry.date+' · Trade Republic · Ewa · '+amount));
+                continue;
+              }
               label.append(make('span',entry.date+' · '+entry.account+' · '+amount+(entry.card?' · zasilenie kartą':'')),select);
               for(const [val,name] of [['','Bez oznaczenia'],['Moje środki','Moje środki'],['Dla taty','Dla taty']])select.add(new Option(name,val));
               let previous=receipts.filter(r=>entry.aliases.has(r[0])).pop()?.[1]||'';
