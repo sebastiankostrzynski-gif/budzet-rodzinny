@@ -6536,7 +6536,7 @@ function reserveLine_(label,cents){
  return '<div class="buffer-line"><span>'+escapeHtml(label)+'</span><strong>'+formatPLN(cents/100)+'</strong></div>';
 }
 function reservePanel_(p){
- const g=p.groups,owner=window.budgetViewerRole==='owner'&&p.key===reserveMonth_();
+ const g=p.groups;
  const cash=Math.round(g.cash.value*100),saved=Math.round(BudgetPlan.reservedSavings(p.key)*100);
  return `<details class="buffer-panel" data-sav-disclosure="allocation"><summary>Podział oszczędności</summary>
  ${reserveLine_('Część gotówkowa w budżecie',cash)}
@@ -6545,8 +6545,7 @@ function reservePanel_(p){
  ${reserveLine_('Akcje i ETF',Math.round(g.investments.value*100))}
  ${reserveLine_('Emerytura',Math.round(g.retirement.value*100))}
  ${reserveLine_('Środki dzieci',Math.round(g.children.value*100))}
- <p>Zmiana wartości portfela może obejmować wpłaty, wypłaty i zmianę wyceny.</p></details>
- ${owner?'<details id="buffer-panel" class="buffer-panel" data-sav-disclosure="buffer" data-period="'+p.key+'"><summary>Poduszka i cele</summary><div data-buffer-body></div><div class="buffer-actions"><button type="button" data-goals>Ustaw cele</button><button type="button" data-reload>Odśwież salda</button></div></details>':''}`;
+ <p>Zmiana wartości portfela może obejmować wpłaty, wypłaty i zmianę wyceny.</p></details>`;
 }
 let reserveSnapshot_,reserveFlight_,reserveEpoch_=0;
 function resetReserve_(){
