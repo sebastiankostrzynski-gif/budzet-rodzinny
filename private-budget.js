@@ -105,7 +105,7 @@
   function diagnosticStore(){try{localStorage.setItem(diagnosticKey,JSON.stringify({enabled:diagnosticEnabled,rows:diagnosticRows,trial:diagnosticTrial,network:diagnosticNetwork,cache:diagnosticCache,phase:diagnosticPhase}));}catch(_){} }
   function diagnosticRecord(kind,operation,ms,ok,bytes){
     if(!diagnosticEnabled||window.budgetViewerRole!=='owner')return;
-    diagnosticRows.push({build:'fast-v39',trial:diagnosticTrial,phase:diagnosticPhase,network:diagnosticNetwork,cache:diagnosticCache,
+    diagnosticRows.push({build:'fast-v40',trial:diagnosticTrial,phase:diagnosticPhase,network:diagnosticNetwork,cache:diagnosticCache,
       kind,operation,ms:Math.max(0,Math.round(ms)),ok:!!ok,bytes:null,
       atMs:Math.round(performance.now()),mode:matchMedia('(display-mode: standalone)').matches?'pwa':'browser'});
     if(diagnosticRows.length>300)diagnosticRows.shift(); diagnosticStore();
@@ -131,7 +131,7 @@
       <p><label>Połączenie <select data-network><option value="unknown">Nieokreślone</option><option value="wifi">Wi-Fi</option><option value="cellular">LTE / 5G</option><option value="cloud">Przeglądarka chmurowa</option></select></label></p>
       <p><label>Pamięć <select data-cache><option value="unknown">Nieokreślona</option><option value="cold">Zimny start</option><option value="warm">Dane w pamięci</option></select></label></p>
       <p><label>Seria <select data-phase><option value="before">Przed</option><option value="after">Po</option></select></label></p>
-      <button type="button" data-trial>Nowa próba</button> <button type="button" data-export>Eksportuj pomiary</button> <button type="button" data-clear>Wyczyść pomiary</button><p data-count></p><p>Po „Nowa próba” wykonaj jedną czynność. Dla startu zamknij i otwórz PWA. Powtórz pięć razy na każdej sieci. Nie twórz fikcyjnych płatności. Etapy bez znacznika pozostają niezmierzone. Wersja fast-v39.</p>`;
+      <button type="button" data-trial>Nowa próba</button> <button type="button" data-export>Eksportuj pomiary</button> <button type="button" data-clear>Wyczyść pomiary</button><p data-count></p><p>Po „Nowa próba” wykonaj jedną czynność. Dla startu zamknij i otwórz PWA. Powtórz pięć razy na każdej sieci. Nie twórz fikcyjnych płatności. Etapy bez znacznika pozostają niezmierzone. Wersja fast-v40.</p>`;
     diagnosticPanel.hidden=!new URLSearchParams(location.search).has('diagnostyka');
     document.body.append(diagnosticPanel);
     const q=x=>diagnosticPanel.querySelector(x);
@@ -2720,7 +2720,8 @@
     ranges.push(encodeURIComponent("'Automat karty DEV'!A9:I"),encodeURIComponent("'Alerty bankomatowe TEST'!A2:D"),
       encodeURIComponent("'Księgowania wpływów TEST V4'!A2:F"));
     const failedManual=assignments().filter(job=>job.method==='krSaveDEV' && job.phase==='error');
-    if(failedManual.length)ranges.push(encodeURIComponent("'Konta ręczne DEV'!A3:A"));
+    const decView=!!document.getElementById("big-dec");
+    if(decView||failedManual.length)ranges.push(encodeURIComponent("'Konta ręczne DEV'!A3:A"));
     const failedCards=assignments().filter(job=>job.phase==='error' && /^alerty24-queue\|[a-f0-9]{16}$/.test(job.request.key) &&
       ['ebQueueReviseDev','pkDecideDevV1'].includes(job.method));
     const cardReceiptIndex=ranges.length;
@@ -2746,6 +2747,7 @@
       throw Error('Niepełny odczyt kolejki.');
     const bytes = Uint8Array.from(atob(chunks.slice(0,+parts).join('')), c => c.charCodeAt(0));
     const data = await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).json();
+    const decPurchases=decView?{targets:data.existingRows.slice(),manual:manualLedger?.values||[],bank:bookings.values||[],card:cardBookings.values||[]}:null;
     // Currency records depend only on income categories, never on the position grid.
     const fxRead=RevolutEUR.records(revolutApi,data.income?.categories).catch(()=>null);
     try{await readPhysicalPositions(data,positionScope,Boolean(positionScope));}
@@ -2810,7 +2812,7 @@
         localStorage.removeItem(assignmentPrefix+row.key);
     }
     observeCardDecisions(rows);
-    return {readNumber,noticeConflicts:noticeProof.conflicts.size,data,rows,pending,byKey,incomeCommands,refundHistory,stamp,transfers,transferEvidence,fxRows,sources,postingCycle,fxReadFailed:!revolut};
+    return {readNumber,decPurchases,noticeConflicts:noticeProof.conflicts.size,data,rows,pending,byKey,incomeCommands,refundHistory,stamp,transfers,transferEvidence,fxRows,sources,postingCycle,fxReadFailed:!revolut};
   }
   function applyPublishedTargets(manual, published) {
     if (!Array.isArray(published.existingRows) || !Array.isArray(published.expenseSheets))
@@ -4634,6 +4636,7 @@
       window.dispatchEvent(new CustomEvent('budget-queue-read',{detail:snapshot}));
     } catch (_) {
       if (generation !== countGeneration) return;
+      window.dispatchEvent(new Event('dec-history-error'));
       badge.hidden = true;
       badge.textContent = '';
       const tab = badge.closest('button');
