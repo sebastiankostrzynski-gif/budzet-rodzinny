@@ -1836,7 +1836,7 @@ body.amounts-hidden .history-chart{visibility:hidden}
 #big-dec select,#big-dec button{background:#f2f7f3;color:#17533e;border:1px solid #d5dfd6;border-radius:10px;padding:6px 10px;width:auto;min-height:40px;font-size:16px}
 #big-dec button{margin:12px}
 </style>
-</head>
+<style>.mortgage-interest-edit{display:block;color:#fff4fb;border:0;border-bottom:1px solid #e7d4e5;background:transparent;font:600 .85rem/1.35 system-ui;padding:7px 0;margin-top:12px;min-height:44px;text-align:left;cursor:pointer}body.amounts-hidden [data-mortgage-interest]{display:none!important}#mortgage-interest-editor small[role=status]{display:block;margin-top:10px}</style></head>
 
 
 <body>
@@ -4226,45 +4226,55 @@ const bigDec = (() => {
  let prefs={}, items=null, total=0, failed=false;
  function archived(tables,m){
   const out=[];
-  for(const {sheet,names,cols} of tables){
-   if(!Array.isArray(cols)||!Array.isArray(names)||+cols[0]?.[m-9]!==[46266,46296,46327][m-9])throw Error('Okres');
-   const end=cols.findIndex((r,i)=>i>0&&+r[0]===46266);
+  for(const {sheet,names,cols,actual} of tables){
+   if(!Array.isArray(cols)||!Array.isArray(names)||!Array.isArray(actual)||+actual[0]?.[m-9]!==[46266,46296,46327][m-9])throw Error('Okres');
+   const end=actual.findIndex((r,i)=>i>0&&+r[0]===46266);
    if(end<1)throw Error('Brak granicy wykonania');
    for(let j=1;j<end;j++){
-    const name=String(names[j]?.[0]||'').trim(), raw=cols[j]?.[m-9];
-    if(!name||!raw||/^(razem|suma|plan|wykonanie|uzgodnienie)/i.test(name))continue;
-    // Keep individual positive terms. Never treat a SUM or a reference as a purchase.
+    const name=String(names[j]?.[0]||'').trim(), raw=cols[j]?.[m-9], value=actual[j]?.[m-9];
+    const net=typeof value==='number'?Math.round(value*100):0;
+    if(!name||!raw||!Number.isSafeInteger(net)||net<=0||/^(razem|suma|plan|wykonanie|uzgodnienie)/i.test(name))continue;
+    // Effective value already includes the actual refunds and corrections.
+    // Parse only literal purchase terms; never infer a purchase from a subtotal.
     let expr=typeof raw==='number'?String(raw):String(raw).replace(/^=/,'').split(/-IF\(AND\('Zwroty na kartę TEST'/)[0];
     if(/-\s*\(\s*\d+[.,]?\d*\s*[-+]/.test(expr))continue;
     expr=expr.replace(/[()\s]/g,'').replaceAll(',','.');
     if(!/^[+-]?\d+(?:\.\d+)?(?:\/100)?(?:[+-]\d+(?:\.\d+)?(?:\/100)?)*$/.test(expr))continue;
-    const terms=expr.match(/[+-]?\d+(?:\.\d+)?(?:\/100)?/g);
-    terms.forEach((v,n)=>{
-     const cents=Math.round(parseFloat(v)*(v.endsWith('/100')?1:100));
-     if(cents>0)out.push([sheet+'|'+j+'|'+n+'|'+cents,'',cents,sheet,name]);
-    });
+    const terms=expr.match(/[+-]?\d+(?:\.\d+)?(?:\/100)?/g).map((v,n)=>({n,cents:Math.round(parseFloat(v)*(v.endsWith('/100')?1:100))})).filter(t=>t.cents>0);
+    const gross=terms.reduce((t,v)=>t+v.cents,0);
+    if(!gross||net>gross)continue;
+    if(net<gross&&terms.length>1){
+     // No reliable allocation of the correction across individual debits.
+     // Offer the net position as an explicitly grouped, opt-in entry.
+     out.push([sheet+'|'+j+'|net','',net,sheet,name+' (łącznie po zwrotach i korektach)','',true]);
+    }else{
+     for(const {n,cents} of terms)out.push([sheet+'|'+j+'|'+n+'|'+cents,'',Math.min(cents,net),sheet,name]);
+    }
    }
   }
   return out;
  }
- let month=0, epoch=0, latest=null, key,limit,choices;
+ let month=0, epoch=0, latest=null, key,limit,choices,archiveAt=0,archiveBusy=false;
  function switchPeriod(m){
-  if(month===m&&!failed)return;
-  month=m;const job=++epoch;
+  if(month===m&&(archiveBusy||(!failed&&(m===12||Date.now()-archiveAt<60000))))return;
+  const same=month===m;month=m;const job=++epoch;
   key='large-purchases-2026-'+String(m).padStart(2,'0')+'-v1';
-  prefs={};items=null;failed=false;
-  try {prefs=JSON.parse(localStorage.getItem(key))||{};} catch {}
-  limit=thresholds.includes(prefs.limit)?prefs.limit:500;
-  choices=new Map(Array.isArray(prefs.choices)?prefs.choices.filter(x=>Array.isArray(x)&&typeof x[1]==='boolean'):[]);
+  if(!same){prefs={};items=null;archiveBusy=false;failed=false;
+   try {prefs=JSON.parse(localStorage.getItem(key))||{};} catch {}
+   limit=thresholds.includes(prefs.limit)?prefs.limit:500;
+   choices=new Map(Array.isArray(prefs.choices)?prefs.choices.filter(x=>Array.isArray(x)&&typeof x[1]==='boolean'):[]);
+  }
+  if(archiveBusy)return;
   if(m===12){items=latest;return;}
+  archiveBusy=true;archiveAt=Date.now();failed=false;
   window.largeExpenseArchive().then(t=>{
    if(job!==epoch)return;
-   items=collect({archive:archived(t,m)});refresh();
-  }).catch(()=>{if(job===epoch){failed=true;refresh();}});
+   items=collect({archive:archived(t,m)});archiveBusy=false;failed=false;refresh();
+  }).catch(()=>{if(job===epoch){archiveBusy=false;failed=true;refresh();}});
  }
- function collect({decisions=[],card=[],bank=[],manual=[],archive=[]}){
+ function collect({decisions=[],card=[],bank=[],manual=[],archive=[],credits=null,expenseRefunds=[]}){
   const seen=new Set(), list=[], links=new Map(decisions.map(d=>[d[0],d]));
-  function add(id,date,amount,ref,description='',section=''){
+  function add(id,date,amount,ref,description='',section='',grouped=false,target=''){
    if(!id||(date&& !/^2026-12-(0[1-9]|[12]\d|3[01])$/.test(date))||!Number.isSafeInteger(amount)||amount<=0||seen.has(id))return;
    const sheet=ref.split('!')[0], cat=sheet.replace(/^T\d+\s+/,'');
    if(!/^T(?:[5-9]|1[0-9])\s/.test(sheet))return;
@@ -4272,8 +4282,8 @@ const bigDec = (() => {
    const context=[cat,section,name].join(' ').toLowerCase();
    const routine=/skoda octavia|volkswagen financial|chat ?gpt|openai|czynsz|hipotecz|\brat[ayę]\b|leasing|wynajem|abonament|subskr|regularne|open classes|zajęcia dodatkowe|sport i zajęcia|basen olek|przedszkol|paliwo|tankowan|energia elektryczna|internet|telefony|czesne|karnet|ubezpieczen|dojazdy|prestige$/.test(context);
    const unusual=/ob[oó]z|obozy|str[oó]j|stroje|opon|serwis|napraw|prezent|zawody|warsztaty|wyjazd|hotel|elektronik|sprzęt|remont|meble|wakacje/.test(context);
-   const auto=!routine && !/^T7 /.test(sheet) && (unusual||!/^T(?:5|8|9|10) /.test(sheet));
-   seen.add(id);list.push({id,date,amount,cat,name,auto});
+   const auto=!grouped && !routine && !/^T7 /.test(sheet) && (unusual||!/^T(?:5|8|9|10) /.test(sheet));
+   seen.add(id);list.push({id,date,amount,cat,name,auto,sheet,target:target||''});
   }
   for(const row of archive)add(...row);
   for(const [id,day,title,status,zl,addr] of [...card,...bank]){
@@ -4284,18 +4294,51 @@ const bigDec = (() => {
    const linked=links.get(id)||links.get('alerty24-queue|'+id);
    const match=linked&&linked[1]===date&&linked[2]===Math.round(Math.abs(zl)*100)&&linked[4]===ref.split('!')[0]?linked:null;
    const desc=multi?title:match?.[3]||addr.split(' · ')[1]?.replace(/\s*\([\d ,.\u00a0]+ zł\)$/,'')||title;
-   add(id,date,Math.round(Math.abs(zl)*100),ref,desc,multi?'Podział':match?.[5]);
+   const target=multi||!match?'':(match[6]||(match[7]&&/^T12 /.test(ref)?'dla '+match[7]+' — '+match[3]:match[3]));
+   add(id,date,Math.round(Math.abs(zl)*100),ref,desc,multi?'Podział':match?.[5],false,target);
   }
   for(const [json] of manual){
    try{
     const x=JSON.parse(json), d=x.budgetDecision;
     if(x.kind!=='WYDATEK'||x.budgetStatus!=='POSTED_TEST_BUDGET'||!d?.sheetName||x.cancelled)continue;
-    add('manual:'+x.id,x.date,x.cents,d.sheetName+'!M'+d.targetManualKey?.split('|')[2],x.description||d.description||d.category,d.t10Section);
+    add('manual:'+x.id,x.date,x.cents,d.sheetName+'!M'+d.targetManualKey?.split('|')[2],x.description||d.description||d.category,d.t10Section,false,d.category||d.description);
    }catch{}
   }
-  return list.sort((a,b)=>b.amount-a.amount||b.date.localeCompare(a.date));
+  // Match a posted refund by its explicitly assigned period, category and label,
+  // never by matching amounts or an old row address alone.
+  const norm=t=>String(t||'').trim().replace(/^[*\s–-]+|[*\s]+$/g,'').replace(/\s+/g,' ').toLocaleLowerCase('pl-PL');
+  const adjustments=new Map(),refundIds=new Set();
+  function adjustment(id,sheet,label,cents){
+   if(!id||refundIds.has(id)||!sheet||!label||!Number.isSafeInteger(cents)||cents<=0)return;
+   refundIds.add(id);const k=sheet+'|'+norm(label);
+   adjustments.set(k,(adjustments.get(k)||0)+cents);
+  }
+  for(const c of credits||[]){
+   const m=String(c.choice||'').match(/^test-target\|\d+\|\d+\|2026-12 · (T\d+ [^→]+?) → (.+)$/);
+   if(m&&c.stage==='ZAKSIĘGOWANY'&&c.bank)adjustment('card:'+c.id,m[1].trim(),m[2],c.amountCents);
+  }
+  for(const [id,choice,,cents,day,cell] of expenseRefunds){
+   const parts=String(choice||'').split(' → ');
+   if(!String(day).startsWith('2026-12')||!/^M\d+$/.test(cell)||parts.length<2||!parts[0].startsWith('Zwrot wydatku · '))continue;
+   adjustment('expense:'+id,parts[0].slice('Zwrot wydatku · '.length),parts.at(-1),cents);
+  }
+  for(const [key,cents] of adjustments){
+   const matched=list.filter(x=>x.target&&x.sheet+'|'+norm(x.target)===key);
+   if(!matched.length)continue;
+   const gross=matched.reduce((n,x)=>n+x.amount,0);
+   if(cents>gross)continue; // do not invent an allocation when the source is incomplete
+   if(matched.length===1){matched[0].amount-=cents;continue;}
+   // Several purchases use the same position; show only a clearly labelled net
+   // position in the optional list, not an arbitrary refund against one purchase.
+   for(const item of matched)list.splice(list.indexOf(item),1);
+   if(gross>cents){
+    const first=matched[0];
+    list.push({...first,id:'net|'+key,date:'',amount:gross-cents,name:norm(first.target).replace(/^./,c=>c.toUpperCase())+' (powiązane zakupy po zwrotach)',auto:false});
+   }
+  }
+  return list.filter(x=>x.amount>0).sort((a,b)=>b.amount-a.amount||b.date.localeCompare(a.date));
  }
- const money=n=>formatPLN(n/100).replace(',00 zł',' zł');
+ const money=n=>formatPLN(Math.round(n/100)).replace(',00 zł',' zł');
  function html(data){
   if(window.budgetViewerRole!=='owner'||+data.year!==2026||![9,10,11,12].includes(+data.monthNumber))return '';
   switchPeriod(+data.monthNumber);
@@ -4307,12 +4350,12 @@ const bigDec = (() => {
   if(!items)return '<summary>Większe wydatki <small>'+(failed?'Brak danych':'Wczytuję…')+'</small></summary><p>Lista pojawi się po odświeżeniu historii.</p>';
   const selected=i=>choices.get(i.id)??(i.auto&&i.amount>=limit*100);
   const rows=items.filter(selected), sum=rows.reduce((s,i)=>s+i.amount,0);
-  const row=i=>'<span class="big-name">'+escapeHtml(i.name)+'<small>'+(i.date?Number(i.date.slice(-2))+' gru':['wrz','paź','lis'][month-9])+' · '+escapeHtml(i.cat)+'</small></span><b>'+money(i.amount)+'</b>';
+  const row=i=>'<span class="big-name">'+escapeHtml(i.name)+'<small>'+(i.date?Number(i.date.slice(-2))+' gru':['wrz','paź','lis','gru'][month-9])+' · '+escapeHtml(i.cat)+'</small></span><b>'+money(i.amount)+'</b>';
   return '<summary><span>Większe wydatki <em>'+rows.length+'</em></span><b>'+money(sum)+'</b></summary>'+
     '<div class="big-tools">Jednorazowe od <select aria-label="Próg wydatków">'+thresholds.map(n=>'<option value="'+n+'" '+(n===limit?'selected':'')+'>'+n+' zł</option>').join('')+'</select></div>'+
     (rows.map(i=>'<div class="big-line">'+row(i)+'</div>').join('')||'<p>Brak wydatków spełniających kryteria.</p>')+
-    (total>0&&sum?'<p>'+Number((100*sum/total).toFixed(1)).toLocaleString('pl-PL')+'% wydatków miesiąca · kwoty zakupów przed zwrotami</p>':'')+
-    '<details '+(edit?'open':'')+'><summary>Dostosuj listę</summary><p>Zaznacz zakupy, które chcesz widzieć. Wybór na tym urządzeniu ma pierwszeństwo przed progiem.</p>'+
+    (total>0&&sum?'<p>'+Math.round(100*sum/total).toLocaleString('pl-PL')+'% wydatków miesiąca'+(month===12?' · po powiązanych zwrotach':' · po zwrotach i korektach')+'</p>':'')+
+    '<details '+(edit?'open':'')+'><summary>Dostosuj listę</summary><p>Wybierz pozycje, które chcesz widzieć. Pozycje zbiorcze po zwrotach możesz dodać ręcznie.</p>'+
     items.map((i,n)=>'<label class="big-line"><input type="checkbox" data-n="'+n+'" '+(selected(i)?'checked':'')+'>'+row(i)+'</label>').join('')+
     '<button type="button" data-auto>Przywróć automatyczny wybór</button></details>';
  }

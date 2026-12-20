@@ -105,7 +105,7 @@
   function diagnosticStore(){try{localStorage.setItem(diagnosticKey,JSON.stringify({enabled:diagnosticEnabled,rows:diagnosticRows,trial:diagnosticTrial,network:diagnosticNetwork,cache:diagnosticCache,phase:diagnosticPhase}));}catch(_){} }
   function diagnosticRecord(kind,operation,ms,ok,bytes){
     if(!diagnosticEnabled||window.budgetViewerRole!=='owner')return;
-    diagnosticRows.push({build:'fast-v41',trial:diagnosticTrial,phase:diagnosticPhase,network:diagnosticNetwork,cache:diagnosticCache,
+    diagnosticRows.push({build:'fast-v42',trial:diagnosticTrial,phase:diagnosticPhase,network:diagnosticNetwork,cache:diagnosticCache,
       kind,operation,ms:Math.max(0,Math.round(ms)),ok:!!ok,bytes:null,
       atMs:Math.round(performance.now()),mode:matchMedia('(display-mode: standalone)').matches?'pwa':'browser'});
     if(diagnosticRows.length>300)diagnosticRows.shift(); diagnosticStore();
@@ -131,7 +131,7 @@
       <p><label>Połączenie <select data-network><option value="unknown">Nieokreślone</option><option value="wifi">Wi-Fi</option><option value="cellular">LTE / 5G</option><option value="cloud">Przeglądarka chmurowa</option></select></label></p>
       <p><label>Pamięć <select data-cache><option value="unknown">Nieokreślona</option><option value="cold">Zimny start</option><option value="warm">Dane w pamięci</option></select></label></p>
       <p><label>Seria <select data-phase><option value="before">Przed</option><option value="after">Po</option></select></label></p>
-      <button type="button" data-trial>Nowa próba</button> <button type="button" data-export>Eksportuj pomiary</button> <button type="button" data-clear>Wyczyść pomiary</button><p data-count></p><p>Po „Nowa próba” wykonaj jedną czynność. Dla startu zamknij i otwórz PWA. Powtórz pięć razy na każdej sieci. Nie twórz fikcyjnych płatności. Etapy bez znacznika pozostają niezmierzone. Wersja fast-v41.</p>`;
+      <button type="button" data-trial>Nowa próba</button> <button type="button" data-export>Eksportuj pomiary</button> <button type="button" data-clear>Wyczyść pomiary</button><p data-count></p><p>Po „Nowa próba” wykonaj jedną czynność. Dla startu zamknij i otwórz PWA. Powtórz pięć razy na każdej sieci. Nie twórz fikcyjnych płatności. Etapy bez znacznika pozostają niezmierzone. Wersja fast-v42.</p>`;
     diagnosticPanel.hidden=!new URLSearchParams(location.search).has('diagnostyka');
     document.body.append(diagnosticPanel);
     const q=x=>diagnosticPanel.querySelector(x);
@@ -214,6 +214,19 @@
     return Number.isSafeInteger(cents) && cents >= 0 ? cents : null;
   }
 
+  // A bank-schedule balance is a dated observation, not a financial transaction.
+  // Tie it to the exact capital/interest baseline and set of booked payments.
+  function mortgageInterestKey(snapshot, period) {
+    const mortgage=period?.items.find(i=>i.id==='hipoteka');
+    if(!mortgage)return '';
+    const principal=Math.round(mortgage.principal*100);
+    const base=mortgage.scheduleBaseCents??Math.round(mortgage.interest*100);
+    if(![principal,base].every(n=>Number.isSafeInteger(n)&&n>=0))return '';
+    const payments=(snapshot.installments||[]).filter(p=>p.key===period.key&&p.split?.[2]==='hipoteka')
+      .map(p=>JSON.stringify([p.bank,p.paid,p.split.slice(0,5)])).sort();
+    return period.key+'|SALDO_ODSETEK_V1|'+JSON.stringify([principal,base,payments]);
+  }
+
   function applySchedules(snapshot, rows) {
     const schedules = new Map();
     for (const row of rows) {
@@ -246,6 +259,9 @@
         after = Number(comparisons[0][2]);
       }
       if (!Number.isSafeInteger(after) || after < 0) after = original;
+      const observation=schedules.get(mortgageInterestKey(snapshot,period));
+      if(observation && scheduleCents(observation[1])===original && scheduleCents(observation[2])!==null &&
+        Number.isFinite(Date.parse(observation[4])))after=Number(observation[2]);
       history.set(period.key,{original,after});
       if (after === Math.round(mortgage.interest * 100)) continue;
       const delta = after - Math.round(mortgage.interest * 100);
@@ -744,12 +760,21 @@
   let archiveRead,archiveStamp=0,archiveSession;
   window.largeExpenseArchive=()=>{
     if(window.budgetViewerRole!=='owner'||!token||Date.now()>=expires)return Promise.reject();
-    if(archiveSession===token&&archiveRead&&Date.now()-archiveStamp<300000)return archiveRead;
+    if(archiveSession===token&&archiveRead&&Date.now()-archiveStamp<60000)return archiveRead;
     archiveStamp=Date.now();archiveSession=token;
-    const ranges=archiveSheets.flatMap(s=>['A3:A','J3:L'].map(r=>encodeURIComponent("'"+s+"'!"+r)));
-    const task=portfolioRequest('/values:batchGet?valueRenderOption=FORMULA&'+ranges.map(r=>'ranges='+r).join('&')).then(({valueRanges:v})=>{
-      if(v.length!==ranges.length)throw Error('Niepełny odczyt');
-      return archiveSheets.map((sheet,i)=>({sheet,names:v[i*2].values,cols:v[i*2+1].values}));
+    const q=new URLSearchParams({fields:'sheets(properties(title),data(startRow,startColumn,rowData(values(userEnteredValue,effectiveValue))) )'.replace(/\s/g,'')});
+    for(const sheet of archiveSheets)for(const range of ['A3:A','J3:L'])q.append('ranges',"'"+sheet+"'!"+range);
+    const session=token;
+    const task=portfolioRequest('?'+q).then(({sheets})=>{
+      if(session!==token||window.budgetViewerRole!=='owner'||!Array.isArray(sheets)||sheets.length!==archiveSheets.length)throw Error('Niepełny odczyt');
+      const value=v=>v?.numberValue??v?.stringValue??v?.formulaValue??null;
+      return archiveSheets.map(sheet=>{
+        const grids=sheets.find(s=>s.properties.title===sheet)?.data;
+        const names=grids?.find(g=>!g.startColumn&&g.startRow===2),cols=grids?.find(g=>g.startColumn===9&&g.startRow===2);
+        if(!names?.rowData||!cols?.rowData)throw Error('Niepełny odczyt');
+        const read=(grid,field)=>grid.rowData.map(r=>(r.values||[]).map(c=>value(c[field])));
+        return {sheet,names:read(names,'effectiveValue'),cols:read(cols,'userEnteredValue'),actual:read(cols,'effectiveValue')};
+      });
     });
     archiveRead=task;
     task.catch(()=>{if(archiveRead===task)archiveRead=null;});
@@ -1287,7 +1312,79 @@
     });
     return panel;
   }
+  function mountMortgageInterestEditor(){
+    if(window.budgetViewerRole!=='owner'||typeof debtData_==='undefined'||!debtData_||
+       (debtId_&&debtId_!=='hipoteka'))return;
+    const hero=document.querySelector('#app .debt-hero');
+    const period=debtData_.periods.find(p=>p.key===debtPeriod_);
+    if(!hero||hero.querySelector('[data-mortgage-interest]')||!period?.inProgress||
+       !period.items.some(i=>i.id==='hipoteka'))return;
+    const btn=document.createElement('button');btn.type='button';btn.className='mortgage-interest-edit';
+    btn.dataset.mortgageInterest='';btn.textContent='Aktualizuj odsetki hipoteczne';
+    btn.onclick=()=>openMortgageInterestEditor(period.key);hero.append(btn);
+  }
+  async function readMortgageInterestEditor(periodKey){
+    const session=token;
+    const [snapshot,ledger]=await Promise.all([rpcRequest('getDebtsData',[]),
+      portfolioRequest('/values/'+scheduleRange+'?valueRenderOption=UNFORMATTED_VALUE')]);
+    if(session!==token||window.budgetViewerRole!=='owner'||!debtValid_(snapshot))throw Error('Nie udało się potwierdzić aktualnych danych.');
+    const period=snapshot.periods.find(p=>p.key===periodKey);
+    const key=mortgageInterestKey(snapshot,period);
+    if(!period?.inProgress||!key)throw Error('Otwórz aktualny miesiąc kredytu.');
+    const rows=ledger.values||[], previous=rows.filter(r=>r[0]===key&&scheduleCents(r[2])!==null).at(-1);
+    const displayed=applySchedules(snapshot,rows).periods.find(p=>p.key===periodKey).items.find(x=>x.id==='hipoteka');
+    return {snapshot,period,key,previous,rows,displayed,session};
+  }
+  function openMortgageInterestEditor(periodKey){
+    if(document.getElementById('mortgage-interest-editor'))return;
+    const dialog=document.createElement('dialog');dialog.id='mortgage-interest-editor';dialog.className='fx-dialog';
+    dialog.setAttribute('aria-label','Aktualizacja odsetek hipotecznych');
+    dialog.innerHTML='<form><h2>Odsetki hipoteczne</h2><p data-current>Sprawdzam aktualny kredyt…</p><label>Pozostałe odsetki z harmonogramu mBanku (zł)<input name="amount" inputmode="decimal" placeholder="0,00" required disabled></label><p>Wpisz pełną kwotę pozostałych odsetek, nie kwotę nadpłaty. Kapitał pozostanie bez zmian.</p><button type="submit" class="back-button" disabled>Zapisz</button> <button type="button" class="back-button" data-close>Anuluj</button><small role="status"></small></form>';
+    const form=dialog.querySelector('form'), input=form.elements.amount, save=form.querySelector('[type=submit]'), close=form.querySelector('[data-close]'), status=form.querySelector('[role=status]');
+    let state,busy=false;
+    const val=()=>/^\d{1,10}([,.]\d{1,2})?$/.test(input.value.trim())?Math.round(Number(input.value.trim().replace(',','.'))*100):NaN;
+    const preview=()=>{save.disabled=busy||!state||!Number.isSafeInteger(val())||val()<0;};
+    close.onclick=()=>{if(!busy)dialog.close();};dialog.addEventListener('cancel',e=>{if(busy)e.preventDefault();});
+    dialog.addEventListener('close',()=>dialog.remove(),{once:true});
+    input.oninput=preview;
+    document.body.append(dialog);dialog.showModal();
+    readMortgageInterestEditor(periodKey).then(next=>{
+      if(!dialog.isConnected)return;state=next;input.disabled=false;
+      form.querySelector('[data-current]').textContent='Obecnie w budżecie: '+scheduleMoney(Math.round(state.displayed.interest*100));
+      preview();
+    }).catch(e=>{status.textContent=e.message;});
+    form.onsubmit=async e=>{
+      e.preventDefault();if(save.disabled||!state)return;const amount=val();
+      busy=true;input.disabled=save.disabled=close.disabled=true;status.textContent='Zapisuję…';
+      try{
+        const fresh=await readMortgageInterestEditor(periodKey);
+        if(fresh.session!==state.session||fresh.key!==state.key||JSON.stringify(fresh.previous)!==JSON.stringify(state.previous))
+          throw Error('Saldo kredytu zmieniło się. Zamknij i rozpocznij aktualizację ponownie.');
+        const baseline=fresh.period.items.find(x=>x.id==='hipoteka');
+        const base=baseline.scheduleBaseCents??Math.round(baseline.interest*100);
+        const row=[fresh.key,base,amount,0,new Date().toISOString()];
+        // Append once and verify with a fresh API read, even after a lost response.
+        let failure;
+        if(!fresh.previous||Number(fresh.previous[2])!==amount){
+          try{await queueSheets(scheduleRange+':append?valueInputOption=RAW&insertDataOption=INSERT_ROWS',{method:'POST',body:JSON.stringify({values:[row]})});}catch(e){failure=e;}
+        }
+        const check=await readMortgageInterestEditor(periodKey);
+        if(check.session!==fresh.session||check.key!==fresh.key||Number(check.previous?.[2])!==amount)
+          throw failure||Error('Brak potwierdzenia zapisu. Sprawdź najnowsze saldo przed ponowieniem.');
+        recentSchedules.set(fresh.key,{row:check.previous,version:++scheduleVersion});
+        loadedSchedules=check.rows;
+        const updated=applySchedules(check.snapshot,check.rows);
+        if(debtAdopt_(updated)){
+          try{localStorage.setItem(debtKey_,JSON.stringify(updated));}catch(_){}
+          if(activeView_==='debts'){document.getElementById('app').dataset.balanceSignature='';renderDebts_();applyAmountPrivacy_();}
+        }else if(activeView_==='debts')debtRefresh_();
+        busy=false;dialog.close();
+      }catch(e){status.textContent=e.message||'Nie udało się potwierdzić zapisu.';state=null;busy=false;close.disabled=false;close.textContent='Zamknij';}
+      finally{if(dialog.isConnected&&state){input.disabled=false;close.disabled=false;preview();}}
+    };
+  }
   function mountScheduleEditors() {
+    mountMortgageInterestEditor();
     if (window.budgetViewerRole !== 'owner' || typeof debtData_ === 'undefined' || !debtData_) return;
     const rows = document.querySelectorAll('.installment-panel .split-row');
     if (!rows.length) return;
@@ -2746,6 +2843,8 @@
     if(!expenseCatalog || Date.now()-catalogReadAt>600000) ranges.push(encodeURIComponent("'Katalog kategorii wydatków'!A2:F"));
     const postingCycleIndex=ranges.length;
     ranges.push(encodeURIComponent("'Kontrola ciągłości'!A2:E2"));
+    const expenseRefundIndex=ranges.length;
+    if(decView)ranges.push(encodeURIComponent("'Zwroty wydatków TEST'!A2:F"));
     const [core, credits, salary,transferRanges] = await Promise.all([
       portfolioRequest('/values:batchGet?valueRenderOption=UNFORMATTED_VALUE&'+ranges.map(r=>'ranges='+r).join('&')),
       readCardCredits().catch(() => null),
@@ -2763,7 +2862,7 @@
       throw Error('Niepełny odczyt kolejki.');
     const bytes = Uint8Array.from(atob(chunks.slice(0,+parts).join('')), c => c.charCodeAt(0));
     const data = await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).json();
-    const decPurchases=decView?{decisions:data.rows.map(x=>[x.key,x.date,x.amountCents,x.decision?.description,x.decision?.sheetName,x.decision?.budgetSection]),manual:manualLedger?.values||[],bank:bookings.values||[],card:cardBookings.values||[]}:null;
+    const decPurchases=decView?{decisions:data.rows.map(x=>[x.key,x.date,x.amountCents,x.decision?.description,x.decision?.sheetName,x.decision?.budgetSection,x.decision?.category,x.decision?.person]),manual:manualLedger?.values||[],bank:bookings.values||[],card:cardBookings.values||[],credits,expenseRefunds:core.valueRanges[expenseRefundIndex]?.values||[]}:null;
     // Currency records depend only on income categories, never on the position grid.
     const fxRead=RevolutEUR.records(revolutApi,data.income?.categories).catch(()=>null);
     try{await readPhysicalPositions(data,positionScope,Boolean(positionScope));}
