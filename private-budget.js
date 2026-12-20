@@ -104,7 +104,7 @@
   function diagnosticStore(){try{localStorage.setItem(diagnosticKey,JSON.stringify({enabled:diagnosticEnabled,rows:diagnosticRows,trial:diagnosticTrial,network:diagnosticNetwork,cache:diagnosticCache,phase:diagnosticPhase}));}catch(_){} }
   function diagnosticRecord(kind,operation,ms,ok,bytes){
     if(!diagnosticEnabled||window.budgetViewerRole!=='owner')return;
-    diagnosticRows.push({build:'fast-v43',trial:diagnosticTrial,phase:diagnosticPhase,network:diagnosticNetwork,cache:diagnosticCache,
+    diagnosticRows.push({build:'fast-v44',trial:diagnosticTrial,phase:diagnosticPhase,network:diagnosticNetwork,cache:diagnosticCache,
       kind,operation,ms:Math.max(0,Math.round(ms)),ok:!!ok,bytes:null,
       atMs:Math.round(performance.now()),mode:matchMedia('(display-mode: standalone)').matches?'pwa':'browser'});
     if(diagnosticRows.length>300)diagnosticRows.shift(); diagnosticStore();
@@ -130,7 +130,7 @@
       <p><label>Połączenie <select data-network><option value="unknown">Nieokreślone</option><option value="wifi">Wi-Fi</option><option value="cellular">LTE / 5G</option><option value="cloud">Przeglądarka chmurowa</option></select></label></p>
       <p><label>Pamięć <select data-cache><option value="unknown">Nieokreślona</option><option value="cold">Zimny start</option><option value="warm">Dane w pamięci</option></select></label></p>
       <p><label>Seria <select data-phase><option value="before">Przed</option><option value="after">Po</option></select></label></p>
-      <button type="button" data-trial>Nowa próba</button> <button type="button" data-export>Eksportuj pomiary</button> <button type="button" data-clear>Wyczyść pomiary</button><p data-count></p><p>Po „Nowa próba” wykonaj jedną czynność. Dla startu zamknij i otwórz PWA. Powtórz pięć razy na każdej sieci. Nie twórz fikcyjnych płatności. Etapy bez znacznika pozostają niezmierzone. Wersja fast-v43.</p>`;
+      <button type="button" data-trial>Nowa próba</button> <button type="button" data-export>Eksportuj pomiary</button> <button type="button" data-clear>Wyczyść pomiary</button><p data-count></p><p>Po „Nowa próba” wykonaj jedną czynność. Dla startu zamknij i otwórz PWA. Powtórz pięć razy na każdej sieci. Nie twórz fikcyjnych płatności. Etapy bez znacznika pozostają niezmierzone. Wersja fast-v44.</p>`;
     diagnosticPanel.hidden=!new URLSearchParams(location.search).has('diagnostyka');
     document.body.append(diagnosticPanel);
     const q=x=>diagnosticPanel.querySelector(x);
@@ -1169,33 +1169,31 @@
     if(window.budgetViewerRole!=='owner'||document.body.classList.contains('amounts-hidden')||document.getElementById('savings-asset-dialog'))return;
     const dialog=document.createElement('dialog');dialog.id='savings-asset-dialog';
     dialog.style.cssText='box-sizing:border-box;width:min(92vw,440px);max-height:85dvh;border:1px solid #d9e3dc;border-radius:22px;padding:24px;background:#fffcf6;color:#173d31;font:inherit';
-    dialog.innerHTML='<form><h2>Wycena i wpłaty</h2><p class="period"></p><label>Oszczędności<select name="asset"></select></label><label>Co aktualizujesz?<select name="mode"></select></label><p class="summary"></p><label class="amount-label">Wartość rachunku przed pomniejszeniami (zł)<input name="amount" inputmode="decimal" required autocomplete="off"></label><p class="explanation"></p><p role="status" aria-live="polite"></p><button type="submit" class="back-button" disabled>Zapisz</button> <button type="button" class="back-button" data-close>Zamknij</button></form>';
-    const form=dialog.querySelector('form'),asset=form.elements.asset,mode=form.elements.mode,amount=form.elements.amount,save=form.querySelector('[type=submit]'),close=form.querySelector('[data-close]'),status=form.querySelector('[role=status]');
+    dialog.innerHTML='<form><h2>Aktualizacja wyceny</h2><p class="period"></p><label>Oszczędności<select name="asset"></select></label><p class="summary"></p><label class="amount-label">Wartość rachunku przed pomniejszeniami (zł)<input name="amount" inputmode="decimal" required autocomplete="off"></label><p class="explanation"></p><p role="status" aria-live="polite"></p><button type="submit" class="back-button" disabled>Zapisz</button> <button type="button" class="back-button" data-close>Zamknij</button></form>';
+    const form=dialog.querySelector('form'),asset=form.elements.asset,amount=form.elements.amount,save=form.querySelector('[type=submit]'),close=form.querySelector('[data-close]'),status=form.querySelector('[role=status]');
     form.querySelector('.period').textContent=savingsLabel_(period);
     form.querySelectorAll('input,select').forEach(x=>x.style.cssText='display:block;box-sizing:border-box;width:100%;padding:12px;margin:8px 0 18px;border:1px solid #9aafa5;border-radius:12px;font:inherit;font-size:16px');
     Object.entries(savingsAssetsV1).filter(([,a])=>a.group===group).forEach(([id,a])=>asset.add(new Option(a.name,id)));
     let q,busy=false,seq=0;
-    const valid=()=>save.disabled=busy||!q||(q.a.employee&&(!q.gross||(mode.value!=='valuation'&&q.period==='2025-12')))||portfolioCents(amount.value)===null;
+    const valid=()=>save.disabled=busy||!q||(q.a.employee&&!q.gross)||portfolioCents(amount.value)===null;
     function display(){
       if(!q)return;
-      const a=q.a,contribution=mode.value!=='valuation';
+      const a=q.a;
       amount.value='';
-      const cumulative=mode.value.endsWith('Total');
-      form.querySelector('.amount-label').firstChild.textContent=contribution?(cumulative?'Pełna suma składek narastająco (zł)':'Łączna składka za wybrany miesiąc (zł)'):'Pełna wartość rachunku (zł)';
-      form.querySelector('.summary').textContent='Wartość rachunku: '+scheduleMoney(Math.round(q.price*100))+(a.employee?(contribution?' · Składki narastająco: pracownik '+scheduleMoney(Math.round(q.value(a.employee)/q.employeeRate*100))+' · pracodawca '+scheduleMoney(Math.round(q.value(a.employer)/q.employerRate*100)):''):' · Wpłaty narastająco: '+scheduleMoney(Math.round(q.capital*100)));
-      form.querySelector('.explanation').textContent=a.employee?(contribution?(cumulative?'Opcjonalnie: wpisz stan narastająco z zestawienia instytucji. Nie zmieni to wyceny rachunku.':'Opcjonalnie: wpisz pełną sumę składek za miesiąc. Nie zmieni to ostatniej wyceny rachunku.'):'Wystarczy pełna wartość rachunku z aplikacji PPK lub PPE. Nie musisz rozdzielać wpłat, aby zaktualizować inwestycje.'):'Wpisz aktualną pełną wartość rachunku, obejmującą pokazane wpłaty.';
-      if(contribution){const employee=mode.value.startsWith('employee'),row=employee?a.employee:a.employer,rate=employee?q.employeeRate:q.employerRate;amount.value=((q.value(row)-(cumulative?0:q.previous(row)))/rate).toFixed(2).replace('.',',');}
-      else if(a.employee)amount.value=q.price.toFixed(2).replace('.',',');
+      form.querySelector('.amount-label').firstChild.textContent='Pełna wartość rachunku (zł)';
+      form.querySelector('.summary').textContent='Ostatnia wycena: '+scheduleMoney(Math.round(q.price*100))+(a.employee?'':' · Wpłaty narastająco: '+scheduleMoney(Math.round(q.capital*100)));
+      form.querySelector('.explanation').textContent=a.employee?'Wpisz pełną wartość rachunku z aplikacji PPK lub PPE.':'Wpisz aktualną pełną wartość rachunku, obejmującą pokazane wpłaty.';
+      if(a.employee)amount.value=q.price.toFixed(2).replace('.',',');
       valid();
     }
-    async function load(){const generation=++seq;q=null;valid();status.textContent='Pobieram dane…';mode.replaceChildren(new Option('Wycena rachunku','valuation'));if(savingsAssetsV1[asset.value].employee){mode.add(new Option('Składka pracownika (opcjonalnie)','employee'));mode.add(new Option('Składka pracodawcy (opcjonalnie)','employer'));mode.add(new Option('Wpłaty pracownika narastająco','employeeTotal'));mode.add(new Option('Wpłaty pracodawcy narastająco','employerTotal'));}try{const next=await savingsAssetReadV1(asset.value,period);if(generation!==seq||!dialog.open)return;q=next;display();status.textContent='';}catch(e){if(generation===seq)status.textContent=e.message;}}
-    asset.onchange=load;mode.onchange=()=>{try{display();}catch(e){status.textContent=e.message;save.disabled=true;}};amount.oninput=valid;
+    async function load(){const generation=++seq;q=null;valid();status.textContent='Pobieram dane…';try{const next=await savingsAssetReadV1(asset.value,period);if(generation!==seq||!dialog.open)return;q=next;display();status.textContent='';}catch(e){if(generation===seq)status.textContent=e.message;}}
+    asset.onchange=load;amount.oninput=valid;
     close.onclick=()=>dialog.close();dialog.onclose=()=>{seq++;dialog.remove();};dialog.oncancel=e=>{if(busy)e.preventDefault();};
     form.onsubmit=async e=>{
       e.preventDefault();if(busy||!q||save.disabled)return;
       busy=true;form.querySelectorAll('input,select,button').forEach(x=>x.disabled=true);status.textContent='Zapisuję…';
       try{
-        const change=savingsReplacementV1(q,mode.value,portfolioCents(amount.value));
+        const change=savingsReplacementV1(q,'valuation',portfolioCents(amount.value));
         const old=q.cell(change.row,q.col),find=old.userEnteredValue?.formulaValue||(typeof old.userEnteredValue?.numberValue==='number'?String(old.userEnteredValue.numberValue).replace('.',','):'');
         if(!find||old.dataValidation)throw Error('Nieobsługiwany format komórki. Zapis wstrzymany.');
         if(old.userEnteredValue?.formulaValue!==change.formula){
