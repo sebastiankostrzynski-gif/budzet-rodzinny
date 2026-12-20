@@ -105,7 +105,7 @@
   function diagnosticStore(){try{localStorage.setItem(diagnosticKey,JSON.stringify({enabled:diagnosticEnabled,rows:diagnosticRows,trial:diagnosticTrial,network:diagnosticNetwork,cache:diagnosticCache,phase:diagnosticPhase}));}catch(_){} }
   function diagnosticRecord(kind,operation,ms,ok,bytes){
     if(!diagnosticEnabled||window.budgetViewerRole!=='owner')return;
-    diagnosticRows.push({build:'fast-v37',trial:diagnosticTrial,phase:diagnosticPhase,network:diagnosticNetwork,cache:diagnosticCache,
+    diagnosticRows.push({build:'fast-v38',trial:diagnosticTrial,phase:diagnosticPhase,network:diagnosticNetwork,cache:diagnosticCache,
       kind,operation,ms:Math.max(0,Math.round(ms)),ok:!!ok,bytes:null,
       atMs:Math.round(performance.now()),mode:matchMedia('(display-mode: standalone)').matches?'pwa':'browser'});
     if(diagnosticRows.length>300)diagnosticRows.shift(); diagnosticStore();
@@ -131,7 +131,7 @@
       <p><label>Połączenie <select data-network><option value="unknown">Nieokreślone</option><option value="wifi">Wi-Fi</option><option value="cellular">LTE / 5G</option><option value="cloud">Przeglądarka chmurowa</option></select></label></p>
       <p><label>Pamięć <select data-cache><option value="unknown">Nieokreślona</option><option value="cold">Zimny start</option><option value="warm">Dane w pamięci</option></select></label></p>
       <p><label>Seria <select data-phase><option value="before">Przed</option><option value="after">Po</option></select></label></p>
-      <button type="button" data-trial>Nowa próba</button> <button type="button" data-export>Eksportuj pomiary</button> <button type="button" data-clear>Wyczyść pomiary</button><p data-count></p><p>Po „Nowa próba” wykonaj jedną czynność. Dla startu zamknij i otwórz PWA. Powtórz pięć razy na każdej sieci. Nie twórz fikcyjnych płatności. Etapy bez znacznika pozostają niezmierzone. Wersja fast-v37.</p>`;
+      <button type="button" data-trial>Nowa próba</button> <button type="button" data-export>Eksportuj pomiary</button> <button type="button" data-clear>Wyczyść pomiary</button><p data-count></p><p>Po „Nowa próba” wykonaj jedną czynność. Dla startu zamknij i otwórz PWA. Powtórz pięć razy na każdej sieci. Nie twórz fikcyjnych płatności. Etapy bez znacznika pozostają niezmierzone. Wersja fast-v38.</p>`;
     diagnosticPanel.hidden=!new URLSearchParams(location.search).has('diagnostyka');
     document.body.append(diagnosticPanel);
     const q=x=>diagnosticPanel.querySelector(x);
@@ -3292,6 +3292,18 @@
   }
   const manualChoicesKey='budget-manual-choices-v1:'+testFileId;
   let manualPublished,manualChoices;
+  function manualPickerChoices(saved,published){
+    // Account labels are selectable even if Sheets throttles the balance read.
+    // No synthetic balances, postings or transaction history.
+    const accounts=[...(saved?.accounts||[])];
+    for(const name of ['Julka','Millennium','Alior','Gotówka wspólna','Trade Republic · Ewa']){
+      if(!accounts.some(a=>a.name===name))accounts.push({name});
+    }
+    const current=Array.isArray(published?.existingRows)&&Array.isArray(published?.expenseSheets)&&published.expenseSheets.length;
+    if(!saved && !current)return null;
+    const choices=saved?{...saved,accounts}:{accounts,expenseSheets:published.expenseSheets,existingRows:[]};
+    return current?applyPublishedTargets(choices,published):choices;
+  }
   function choicesFrom(data){
     return {accounts:data.accounts.map(a=>({name:a.name})),expenseSheets:data.expenseSheets,
       existingRows:data.existingRows.map(({key,label,sheet,month,sectionName,picker})=>({key,label,sheet,month,sectionName,picker}))};
@@ -3318,8 +3330,10 @@
       let saved=manualChoices;
       try{saved=saved||JSON.parse(localStorage.getItem(manualChoicesKey));}catch{}
       if(saved?.choices && Date.now()-saved.time<86400000){
-        return manualPublished?applyPublishedTargets(saved.choices,manualPublished):saved.choices;
+        return manualPickerChoices(saved.choices,manualPublished);
       }
+      const immediate=manualPickerChoices(null,manualPublished);
+      if(immediate)return immediate;
       // The worker retains completed reads. Reuse a verified response while the new read runs.
       const [methods,statuses]=await Promise.all(['B2:B','D2:D'].map(range=>queueSheets(formSheet(range))));
       const index=(methods.values||[]).findLastIndex((r,i)=>r[0]==='krGetDEV' && statuses.values?.[i]?.[0]==='OK');
@@ -3330,7 +3344,7 @@
       const data=await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).json();
       if(!manualHost(caller))return null;
       const choices=choicesFrom(data);
-      return manualPublished?applyPublishedTargets(choices,manualPublished):choices;
+      return manualPickerChoices(choices,manualPublished);
     },
     submit(caller,request,label){
       if(!manualHost(caller) || request.kind!=='WYDATEK')throw Error('Brak dostępu do zapisu.');
@@ -3485,7 +3499,8 @@
     const frame=activeForm;
     if (!frame?.isConnected || caller!==frame.contentWindow || window.budgetViewerRole!=='owner' ||
         !formMethods[frame.dataset.form]?.includes(method)) throw Error('Brak dostępu do formularza.');
-    if (method === 'krRefreshDEV') method = 'krGetDEV';
+    const manualRefresh=method==='krRefreshDEV';
+    if (manualRefresh) method = 'krGetDEV';
     if(method==='ebListSectionsDev' && frame.initialSplitData){
       const data=frame.initialSplitData;
       delete frame.initialSplitData;
@@ -3521,8 +3536,12 @@
     try {
       let data;
       if (method === 'krGetDEV') {
-        const [manual, snapshot] = await Promise.all([waitForForm(receipt), phoneQueue()]);
-        data = applyPublishedTargets(manual, snapshot.data);
+        const previous=manualPublished;
+        const targets=previous && !manualRefresh ? Promise.resolve(previous) :
+          phoneQueue().then(snapshot=>snapshot.data,()=>previous);
+        const [manual, published] = await Promise.all([waitForForm(receipt),targets]);
+        if(!manualHost(caller))throw Error('Formularz zamknięty.');
+        data=published?applyPublishedTargets(manual,published):manual;
         rememberChoices(data);
       } else {
         data = groupExpenseTargets(await waitForForm(receipt));

@@ -54,6 +54,10 @@ function renderAsOf(){if(!state||!state.daily||!state.daily.length)return;let da
  $('dayBalances').replaceChildren();state.accounts.forEach(a=>{let p=document.createElement('p'),value=day.balances[a.name];p.textContent=a.name+' · BZ '+date+': '+(value==null?'brak BO':money(value));$('dayBalances').append(p);});
  $('dayInfo').textContent=date>state.bankThrough?'Dane bankowe obejmują operacje do '+state.bankThrough+'. BZ dla późniejszego dnia jest wyliczone z dostępnych przelewów i zapisanych zakupów; nowsze przelewy mogą je zmienić.':'BZ po wszystkich zapisanych operacjach z tego dnia.';
  $('dayChanges').replaceChildren();if(day.changes.length){let h=document.createElement('strong');h.textContent='Zmiany w tym dniu';$('dayChanges').append(h);let ul=document.createElement('ul');day.changes.forEach(e=>{let li=document.createElement('li');li.textContent=e.account+' · '+(e.deltaCents>=0?'+':'−')+money(Math.abs(e.deltaCents))+' · '+e.description+' · '+(e.source==='BANK'?'przelew bankowy':e.deltaCents>=0?'przychód ręczny':'zakup ręczny');ul.append(li);});$('dayChanges').append(ul);}else $('dayChanges').textContent='Brak zapisanych operacji w tym dniu.';}
+function manualAccountOptions(data){
+ const name='Trade Republic · Ewa';
+ return data.accounts.some(a=>a.name===name)?data:{...data,accounts:[...data.accounts,{name}]};
+}
 function renderChoices(data){
  const previousAccount=$('account').value, previousCategory=$('category').value;
  setOptions($('account'),data.accounts.map(a=>[a.name,a.name]));
@@ -164,7 +168,7 @@ function run(request, refresh=false){
       const sameChoices=state && JSON.stringify([state.accounts.map(a=>a.name),state.expenseSheets,state.existingRows.map(r=>[r.key,r.label,r.sheet,r.month])])===
         JSON.stringify([data.accounts.map(a=>a.name),data.expenseSheets,data.existingRows.map(r=>[r.key,r.label,r.sheet,r.month])]);
       renderState(data,!!sameChoices && !request);
-    }catch(e){$('msg').textContent='Nie udało się wyświetlić danych. Wybierz „Odśwież salda i listy”.';return;}finally{end();}let saved=request&&data.rows.find(x=>x.id===request.id),message=request?(request.kind==='BO'?'Zapisano saldo początkowe.':request.kind==='PRZYCHOD'?'Zapisano przychód i zaktualizowano saldo.':saved&&saved.budgetStatus==='POSTED_TEST_BUDGET'?'Zapisano zakup w kategorii.':'Zapisano decyzję. Nowa pozycja czeka na księgowanie.'):'Dane rejestru z '+new Date(data.manualAsOf || Date.now()).toLocaleString('pl-PL')+'.';if(request){requestId=crypto.randomUUID();$('amount').value='';$('description').value='';parts=[];}$('msg').textContent=message;}).withFailureHandler(e=>{if(version!==readVersion)return;end();$('msg').textContent=request?(e.message||e)+' Sprawdź historię przed ponownym zapisem.':state?'Konta i kategorie gotowe. Nie udało się odświeżyć sald.':'Nie udało się pobrać danych. Wybierz „Odśwież”.';});
+    }catch(e){$('msg').textContent='Nie udało się wyświetlić danych. Wybierz „Odśwież salda i listy”.';return;}finally{end();}let saved=request&&data.rows.find(x=>x.id===request.id),message=request?(request.kind==='BO'?'Zapisano saldo początkowe.':request.kind==='PRZYCHOD'?'Zapisano przychód i zaktualizowano saldo.':saved&&saved.budgetStatus==='POSTED_TEST_BUDGET'?'Zapisano zakup w kategorii.':'Zapisano decyzję. Nowa pozycja czeka na księgowanie.'):'Dane rejestru z '+new Date(data.manualAsOf || Date.now()).toLocaleString('pl-PL')+'.';if(request){requestId=crypto.randomUUID();$('amount').value='';$('description').value='';parts=[];}$('msg').textContent=message;}).withFailureHandler(e=>{if(version!==readVersion)return;end();$('msg').textContent=request?(e.message||e)+' Sprawdź historię przed ponownym zapisem.':state?'Salda chwilowo niedostępne. Możesz wybrać konto i kategorię.':'Nie udało się pobrać danych. Wybierz „Odśwież”.';});
  if(request)rpc.krSaveDEV(request);else if(refresh)rpc.krRefreshDEV();else rpc.krGetDEV();
 }
 $('date').value=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Warsaw'}).format(new Date());
@@ -244,7 +248,7 @@ run();
 const initialRead=readVersion;
 window.parent.manualExpenses?.choices?.(window).then(choices=>{
  if(!choices || state || initialRead!==readVersion || saving)return;
- state=choices;renderChoices(choices);
+ state=manualAccountOptions(choices);renderChoices(state);
  $('submit').disabled=false;
  $('msg').textContent=busy?'Aktualizuję salda i historię…':'Konta i kategorie gotowe. Odśwież, aby pobrać aktualne salda.';
 }).catch(()=>{});
