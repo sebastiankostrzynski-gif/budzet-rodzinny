@@ -1779,7 +1779,15 @@
         for (const prefix of ['','api|','bank-n26|']) aliases.add(prefix+key);
       }
       const day = typeof date==='number' ? new Date((date-25569)*86400000).toISOString().slice(0,10) : String(date);
-      if(manualTrade && (account!=='R1'||!gmail||id!=='mail|'+gmail))continue;
+      if(manualTrade){
+        if(!gmail||id!=='mail|'+gmail)continue;
+        // A separate Ewa account can also receive a confirmed transfer from R2.
+        if(account==='R2'){
+          if(from!=='Erste R2'||to!=='Trade Republic · Ewa'||status!=='ZAKSIĘGOWANY W API'||cents<=0||
+            Math.round(Number(original)*100)!==cents||!(/^[a-f0-9]{16}$/.test(gmail))||
+            !/^[^|]+\|\d{4}-\d{2}-\d{2}\/[^/]+\/[^/]+$/.test(String(bank||'')))continue;
+        }else if(account!=='R1')continue;
+      }
       entries.push({id,aliases,account,date:day,cents,phase,manualTrade});
     }
     return entries;
