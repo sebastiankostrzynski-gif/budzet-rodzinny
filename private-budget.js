@@ -1633,6 +1633,43 @@
     }
     return pairs.filter(p=>p.ids.every(id=>claims.get(id)===1));
   }
+  // A verified, user-classified receipt is outside family income even before
+  // its onward payment. Never infer custody from the amount or merchant alone.
+  function mergeOpenEntrustedReceipts(data,sources,commands){
+    const {handoffs,movements,notices}=sources;
+    const canonical=id=>String(id||'').replace(/^bank-n26\|/,'');
+    const validBank=id=>/^[^|\s]+\|\d{4}-\d{2}-\d{2}\/\d+\/\d+$/.test(id);
+    const income=data.income?.rows;
+    if(!Array.isArray(income))return;
+    for(const entry of handoffs){
+      const [id,day,account,description,received,paidOn,paid,balance,bankOut,atm,mailOut,bankIn]=entry;
+      const date=r2Day(day),cents=Math.round(received*100);
+      if(!/^[a-f0-9]{16}$/.test(id)||handoffs.filter(h=>h[0]===id).length!==1||
+         !date||! /\bR2\b/.test(account)||typeof description!=='string'||!description.trim()||
+         !Number.isSafeInteger(cents)||cents<=0||Math.abs(received*100-cents)>0.000001||
+         (paid!==0&&paid!==''&&paid!=null)||balance!==received||paidOn||bankOut||atm||mailOut)continue;
+      const ms=movements.filter(m=>m[0]===id),ns=notices.filter(n=>n[0]===id),m=ms[0],n=ns[0];
+      if(ms.length!==1||ns.length!==1||r2Day(m[1])!==date||m[2]!=='CRDT'||m[3]!==cents||
+         r2Day(n[2])!==date||n[3]!=='RACHUNEK'||n[4]!=='CRDT'||n[5]!=='R2'||n[6]!==cents||n[7]!=='PLN'||
+         !['OCZEKUJE NA POTWIERDZENIE API','POTWIERDZONE W API'].includes(n[13])||
+         (n[15]&&n[15]!==id))continue;
+      const proof=n[13]==='POTWIERDZONE W API'?canonical(n[14]):'';
+      const bank=canonical(m[4])||proof;
+      if((n[13]==='POTWIERDZONE W API'&&!proof)||(proof&&proof!==bank)||(bankIn&&canonical(bankIn)!==bank)||
+         (bank&&(!validBank(bank)||movements.some(o=>o[0]!==id&&canonical(o[4])===bank)||
+         notices.some(o=>o!==n&&o[13]==='POTWIERDZONE W API'&&canonical(o[14])===bank))))continue;
+      const aliases=['external-mail|'+id,...(bank?[bank,'bank-n26|'+bank]:[])];
+      const matches=income.filter(r=>aliases.includes(r.key));
+      if(aliases.some(k=>incomeReceiptActive(commands.get(k)))||matches.some(r=>r.decision||r.incomeLedgerReceipt||
+         r.tradeTransfer||r.internalTransfer||r.ownCardTransfer||r.settledRedemption||
+         r.account!=='R2'||(r.currency||'PLN')!=='PLN'||r.amountCents!==cents||r.date!==date))continue;
+      const chosen=matches.find(r=>r.key===aliases[0])||matches[0]||{merchant:n[11]||description};
+      Object.assign(chosen,{key:aliases[0],account:'R2',currency:'PLN',date,amountCents:cents,
+        incomeAliases:aliases,entrustedBank:true,entrustedOpen:true,entrustedDescription:description});
+      for(let i=income.length-1;i>=0;i--)if(aliases.includes(income[i].key))income.splice(i,1);
+      income.push(chosen);
+    }
+  }
   function mergeEntrustedBankRows(data,pairs){
     for(const {incoming,outgoing,start,end,cents,description,target} of pairs){
       // The native income queue preserves the raw API reference. The custody register stores its bank-n26 form.
@@ -2970,6 +3007,7 @@
     mergeExternalMailDebits(data,sources,byKey);
     mergeR2SplitReceipts(data,sources);
     mergeEntrustedBankRows(data,entrustedBankPairs(sources.handoffs,sources.movements));
+    mergeOpenEntrustedReceipts(data,sources,incomeCommands);
     projectOwnCardTransfers(data, await readOwnCardTransfers(sources.cardBookings, sources.movements, transferRanges[4]?.values));
     const transferEvidence=await verifiedInternalLegs(transferRanges.slice(0,4),sources.notices,transfers,data.bridge,sources.cashAlerts,sources.movements);
     mergeCurrentCardPurchases(data,sources,transferEvidence.purchases,transferRanges[4]?.values,credits,transfers,byKey);
@@ -3008,10 +3046,14 @@
       ...published.existingRows
     ]};
   }
+  function historicalUnconfirmedCredit(row,month=settlementPeriod()){
+    return row.cardCredit===true && !row.decision && row.stage==='AUTORYZACJA' &&
+      !row.bank && /^\d{4}-\d{2}-\d{2}$/.test(row.date) && row.date.slice(0,7)<month;
+  }
   function pendingIncome(state) {
     return (state.data.income?.rows || []).filter(row => {
       const command = state.incomeCommands.get(row.key);
-      return !row.internalTransfer && !row.ownCardTransfer && !row.incomeLinkPending && !row.entrustedBank && !row.tradeTransfer && !row.settledRedemption && !row.decision && !incomeReceiptActive(command);
+      return !historicalUnconfirmedCredit(row) && !row.internalTransfer && !row.ownCardTransfer && !row.incomeLinkPending && !row.entrustedBank && !row.tradeTransfer && !row.settledRedemption && !row.decision && !incomeReceiptActive(command);
     });
   }
   const formMethods = {
@@ -4613,6 +4655,16 @@
             info.append(make('summary','Weryfikacja · '+data.rows.filter(r=>r.incomeLinkPending).length),make('p','Sprawdzamy, czy to osobny wpływ. Nie musisz nic robić.'));
             list.append(info);
           }
+        if(!history){
+          const reviews=data.rows.filter(row=>historicalUnconfirmedCredit(row));
+          if(reviews.length){
+            const review=make('details');review.className='compact-pending';
+            review.append(make('summary','Zwroty do potwierdzenia · '+reviews.length));
+            for(const row of reviews)review.append(make('p',row.merchant+' · '+row.date+' · '+formatPLN(row.amountCents/100)));
+            review.append(make('small','Pokażą się do przypisania po potwierdzeniu przez bank.'));
+            list.append(review);
+          }
+        }
         for(const row of history?historyPage(visible):visible) {
           const editable=!history&&!row.fx&&!row.cardCredit&&!row.decision&&!row.incomeLedgerReceipt&&!state.incomeCommands.has(row.key);
           const editorKey=row.fx && !history ? JSON.stringify([row.key,row.date,row.eur,row.amountCents,row.commission]) :
@@ -4633,7 +4685,7 @@
           if(row.cardCredit){renderCardCredit(card,row);continue;}
           if(row.internalTransfer){card.append(make('p',row.internalTransfer));continue;}
           if(row.ownCardTransfer){card.append(make('p',ownTransferCaption));continue;}
-          if(row.entrustedBank){card.append(make('p','Środki powierzone · przekazano przelewem · poza budżetem'));continue;}
+          if(row.entrustedBank){card.append(make('p',row.entrustedOpen?row.entrustedDescription+' · środki powierzone · do rozliczenia':'Środki powierzone · przekazano przelewem · poza budżetem'));continue;}
           if(row.tradeTransfer){card.append(make('p','Transfer z Trade Republic'));continue;}
           if(row.settledRedemption){card.append(make('p','Wykup obligacji · rozliczono'));continue;}
           if(row.incomeLedgerReceipt){
