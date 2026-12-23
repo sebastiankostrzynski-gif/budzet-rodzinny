@@ -6215,7 +6215,8 @@ function openBalances_() {
   setBudgetTab_('balances');
   const app=document.getElementById('app');
   app.innerHTML=`<section class="sav-wrap wallet-view"><header class="wallet-header"><h1>Salda kont</h1>${privacyButton_()}</header><div class="sav-status"><span role="status" id="balances-status">Pobieranie sald…</span><button type="button" aria-label="Odśwież salda" id="wallet-refresh">↻</button></div><div id="balances-list"></div></section>`;
-  document.getElementById('wallet-refresh').onclick=refresh;
+  const refreshButton=document.getElementById('wallet-refresh');
+  refreshButton.onclick=refresh;
   applyAmountPrivacy_();
   const bankIcons = [
     [/gotówka/i, 'cash'], [/alior/i, 'alior'], [/millennium/i, 'millennium'],
@@ -6324,15 +6325,10 @@ function openBalances_() {
   async function refresh(){
     if(!status.isConnected || document.hidden || reading)return;
     if(!navigator.onLine){status.textContent='Brak połączenia.'+(lastRead?' Ostatni odczyt z '+lastRead+'.':'');window.budgetPhoneWallet?.(lastAccounts,lastStamp,'OFFLINE',list);return;}
-    reading=true;
+    reading=true;refreshButton.disabled=true;
+    status.textContent='Odświeżanie sald…';
     try{
-      let data;
-      try{data=await window.budgetRpc('getAccountBalances',[]);}
-      catch(primaryError){
-        if(lastAccounts.length || typeof window.budgetReadWalletFallback!=='function')throw primaryError;
-        data=await window.budgetReadWalletFallback();
-        data.walletFallback=true;
-      }
+      const data=await window.budgetRpc('getAccountBalances',[]);
       const year=Number(new Intl.DateTimeFormat('en',{year:'numeric',timeZone:'Europe/Warsaw'}).format(new Date()));
       const received=window.withWalletEuroBalances && !data.walletVerified && data.source!=='workbook'
         ? await window.withWalletEuroBalances(year,data.accounts) : data.accounts;
@@ -6368,13 +6364,13 @@ function openBalances_() {
       window.budgetPhoneWallet?.(lastAccounts,lastStamp,partial?'PARTIAL':'OK',list);
       lastRead=readTime;
       const source=data.source==='workbook'?' z arkusza':'';
-      status.textContent=(data.walletFallback?'Odczyt awaryjny z arkusza, bez bieżącego potwierdzenia banku':partial?'Częściowy odczyt':'Odczyt')+(data.walletFallback?'':source)+' z '+readTime+'.';
+      status.textContent=(partial?'Częściowy odczyt':'Odczyt')+source+' · '+readTime+'.';
     }catch(error){
       if(status.isConnected)window.budgetPhoneWallet?.(lastAccounts,lastStamp,'ERROR',list);
       const cause=Number(error?.status)===429?' (limit odczytów)':Number(error?.status)===401?' (wymagane ponowne logowanie)':'';
       if(status.isConnected)status.textContent='Nie udało się odświeżyć sald'+cause+'.'+
         (lastRead?' Pokazuję poprzedni odczyt z '+lastRead+' — to nie są bieżące salda.':' Brak wcześniejszego odczytu na tym urządzeniu.')+' Ponowię odczyt automatycznie.';
-    }finally{reading=false;}
+    }finally{reading=false;refreshButton.disabled=false;}
   }
   const timer=setInterval(refresh,60000);
   document.addEventListener('visibilitychange',refresh);

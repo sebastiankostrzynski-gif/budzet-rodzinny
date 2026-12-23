@@ -472,10 +472,11 @@ const WalletEvidence = (() => {
           parts.push((receipt.owner?'Ostatnie saldo potwierdzone przez Ciebie w Erste: ':'Ostatnie saldo z alertu Erste: ')+pln.format(bankAmount)+', '+dateTime.format(receipt.at));
         }
       }
-      replace(matches,{...old,name:parts.join(' · '),amount});
+      if(!receipt && !/według budżetu/i.test(parts.join(' · ')))parts.push('Saldo według budżetu · Brak potwierdzenia banku');
+      replace(matches,{...old,name:parts.join(' · '),amount,bankAt:receipt?.at});
     }
     applyAccount(isMain,'Konto główne',main.length===1&&Number.isFinite(main[0][1])?main[0][1]:null,receipt,'R2');
-    if(savingsReceipt){
+    {
       const isSavings=r=>mainMatch(r) && /^Konto oszczędnościowe(?:\s+·|$)/i.test(r.name);
       const base=result.find(isSavings)?.amount;
       applyAccount(isSavings,'Konto oszczędnościowe',Number.isFinite(base)?base:null,savingsReceipt,'R4');

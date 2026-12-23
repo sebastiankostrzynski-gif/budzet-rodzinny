@@ -104,7 +104,7 @@
   function diagnosticStore(){try{localStorage.setItem(diagnosticKey,JSON.stringify({enabled:diagnosticEnabled,rows:diagnosticRows,trial:diagnosticTrial,network:diagnosticNetwork,cache:diagnosticCache,phase:diagnosticPhase}));}catch(_){} }
   function diagnosticRecord(kind,operation,ms,ok,bytes){
     if(!diagnosticEnabled||window.budgetViewerRole!=='owner')return;
-    diagnosticRows.push({build:'fast-v48',trial:diagnosticTrial,phase:diagnosticPhase,network:diagnosticNetwork,cache:diagnosticCache,
+    diagnosticRows.push({build:'fast-v50',trial:diagnosticTrial,phase:diagnosticPhase,network:diagnosticNetwork,cache:diagnosticCache,
       kind,operation,ms:Math.max(0,Math.round(ms)),ok:!!ok,bytes:null,
       atMs:Math.round(performance.now()),mode:matchMedia('(display-mode: standalone)').matches?'pwa':'browser'});
     if(diagnosticRows.length>300)diagnosticRows.shift(); diagnosticStore();
@@ -130,7 +130,7 @@
       <p><label>Połączenie <select data-network><option value="unknown">Nieokreślone</option><option value="wifi">Wi-Fi</option><option value="cellular">LTE / 5G</option><option value="cloud">Przeglądarka chmurowa</option></select></label></p>
       <p><label>Pamięć <select data-cache><option value="unknown">Nieokreślona</option><option value="cold">Zimny start</option><option value="warm">Dane w pamięci</option></select></label></p>
       <p><label>Seria <select data-phase><option value="before">Przed</option><option value="after">Po</option></select></label></p>
-      <button type="button" data-trial>Nowa próba</button> <button type="button" data-export>Eksportuj pomiary</button> <button type="button" data-clear>Wyczyść pomiary</button><p data-count></p><p>Po „Nowa próba” wykonaj jedną czynność. Dla startu zamknij i otwórz PWA. Powtórz pięć razy na każdej sieci. Nie twórz fikcyjnych płatności. Etapy bez znacznika pozostają niezmierzone. Wersja fast-v48.</p>`;
+      <button type="button" data-trial>Nowa próba</button> <button type="button" data-export>Eksportuj pomiary</button> <button type="button" data-clear>Wyczyść pomiary</button><p data-count></p><p>Po „Nowa próba” wykonaj jedną czynność. Dla startu zamknij i otwórz PWA. Powtórz pięć razy na każdej sieci. Nie twórz fikcyjnych płatności. Etapy bez znacznika pozostają niezmierzone. Wersja fast-v50.</p>`;
     diagnosticPanel.hidden=!new URLSearchParams(location.search).has('diagnostyka');
     document.body.append(diagnosticPanel);
     const q=x=>diagnosticPanel.querySelector(x);
@@ -499,7 +499,10 @@
   async function walletRanges(ranges) {
     const query=new URLSearchParams({valueRenderOption:'UNFORMATTED_VALUE'});
     for(const range of ranges)query.append('ranges',range);
-    const data=await portfolioRequest('/values:batchGet?'+query);
+    const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),15000);
+    let data;
+    try{data=await portfolioRequest('/values:batchGet?'+query,{signal:controller.signal});}
+    finally{clearTimeout(timer);}
     if(data.valueRanges?.length!==ranges.length)throw Error('Niepełna odpowiedź arkusza sald.');
     return data.valueRanges.map(part=>part.values||[]);
   }
@@ -511,13 +514,16 @@
   async function readWalletEvidence() {
     let ranges;
     try{ranges=await walletRanges(walletEvidenceRanges);}
-    catch{
+    catch(error){
+      // Do not amplify quota, access or network failures into more requests.
+      if(![400,404].includes(error?.status))throw error;
       try{
         // Earlier workbooks can still provide the original account evidence before Select is installed.
         const previousRanges=walletEvidenceRanges.filter(range=>!/^'(Transfery Select TEST|Alerty bankomatowe TEST|Bankomaty do sprawdzenia TEST)'!/.test(range));
         const previous=await walletRanges(previousRanges);
         ranges=walletEvidenceRanges.map(range=>previous[previousRanges.indexOf(range)]);
-      }catch{
+      }catch(error){
+        if(![400,404].includes(error?.status))throw error;
         // A missing activity register cannot invalidate the independently timestamped bank balance.
         ranges=[];
         for(const index of [0,walletEvidenceRanges.length-1]){
@@ -534,7 +540,10 @@
   async function walletTradeBalances(deposits) {
     const query=new URLSearchParams({ranges:deposits+'I37',
       fields:'sheets(data(rowData(values(userEnteredValue(formulaValue),effectiveValue(numberValue)))))'});
-    const data=await portfolioRequest('?'+query);
+    const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),8000);
+    let data;
+    try{data=await portfolioRequest('?'+query,{signal:controller.signal});}
+    finally{clearTimeout(timer);}
     const cell=data.sheets?.[0]?.data?.[0]?.rowData?.[0]?.values?.[0];
     const total=cell?.effectiveValue?.numberValue;
     const parts=/^=\$?(L)\$?([1-9]\d*)\+\$?(X)\$?([1-9]\d*)$/i.exec(String(cell?.userEnteredValue?.formulaValue).replace(/\s/g,''));
@@ -551,11 +560,10 @@
     const year=Number(parts.find(part=>part.type==='year').value),month=Number(parts.find(part=>part.type==='month').value);
     const openingDay=new Date(Date.UTC(year,month-1,0)).toISOString().slice(0,10);
     const deposits="'Lokaty i obligacje kr'!";
-    const [execution,[savings,closing,card],trade]=await Promise.all([
-      readWalletEuroRows(year),
-      walletRanges([deposits+'A7:F34',"'Zamknięcia rachunków'!A2:D","'Automat karty DEV'!A3:B4"]).catch(()=>[[],[],[]]),
-      walletTradeBalances(deposits).catch(()=>[])
+    const [execution,savings,closing,card]=await walletRanges([
+      "'Wykonanie "+year+"'!T1:Y60",deposits+'A7:F34',"'Zamknięcia rachunków'!A2:D","'Automat karty DEV'!A3:B4"
     ]);
+    const trade=await walletTradeBalances(deposits).catch(()=>[]);
     if(token!==session||Date.now()>=expires||window.budgetViewerRole!=='owner')throw Error('Sesja niedostępna.');
     const amountFor=label=>{
       const rows=execution.filter(row=>row[0]===label);
@@ -600,8 +608,7 @@
     }
     return {readAt:new Date().toISOString(),source:'workbook',accounts:wallet};
   }
-  // Read-only emergency snapshot; never claim an unverified workbook value is a bank balance.
-  window.budgetReadWalletFallback=()=>readWorkbookWallet(new Date());
+  // All owner wallet reads go through the same evidence-checked path below.
 
   const familyLoanRange=encodeURIComponent("'Zobowiązania dodatkowe'!A2:J");
   window.familyLoanApi={
@@ -710,22 +717,27 @@
       return {...data,groups:data.groups.map(group=>group===bonus?repaired:group)};
     } catch { return {...data,bonusReadFailed:true}; }
   }
-  window.budgetRpc = async (method, args, preview) => {
-    if(method==='getAccountBalances' && window.budgetViewerRole==='owner'){
-      const session=token,now=new Date();
-      const evidenceRead=shareRead('wallet-evidence|'+session,readWalletEvidence);
-      let data;
-      try{
-        data=await rpc(method,args);
-        if(!Array.isArray(data?.accounts)||!data.accounts.length||!Number.isFinite(Date.parse(data.readAt)))
-          throw Error('Niepełna odpowiedź usługi sald.');
-      }catch(error){
-        if(!session||token!==session||Date.now()>=expires)throw error;
-        data=await shareRead('wallet-workbook|'+session,()=>readWorkbookWallet(now));
+  // Read the workbook directly, not through the slower Apps Script bridge. Independently
+  // obtain bank evidence; a failed workbook read must not discard a valid bank checkpoint.
+  let walletRetryAt=0,walletRetryError,walletRetrySession;
+  async function verifiedWalletRead(){
+    const session=token,now=new Date();
+    if(!session||Date.now()>=expires||window.budgetViewerRole!=='owner')throw Error('Sesja wygasła.');
+    if(walletRetrySession===session && Date.now()<walletRetryAt)throw walletRetryError;
+    return shareRead('wallet-verified|'+session,async()=>{
+      const [model,evidence]=await Promise.allSettled([
+        readWorkbookWallet(now),readWalletEvidence()
+      ]);
+      if(token!==session||Date.now()>=expires||window.budgetViewerRole!=='owner')throw Error('Sesja wygasła.');
+      for(const result of [model,evidence]){
+        if(result.status!=='rejected'||result.reason?.status!==429)continue;
+        walletRetrySession=session;walletRetryError=result.reason;
+        walletRetryAt=Date.now()+Math.max(60000,result.reason.retryAfterMs||0);
       }
-      const year=Number(new Intl.DateTimeFormat('en',{year:'numeric',timeZone:'Europe/Warsaw'}).format(now));
-      const [sources,execution]=await Promise.all([evidenceRead,data.source==='workbook'?[]:readWalletEuroRows(year).catch(()=>[])]);
-      if(!session || token!==session || Date.now()>=expires || window.budgetViewerRole!=='owner')throw Error('Sesja wygasła.');
+      if(model.status==='rejected'&&evidence.status==='rejected')
+        throw [model.reason,evidence.reason].find(e=>e?.status===429)||model.reason;
+      const data=model.status==='fulfilled'?model.value:{readAt:new Date().toISOString(),source:'workbook',accounts:[]};
+      const sources=evidence.status==='fulfilled'?evidence.value:{};
       const apiBank=WalletEvidence.checkpoint(sources.checkpoint,Date.now());
       const ownerCard=WalletEvidence.ownerReceipt(sources.owner,'R1',Date.now());
       const bank=ownerCard && (!apiBank || ownerCard.at>apiBank.at) ? ownerCard:apiBank;
@@ -744,17 +756,23 @@
       let activity=sources;
       if(WalletEvidence.cardSourcesReady(sources))walletProof.activity={...sources,lastReadAt:Date.now()};
       else if(walletProof.activity)activity=walletProof.activity;
-      const accounts=data.source==='workbook'?data.accounts:mergeWalletEuroBalances(execution,data.accounts);
-      const sourceRows=data.source==='workbook' ? [['konto wspólne',accounts.find(row=>/^Konto główne(?: ·|$)/.test(row.name))?.amount]] : execution;
+      const accounts=data.accounts;
+      const sourceRows=[['konto wspólne',accounts.find(row=>/^Konto główne(?: ·|$)/.test(row.name))?.amount]];
       const displayed=WalletEvidence.apply(accounts,sourceRows,walletProof.bank,activity,Date.now(),main,savings,select);
-      for(const [id,at] of activity.conflictAccounts||[]){
+      for(const [id,at] of new Map([...(activity.conflictAccounts||[]),...(sources.conflictAccounts||[])])){
         const code={R1:['Karta kredytowa',walletProof.bank],R2:['Konto główne',main],R3:['Select',select],R4:['Konto oszczędnościowe',savings]}[id];
         if(!code || (code[1] && code[1].at>at))continue;
         const row=displayed.find(r=>r.name.split(' · ')[0]===code[0]);
         if(row)Object.assign(row,{name:code[0]+' · Sprzeczne dane alertu bankowego. Saldo wymaga uzgodnienia.',amount:null,sourceConflict:true});
       }
-      return {...data,walletVerified:true,accounts:displayed};
-    }
+      if(!displayed.length)throw model.reason||evidence.reason||Error('Brak sald.');
+      const partial=model.status!=='fulfilled'||evidence.status!=='fulfilled'||!WalletEvidence.cardSourcesReady(sources)||
+        !main||!savings||!bank||displayed.some(row=>!Number.isFinite(row.amount)||row.sourceConflict);
+      return {...data,walletVerified:true,walletPartial:partial,accounts:displayed};
+    });
+  }
+  window.budgetRpc = async (method, args, preview) => {
+    if(method==='getAccountBalances' && window.budgetViewerRole==='owner')return verifiedWalletRead();
     if (method==='getBudgetEntries' && args[0]==='Wpływy') {
       const [,year,month]=args;
       let ranges;
@@ -4030,7 +4048,24 @@
         }
         if(!Number.isFinite(resolution.value))throw Error('Brak kwoty');
         if(!panel.isConnected || dirty)return;
-        const cents=Math.sign(resolution.value)*Math.round(Math.abs(resolution.value)*100);
+        const toCents=value=>Math.sign(value)*Math.round(Math.abs(value)*100);
+        const firstResidual=toCents(resolution.value)-resolution.items.reduce((sum,item)=>sum+item.cents,0);
+        // A posting can disappear from the queue just before Sheets recalculates U47.
+        // Confirm a new difference after the previously fully explained balance once.
+        // Do not net by matching amounts or conceal a difference that survives the reread.
+        if(firstResidual!==0 && ['pending','ok'].includes(panel.dataset.state)){
+          title.textContent='Sprawdzanie rozliczenia…';
+          panel.dataset.state='loading';
+          await new Promise(resolve=>setTimeout(resolve,1500));
+          if(!panel.isConnected||dirty)return;
+          try{
+            const freshQueue=await phoneQueue();
+            const check=await settlementFromRegisters(freshQueue,settlementCandidates(freshQueue));
+            if(Number.isFinite(check?.value))resolution=check;
+          }catch{/* Keep reporting the actual first reading if the retry failed. */}
+        }
+        if(!panel.isConnected || dirty)return;
+        const cents=toCents(resolution.value);
         const pending=resolution.items.reduce((sum,item)=>sum+item.cents,0);
         const transfers=resolution.items.filter(item=>item.kind==='transfer').reduce((sum,item)=>sum+item.cents,0);
         const residual=cents-pending;
