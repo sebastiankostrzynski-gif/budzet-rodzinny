@@ -46,8 +46,10 @@ const FamilyLoans = (() => {
         if(!entry)continue;
         const cap=projectedCapital(entry,log,p.key,repayments);
         principal+=cap;interest+=entry.interest;
-        items.push({id:'family-'+entry.id,name:entry.name,subtitle:entry.kind,asOf:entry.date.slice(0,7),
-          principal:cap/100,interest:entry.interest/100,total:(cap+entry.interest)/100,registration:entry,linkedRepayments:linkedLoan(entry)&&entry===log[0]&&Array.isArray(repayments)});
+        const linked=linkedLoan(entry)&&entry===log[0]&&Array.isArray(repayments);
+        const lastPaid=linked?repayments.filter(([m,v])=>m>=entry.date.slice(0,7)&&m<=p.key&&Number.isSafeInteger(v)&&v>0).map(([m])=>m).sort().at(-1):null;
+        items.push({id:'family-'+entry.id,name:entry.name,subtitle:entry.kind,asOf:lastPaid||entry.date.slice(0,7),
+          principal:cap/100,interest:entry.interest/100,total:(cap+entry.interest)/100,registration:entry,linkedRepayments:linked});
       }
       return {...p,items,principal:(Math.round(p.principal*100)+principal)/100,interest:(Math.round(p.interest*100)+interest)/100,total:(Math.round(p.total*100)+principal+interest)/100};
     })};
