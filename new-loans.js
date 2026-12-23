@@ -19,7 +19,14 @@ const FamilyLoans = (() => {
     }
     return loans;
   }
-  function project(base,rows){
+  const linkedLoan=e=>e?.kind==='Zakup na raty'&&e.interest===0&&e.name.trim().toLocaleLowerCase('pl')==='iphone 17 pro';
+  function projectedCapital(entry,log,period,repayments){
+    // The opening registration is an anchor; the same actual budget row is the only repayment source.
+    if(!linkedLoan(entry)||entry!==log[0]||!Array.isArray(repayments))return entry.capital;
+    const paid=repayments.filter(([m,v])=>m>=entry.date.slice(0,7)&&m<=period&&Number.isSafeInteger(v)).reduce((a,[,v])=>a+v,0);
+    return Math.max(0,Math.min(entry.capital,entry.capital-paid));
+  }
+  function project(base,rows,repayments=null){
     if(!base||!rows.length)return base;
     const logs=histories(rows),periods=base.periods.slice(),latest=periods.at(-1);
     if(!latest)return base;
@@ -37,32 +44,40 @@ const FamilyLoans = (() => {
       for(const log of logs.values()){
         const entry=log.filter(e=>e.date.slice(0,7)<=p.key).at(-1);
         if(!entry)continue;
-        principal+=entry.capital;interest+=entry.interest;
+        const cap=projectedCapital(entry,log,p.key,repayments);
+        principal+=cap;interest+=entry.interest;
         items.push({id:'family-'+entry.id,name:entry.name,subtitle:entry.kind,asOf:entry.date.slice(0,7),
-          principal:entry.capital/100,interest:entry.interest/100,total:(entry.capital+entry.interest)/100,registration:entry});
+          principal:cap/100,interest:entry.interest/100,total:(cap+entry.interest)/100,registration:entry,linkedRepayments:linkedLoan(entry)&&entry===log[0]&&Array.isArray(repayments)});
       }
       return {...p,items,principal:(Math.round(p.principal*100)+principal)/100,interest:(Math.round(p.interest*100)+interest)/100,total:(Math.round(p.total*100)+principal+interest)/100};
     })};
   }
-  let rows=[],sequence=0,warning='';
+  let rows=[],repayments=null,sequence=0,warning='';
   function display(){
     if(typeof debtBase_!=='undefined' && debtBase_)debtAdopt_(debtBase_);
     if(typeof activeView_!=='undefined' && activeView_==='debts'){
       document.getElementById('app').dataset.balanceSignature='';renderDebts_();applyAmountPrivacy_();
     }
   }
-  const cache='family-loans-register-test-v1';
+  const cache='family-loans-register-test-v1', repaymentCache='family-loans-actual-repayments-v1';
   function restore(){
     if(!rows.length)try{const saved=JSON.parse(localStorage.getItem(cache));if(Array.isArray(saved))rows=saved;}catch{}
+    if(!repayments)try{const saved=JSON.parse(localStorage.getItem(repaymentCache));if(Array.isArray(saved))repayments=saved;}catch{}
   }
   async function refresh(){
     const generation=++sequence;
     try{
-      const fresh=await window.familyLoanApi.read();
+      const snapshot=await window.familyLoanApi.readSnapshot();
       if(generation!==sequence)return;
-      const changed=JSON.stringify(fresh)!==JSON.stringify(rows)||!!warning;
-      rows=fresh;warning='';
-      try{localStorage.setItem(cache,JSON.stringify(rows));}catch{}
+      const fresh=snapshot.rows;
+      // Do not discard prior confirmed actuals if a new-year sheet is not yet ready.
+      const byMonth=new Map(Array.isArray(repayments)?repayments:[]);
+      if(Array.isArray(snapshot.repayments))for(const [month,cents] of snapshot.repayments)byMonth.set(month,cents);
+      const next=byMonth.size?[...byMonth].sort((a,b)=>a[0].localeCompare(b[0])):null;
+      const nextWarning=[...histories(fresh).values()].some(log=>linkedLoan(log[0]))&&!Array.isArray(snapshot.repayments)?'Nie udało się potwierdzić spłat telefonu.':'';
+      const changed=JSON.stringify(fresh)!==JSON.stringify(rows)||JSON.stringify(next)!==JSON.stringify(repayments)||warning!==nextWarning;
+      rows=fresh;repayments=next;warning=nextWarning;
+      try{localStorage.setItem(cache,JSON.stringify(rows));localStorage.setItem(repaymentCache,JSON.stringify(repayments));}catch{}
       if(changed)display();
     }catch{
       if(generation===sequence && !warning){warning='Nie udało się odświeżyć dodatkowych zobowiązań.';display();}
@@ -129,8 +144,9 @@ const FamilyLoans = (() => {
     if(warning)slot.append(button(warning+' Ponów',refresh));
     if(item?.registration){
       const e=item.registration,p=document.createElement('p');p.textContent=e.kind+' · '+e.count+' rat · pierwsza rata '+new Date(e.first+'T12:00:00Z').toLocaleDateString('pl-PL');slot.append(p);
-      if(window.budgetViewerRole==='owner' && e.op===histories(rows).get(e.id)?.at(-1)?.op)slot.append(button('Aktualizuj saldo',()=>open(e)));
+      if(item.linkedRepayments){const p=document.createElement('p');p.textContent='Saldo aktualizowane po przypisaniu raty w budżecie.';slot.append(p);}
+      else if(window.budgetViewerRole==='owner' && e.op===histories(rows).get(e.id)?.at(-1)?.op && !linkedLoan(e))slot.append(button('Aktualizuj saldo',()=>open(e)));
     }else if(!debtId_ && window.budgetViewerRole==='owner')slot.append(button('+ Dodaj zobowiązanie',()=>open(null)));
   }
-  return {project,restore,refresh,mount,histories,apply:base=>project(base,rows)};
+  return {project,restore,refresh,mount,histories,apply:base=>project(base,rows,repayments)};
 })();

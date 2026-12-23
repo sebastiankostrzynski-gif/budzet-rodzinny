@@ -605,6 +605,31 @@
 
   const familyLoanRange=encodeURIComponent("'Zobowiązania dodatkowe'!A2:J");
   window.familyLoanApi={
+    async readSnapshot(){
+      if(!['owner','viewer'].includes(window.budgetViewerRole) || !token || Date.now()>=expires)
+        throw Error('Zaloguj się ponownie do budżetu.');
+      const ranges=["'Zobowiązania dodatkowe'!A2:J","'T4 Finansowe'!A3:M100"];
+      const q=new URLSearchParams({valueRenderOption:'UNFORMATTED_VALUE'});
+      ranges.forEach(r=>q.append('ranges',r));
+      const response=await fetch('https://sheets.googleapis.com/v4/spreadsheets/'+testFileId+'/values:batchGet?'+q,
+        {headers:{Authorization:'Bearer '+token},cache:'no-store',redirect:'error'});
+      if(!response.ok)throw Error('Nie udało się odczytać spłat zobowiązań.');
+      const result=(await response.json()).valueRanges;
+      if(result?.length!==2)throw Error('Niepełny odczyt zobowiązań.');
+      const values=result[1].values||[], stop=values.findIndex(r=>/^BUDŻET$/i.test(String(r[0]||'').trim()));
+      const actual=stop>0?values.slice(1,stop):[];
+      const targets=actual.filter(r=>String(r[0]||'').trim()==='- kredyt iPhone 17 Pro');
+      let repayments=null;
+      if(targets.length===1){
+        const months=Array.from({length:12},(_,i)=>r2Day(values[0]?.[i+1]).slice(0,7));
+        if(months.every(m=>/^20\\d{2}-(0[1-9]|1[0-2])$/.test(m))&&new Set(months).size===12){
+          const amounts=months.map((month,i)=>[month,targets[0][i+1]??0]);
+          if(amounts.every(([,v])=>typeof v==='number'&&Number.isFinite(v)&&Number.isSafeInteger(Math.round(v*100))))
+            repayments=amounts.map(([m,v])=>[m,Math.round(v*100)]);
+        }
+      }
+      return {rows:result[0].values||[],repayments};
+    },
     async read(){
       if(!['owner','viewer'].includes(window.budgetViewerRole) || !token || Date.now()>=expires)
         throw Error('Zaloguj się ponownie do budżetu.');
@@ -2799,25 +2824,31 @@
     const stop=labels.findIndex(r=>/^razem\s*:?$/i.test(String(r[0]||'').trim()));
     if(stop<0)return [];
     const formula=new RegExp('^=(?:SUM|SUMA)\\(\\$?'+col+'\\$?(\\d+)(?::\\$?'+col+'\\$?(\\d+))?\\)$','i');
+    const extension=stop+2;
+    const loanExtension=sheet==='T4 Finansowe' && String(labels[extension-1]?.[0]||'').trim()==='- kredyt iPhone 17 Pro';
     const allowed=new Set((data.sections||[]).filter(s=>s.sheet===sheet).map(s=>s.name));
     const groups=[];
     for(let i=3;i<stop;i++){
       const name=String(labels[i]?.[0]||'').trim().replace(/:\s*$/,'').trim();
-      const match=String(amounts[i]?.[0]||'').replace(/\s/g,'').match(formula);
+      let expression=String(amounts[i]?.[0]||'').replace(/\s/g,'');
+      const suffix='+'+col+extension;
+      const extra=loanExtension&&name==='Kredyty i zobowiązania'&&expression.endsWith(suffix)?extension:0;
+      if(extra)expression=expression.slice(0,-suffix.length);
+      const match=expression.match(formula);
       if(!allowed.has(name)||!match||Number(match[1])!==i+2)continue;
       const last=Number(match[2]||match[1]);
-      if(last>=i+2&&last<=stop)groups.push({sheet,month,gid,name,first:i+2,last});
+      if(last>=i+2&&last<=stop)groups.push({sheet,month,gid,name,first:i+2,last,extra});
     }
     const known=new Map(data.existingRows.filter(t=>t.sheet===sheet&&t.month===month).map(t=>[t.key,t]));
     const duplicate=new Set(),seen=new Set();
-    for(const entry of labels.slice(3,stop)){
+    for(const entry of labels.slice(3,stop).concat(loanExtension?[labels[extension-1]]:[])){
       const name=positionName(entry[0]);if(!name)continue;
       if(seen.has(name))duplicate.add(name);
       seen.add(name);
     }
     return groups.filter(s=>!groups.some(t=>s!==t && (s.name===t.name || s.first<=t.last && t.first<=s.last))).map(s=>{
       const targets=[],slots=[];
-      for(let n=s.first;n<=s.last;n++){
+      for(const n of Array.from({length:s.last-s.first+1},(_,i)=>s.first+i).concat(s.extra?[s.extra]:[])){
         const label=String(labels[n-1]?.[0]||'').trim(), value=amounts[n-1]?.[0];
         if(/^[-*]$/.test(label)){slots.push({row:n,marker:label});continue;}
         if(!label || duplicate.has(positionName(label)) || /^[-*\s]+$|:$/.test(label) || /^=/.test(label) ||
