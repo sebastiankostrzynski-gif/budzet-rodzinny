@@ -104,7 +104,7 @@
   function diagnosticStore(){try{localStorage.setItem(diagnosticKey,JSON.stringify({enabled:diagnosticEnabled,rows:diagnosticRows,trial:diagnosticTrial,network:diagnosticNetwork,cache:diagnosticCache,phase:diagnosticPhase}));}catch(_){} }
   function diagnosticRecord(kind,operation,ms,ok,bytes){
     if(!diagnosticEnabled||window.budgetViewerRole!=='owner')return;
-    diagnosticRows.push({build:'fast-v51',trial:diagnosticTrial,phase:diagnosticPhase,network:diagnosticNetwork,cache:diagnosticCache,
+    diagnosticRows.push({build:'fast-v52',trial:diagnosticTrial,phase:diagnosticPhase,network:diagnosticNetwork,cache:diagnosticCache,
       kind,operation,ms:Math.max(0,Math.round(ms)),ok:!!ok,bytes:null,
       atMs:Math.round(performance.now()),mode:matchMedia('(display-mode: standalone)').matches?'pwa':'browser'});
     if(diagnosticRows.length>300)diagnosticRows.shift(); diagnosticStore();
@@ -130,7 +130,7 @@
       <p><label>Połączenie <select data-network><option value="unknown">Nieokreślone</option><option value="wifi">Wi-Fi</option><option value="cellular">LTE / 5G</option><option value="cloud">Przeglądarka chmurowa</option></select></label></p>
       <p><label>Pamięć <select data-cache><option value="unknown">Nieokreślona</option><option value="cold">Zimny start</option><option value="warm">Dane w pamięci</option></select></label></p>
       <p><label>Seria <select data-phase><option value="before">Przed</option><option value="after">Po</option></select></label></p>
-      <button type="button" data-trial>Nowa próba</button> <button type="button" data-export>Eksportuj pomiary</button> <button type="button" data-clear>Wyczyść pomiary</button><p data-count></p><p>Po „Nowa próba” wykonaj jedną czynność. Dla startu zamknij i otwórz PWA. Powtórz pięć razy na każdej sieci. Nie twórz fikcyjnych płatności. Etapy bez znacznika pozostają niezmierzone. Wersja fast-v51.</p>`;
+      <button type="button" data-trial>Nowa próba</button> <button type="button" data-export>Eksportuj pomiary</button> <button type="button" data-clear>Wyczyść pomiary</button><p data-count></p><p>Po „Nowa próba” wykonaj jedną czynność. Dla startu zamknij i otwórz PWA. Powtórz pięć razy na każdej sieci. Nie twórz fikcyjnych płatności. Etapy bez znacznika pozostają niezmierzone. Wersja fast-v52.</p>`;
     diagnosticPanel.hidden=!new URLSearchParams(location.search).has('diagnostyka');
     document.body.append(diagnosticPanel);
     const q=x=>diagnosticPanel.querySelector(x);
@@ -630,7 +630,8 @@
       if(targets.length===1){
         const months=Array.from({length:12},(_,i)=>r2Day(values[0]?.[i+1]).slice(0,7));
         if(months.every(m=>/^20[0-9]{2}-(0[1-9]|1[0-2])$/.test(m))&&new Set(months).size===12){
-          const amounts=months.map((month,i)=>[month,targets[0][i+1]??0]);
+          // Empty cells inside a Sheets values row are returned as empty strings.
+          const amounts=months.map((month,i)=>{const value=targets[0][i+1];return [month,value===''||value==null?0:value];});
           if(amounts.every(([,v])=>typeof v==='number'&&Number.isFinite(v)&&Number.isSafeInteger(Math.round(v*100))))
             repayments=amounts.map(([m,v])=>[m,Math.round(v*100)]);
         }
