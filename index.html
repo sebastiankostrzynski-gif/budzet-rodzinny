@@ -1748,6 +1748,9 @@ body.amounts-hidden .history-chart{visibility:hidden}
 .entry-subdetails .entry-row{font-size:14px;padding:10px 0}
 .entry-subdetails .entry-row strong{white-space:nowrap}
 .entry-subdetails h3{font-size:13px;color:#68756d;margin:14px 0 2px;font-weight:500}
+.entry-subdetails h3.entry-gift-group{display:flex;align-items:baseline;justify-content:space-between;gap:8px;font-weight:600}
+.entry-gift-group span{min-width:0;overflow-wrap:anywhere}
+.entry-gift-group strong{flex-shrink:0;white-space:nowrap;font-variant-numeric:tabular-nums}
 .income-period{text-align:center;color:#617369;font-size:15px;padding:4px 0 12px}
 
 /* V24 — scoped refinements for savings and liabilities */
@@ -7240,6 +7243,23 @@ window.addEventListener('budget-entry-note-saved',event=>{
  if(panel && Number(panel.dataset.year)===info.year && Number(panel.dataset.month)===info.month &&
    panel.dataset.category===info.category)entryNoteRefreshV25_(panel);
 });
+// Gift groups are ranked by the signed sum of the expenses that they display.
+function entryGroupCentsV55_(group){
+ return (group.items||[]).reduce((sum,item)=>sum+Math.round((Number(item.amount)||0)*100),0);
+}
+function entrySubgroupRowsV55_(el,groups,subName){
+ const gifts=el.dataset.category==='Ubrania i prezenty'&&entryNormV23_(subName)==='prezenty';
+ const ordered=gifts?[...groups].sort((a,b)=>entryGroupCentsV55_(b)-entryGroupCentsV55_(a)):groups;
+ return ordered.map(g=>{
+  const heading=groups.length>1
+   ? gifts
+    ? '<h3 class="entry-gift-group"><span>'+escapeHtml(g.name.split(' / ').pop())+'</span><strong>'+formatPLN(entryGroupCentsV55_(g)/100)+'</strong></h3>'
+    : '<h3>'+escapeHtml(g.name.split(' / ').pop())+'</h3>'
+   : '';
+  const rows=[...(g.items||[])].sort((a,b)=>(Number(b.amount)||0)-(Number(a.amount)||0)).map(i=>entryDisplayRowV25_(el,g,i)).join('');
+  return heading+rows;
+ }).join('');
+}
 function renderSubEntriesV23_(el,state){
  const data=state.data;
  if(data && window.budgetEntryNotes && !state.noteReading && (!state.noteReadAt||Date.now()-state.noteReadAt>300000)){
@@ -7283,7 +7303,7 @@ function renderSubEntriesV23_(el,state){
  entryRenderedV23_.set(d,{data,error:state.error,online});
  if(!data){area.innerHTML=`<p class="entry-muted" role="status">${state.error?'Nie udało się pobrać szczegółów.':!navigator.onLine?'Połącz się z internetem, aby pobrać szczegóły.':'Pobieranie szczegółów…'}</p><button type="button" onclick="entryFetchV22_(this.closest('.entry-panel'),true)">Spróbuj ponownie</button>`;continue;}
  const groups=d.dataset.allEntries?data.groups:d.dataset.directGroup!==undefined?[data.groups[Number(d.dataset.directGroup)]].filter(Boolean):data.groups.filter(g=>entryMatchesV23_(el.dataset.category,d.dataset.subName,g.name));
- area.innerHTML=groups.map(g=>`${groups.length>1?`<h3>${escapeHtml(g.name.split(' / ').pop())}</h3>`:''}${[...(g.items||[])].sort((a,b)=>(Number(b.amount)||0)-(Number(a.amount)||0)).map(i=>entryDisplayRowV25_(el,g,i)).join('')}`).join('')||'<p class="entry-muted">Brak zapisanych pozycji w tej podkategorii.</p>';
+ area.innerHTML=entrySubgroupRowsV55_(el,groups,d.dataset.subName)||'<p class="entry-muted">Brak zapisanych pozycji w tej podkategorii.</p>';
  }
  let notice=el.querySelector('.entry-read-status');
  if(data && (state.error || state.stale || !navigator.onLine)){
