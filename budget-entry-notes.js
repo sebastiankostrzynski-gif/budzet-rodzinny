@@ -15,6 +15,20 @@ const BudgetEntryNotes = (() => {
       throw Error('Nie można ustalić pozycji wydatku.');
     return JSON.stringify(scope);
   };
+  // Clothing groups already show the recipient; retain the immutable source label
+  // for identification, but omit a redundant, matching recipient prefix in the UI.
+  function displayLabel(scope, value) {
+    const label=String(value||'');
+    if(scope?.[2]!=='Ubrania i prezenty')return label;
+    const tokens=String(scope[3]||'').toLocaleLowerCase('pl-PL').split(/[^\p{L}]+/u);
+    if(!tokens.includes('ubrania'))return label;
+    const match=/^\s*dla\s+(Julka|Julki|Olek|Olka|Ewa|Ewy|Seba|Seby|Sebastian|Sebastiana)\s*[-–—]\s*(\S.*)$/iu.exec(label);
+    if(!match)return label;
+    const name=match[1].toLocaleLowerCase('pl-PL');
+    const people=[['julka','julki'],['olek','olka'],['ewa','ewy'],['seba','seby','sebastian','sebastiana']];
+    const person=people.find(names=>names.includes(name));
+    return person?.some(n=>tokens.includes(n))?match[2].trim():label;
+  }
   function friendlyNote(value) {
     return String(value || '').split(/\r?\n/).map(x=>x.trim()).filter(line =>
       line && !/^(?:Alerty24\b|bank-n26\||external-mail\||gmail(?:\b|:)|API\b|BOOK\b|Źródło:\s*Alerty24)/i.test(line) &&
@@ -119,7 +133,7 @@ const BudgetEntryNotes = (() => {
         await read(true);
         if(!dialog.isConnected)return;
         expected=records.get(key)||null;
-        name.value=expected?.label||scope[4];details.value=expected?.details||'';
+        name.value=displayLabel(scope,expected?.label||scope[4]);details.value=expected?.details||'';
         feedback.textContent='';
         update();name.focus({preventScroll:true});
       }catch(error){feedback.textContent=error.message||'Nie udało się wczytać opisu.';return;}
@@ -137,5 +151,5 @@ const BudgetEntryNotes = (() => {
     }
     return {read,get,edit,signature,friendlyNote};
   }
-  return {create,friendlyNote,signature};
+  return {create,friendlyNote,signature,displayLabel};
 })();
