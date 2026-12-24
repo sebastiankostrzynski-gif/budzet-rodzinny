@@ -7213,7 +7213,7 @@ function initSubEntriesV23_(){
 function entryDisplayRowV25_(panel,group,item){
  const scope=[Number(panel.dataset.year),Number(panel.dataset.month),panel.dataset.category,group.name,item.name];
  const saved=window.budgetEntryNotes?.get(scope);
- const label=saved?.label||item.name;
+ const label=typeof BudgetEntryNotes==='undefined'?(saved?.label||item.name):BudgetEntryNotes.displayLabel(scope,saved?.label||item.name);
  // Audit identifiers stay in the underlying source note; show only meaningful words.
  const visibleNote=saved?.details||window.budgetEntryNotes?.friendlyNote(item.note)||'';
  const edit=window.budgetViewerRole==='owner'
