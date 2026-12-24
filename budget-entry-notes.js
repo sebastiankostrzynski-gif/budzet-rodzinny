@@ -29,10 +29,17 @@ const BudgetEntryNotes = (() => {
     const person=people.find(names=>names.includes(name));
     return person?.some(n=>tokens.includes(n))?match[2].trim():label;
   }
+  // Drop only internal bookkeeping/evidence lines from the presentation.
+  // Keep the original notes and operation keys intact in the source sheet.
   function friendlyNote(value) {
     return String(value || '').split(/\r?\n/).map(x=>x.trim()).filter(line =>
-      line && !/^(?:Alerty24\b|bank-n26\||external-mail\||gmail(?:\b|:)|API\b|BOOK\b|Źródło:\s*Alerty24)/i.test(line) &&
+      line &&
+      !/^(?:Konta\s+r[ęe]czne\b|Alerty24\b|bank-n26\||external-mail\||kr-manual\||gmail(?:\b|:)|API\b|BOOK\b|Źródło:\s*Alerty24)/i.test(line) &&
+      !/^\{\s*"kind"\s*:\s*"[A-Z0-9_]+"/.test(line) &&
       !/\b[a-f0-9]{16}\b/i.test(line) &&
+      !/\b(?:kr-manual|bank-n26|external-mail)\|/i.test(line) &&
+      !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}(?:\s*[·-]|$)/i.test(line) &&
+      !/\b[A-Za-z0-9+/_-]{40,}\.[A-Za-z0-9+/_-]{10,}={0,2}\|/.test(line) &&
       !/^\d{4}-\d\d-\d\d\s*[·-]\s*\d+\s*gr$/i.test(line)
     ).join(' ').slice(0,350);
   }
