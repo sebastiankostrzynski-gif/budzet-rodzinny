@@ -1,4 +1,4 @@
-const SHELL_CACHE = 'budzet-rodzinny-shell-fast-v55';
+const SHELL_CACHE = 'budzet-rodzinny-shell-fast-v56';
 const RUNTIME_CACHE = 'budzet-rodzinny-runtime-v8';
 
 const APP_SHELL = [
@@ -43,6 +43,7 @@ self.addEventListener('install', event => {
     if (!authResponse.ok) throw new Error('Nie udało się pobrać modułu logowania.');
     await cache.put(authUrl,authResponse);
     const requiredAssets=['manual-entry.html','expense-editor.html','split-validation.js','assignment-form.js','assignment-form.css','new-loans.js','budget-plan.js','budget-picker.js','finance-ui.css','phone-client.js','income-reconciliation.js','income-category-search.js','budget-entry-notes.js','internal-transfers.js','wallet-evidence.js','revolut-eur.js'];
+    requiredAssets.push('budget-year-plan.js');
     await Promise.all(requiredAssets.map(async name=>{
       const url=new URL(name,self.registration.scope);
       const asset=await fetch(url,{cache:'no-store'});

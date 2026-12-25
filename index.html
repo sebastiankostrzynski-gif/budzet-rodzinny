@@ -2843,11 +2843,7 @@ const budgetDisk = (() => {
     const MIN_MONTH = 9;
 
     function getCurrentYearMonth() {
-      const now = new Date();
-      return {
-        year: now.getFullYear(),
-        month: now.getMonth() + 1
-      };
+      return BudgetPhoneClient.budgetPeriod();
     }
 
     function getMonthLabel(year, month) {

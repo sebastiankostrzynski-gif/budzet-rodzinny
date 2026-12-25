@@ -79,6 +79,7 @@
     });
   }
   function lock(message) {
+    document.getElementById('budget-year-plan')?.remove();
     document.documentElement.classList.add('budget-locked');
     window.dispatchEvent(new Event('budget-reserve-lock'));
     gate.hidden=false;status.textContent=message;
@@ -5015,14 +5016,35 @@
     try{localStorage.setItem(verifiedKey,testFileId);}catch(_){}
     return true;
   }
-  async function showBudget() {
-    const issued = token, now = new Date();
+  async function showBudget(period = BudgetPhoneClient.budgetPeriod()) {
+    const issued = token;
     if(!await verifyBudgetFile())return;
     gate.querySelector('[data-file]').hidden=true;
-    const args = [now.getFullYear(), now.getMonth() + 1];
+    const args = [period.year, period.month];
     const cached = savedOpeningDashboard(...args);
     status.textContent = cached ? 'Sprawdzanie dostępu…' : 'Otwieranie bieżącego miesiąca…';
-    const result = cached ? {role: await rpc('getViewerRole', [])} : await rpc('getBudgetStartup', args);
+    let result;
+    try {
+      result = cached ? {role: await rpc('getViewerRole', [])} : await rpc('getBudgetStartup', args);
+      if (!cached && period.year === 2027 && ['owner','viewer'].includes(result?.role) &&
+          (Number(result.dashboard?.year) !== period.year || Number(result.dashboard?.monthNumber) !== period.month)) {
+        throw Error('Brak wykonania dla wybranego okresu 2027.');
+      }
+    } catch (error) {
+      if (period.year !== 2027 || !/Dostępne są miesiące 2026|Nieprawidłowy miesiąc|Brak wykonania dla wybranego okresu 2027/i.test(String(error.message))) throw error;
+      const role = await rpc('getViewerRole', []);
+      if (!['owner','viewer'].includes(role) || issued !== token || !sessionValid()) throw Error('Brak dostępu do budżetu.');
+      const range = encodeURIComponent("'Plan aplikacji 2027'!A1:P100");
+      const url = 'https://sheets.googleapis.com/v4/spreadsheets/'+testFileId+'/values/'+range+'?valueRenderOption=UNFORMATTED_VALUE';
+      const response = await fetch(url,{headers:{Authorization:'Bearer '+issued},cache:'no-store',credentials:'omit',redirect:'error'});
+      if (!response.ok) throw Error('Nie udało się odczytać prywatnego planu 2027.');
+      const data = await response.json();
+      const {showYearPlan} = await import('./budget-year-plan.js');
+      if (issued !== token || !sessionValid()) throw Error('Sesja zmieniła się. Otwórz budżet ponownie.');
+      showYearPlan(data.values,period,()=>showBudget({year:2026,month:12}).catch(report),()=>openBudgetOnce().catch(report));
+      status.textContent='Plan 2027';
+      return;
+    }
     if (token !== issued || !sessionValid()) throw Error('Sesja zmieniła się. Otwórz budżet ponownie.');
     if (!['owner','viewer'].includes(result?.role)) throw Error('To konto nie ma dostępu do tego wdrożenia.');
     const previousRole=window.budgetViewerRole;

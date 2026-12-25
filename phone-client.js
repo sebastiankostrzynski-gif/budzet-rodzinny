@@ -1,12 +1,21 @@
 'use strict';
 
 const BudgetPhoneClient = (() => {
-  const build='fast-v55';
+  const build='fast-v56';
+  const calendar = new Intl.DateTimeFormat('en-GB', {timeZone:'Europe/Warsaw', year:'numeric', month:'numeric'});
+  function budgetPeriod(date = new Date()) {
+    const parts = calendar.formatToParts(date);
+    return {
+      year: Number(parts.find(p => p.type === 'year').value),
+      month: Number(parts.find(p => p.type === 'month').value)
+    };
+  }
   const expectedShell='budzet-rodzinny-shell-'+build;
   function start({isOwner,canReload,append}) {
     const workers=navigator.serviceWorker;
     let controller=workers?.controller, shell='', needsReload=false, reloading=false, checking=false, checkedAt=0;
     const session=crypto.randomUUID();
+    const openedYear=budgetPeriod().year;
     let latest, timer, sending=false, previous='', sentAt=0, attemptedAt=0;
     const standalone=navigator.standalone===true || window.matchMedia('(display-mode: standalone)').matches;
     const ios=/iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform==='MacIntel' && navigator.maxTouchPoints>1);
@@ -32,6 +41,7 @@ const BudgetPhoneClient = (() => {
     let registration;
     async function check() {
       if(document.hidden)return;
+      if(budgetPeriod().year!==openedYear)needsReload=true;
       safeReload();
       if(!workers || !navigator.onLine || checking || Date.now()-checkedAt<60000)return;
       checking=true;checkedAt=Date.now();
@@ -104,6 +114,6 @@ const BudgetPhoneClient = (() => {
     }
     return {queue,wallet,opened};
   }
-  return {start};
+  return {start,budgetPeriod};
 })();
 
