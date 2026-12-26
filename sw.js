@@ -1,10 +1,11 @@
-const SHELL_CACHE = 'budzet-rodzinny-shell-fast-v56';
+const SHELL_CACHE = 'budzet-rodzinny-shell-fast-v57';
 const RUNTIME_CACHE = 'budzet-rodzinny-runtime-v8';
 
 const APP_SHELL = [
   './',
   './index.html',
   './icons/start-wallet.webp',
+  './icons/start-private-2027.webp',
   './new-loans.js', './mortgage-payments.js', './loan-terms.js', './loan-terms.css',
   './category-art-test.css', './icons/credit-savings-atlas.webp',
   './icons/glass-savings.webp', './icons/glass-credit.webp', './icons/glass-wallet.webp',

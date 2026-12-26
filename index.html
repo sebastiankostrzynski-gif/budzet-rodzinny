@@ -38,6 +38,26 @@
       document.addEventListener('visibilitychange', updateIcon);
     })();
   </script>
+  <script id="budget-start-theme">
+    (() => {
+      // Only the launch/auth screen changes at Warsaw midnight; never touch access or data.
+      const activation = Date.parse('2027-01-01T00:00:00+01:00');
+      let timer;
+      function updateStartTheme() {
+        clearTimeout(timer);
+        const now = Date.now();
+        const active = now >= activation;
+        document.documentElement.classList.toggle('budget-start-private', active);
+        const year = document.getElementById('budget-gate-year');
+        if (year) year.textContent = new Intl.DateTimeFormat('pl-PL', {timeZone:'Europe/Warsaw',year:'numeric'}).format(new Date(now));
+        if (!active) timer = setTimeout(updateStartTheme, Math.min(activation - now, 2147483647));
+      }
+      updateStartTheme();
+      document.addEventListener('DOMContentLoaded', updateStartTheme, {once:true});
+      window.addEventListener('pageshow', updateStartTheme);
+      document.addEventListener('visibilitychange', updateStartTheme);
+    })();
+  </script>
   <meta name="theme-color" content="#064631">
   <meta name="apple-mobile-web-app-title" content="Budżet 2026">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -1889,11 +1909,41 @@ html.budget-locked body>.budget-tabs,html.budget-locked body>#app{display:none!i
 #budget-login [data-switch-account]{border-color:transparent;color:#bfd0c5;font-size:13px}
 #budget-login button:disabled{display:none}
 #budget-login button:focus-visible{outline:2px solid #f5df9f;outline-offset:3px}
+
+/* Private Banking 2027: isolated to the access screen. */
+#budget-login .gate-monogram,#budget-login .gate-progress{display:none}
+html.budget-locked.budget-start-private,html.budget-locked.budget-start-private body{background:#07171f;color:#f5e9d4}
+html.budget-start-private #budget-login{position:relative;isolation:isolate;min-height:100vh;min-height:100svh;background:#07171f url('./icons/start-private-2027.webp') center center / cover no-repeat;color:#f5e9d4;display:grid;place-items:stretch;padding:0}
+html.budget-start-private #budget-login .gate-card{width:100%;max-width:440px;margin:auto;min-height:100vh;min-height:100svh;padding:max(18px,env(safe-area-inset-top)) 24px max(16px,env(safe-area-inset-bottom));display:grid;grid-template-rows:minmax(0,1fr) auto minmax(0,1fr) auto;align-content:stretch;justify-content:stretch;align-items:center;text-align:center}
+html.budget-start-private #budget-login header{grid-row:2;display:flex;flex-direction:column;align-items:center;gap:14px;padding:0;position:static;background:none}
+html.budget-start-private #budget-login .gate-wallet{display:none}
+html.budget-start-private #budget-login .gate-monogram{display:block;width:52px;height:68px;position:relative;box-sizing:border-box;color:#d9b980}
+html.budget-start-private #budget-login .gate-monogram::before,html.budget-start-private #budget-login .gate-monogram::after{content:'';position:absolute;left:0;box-sizing:border-box;border:5px solid currentColor;border-radius:0 40px 40px 0;filter:drop-shadow(0 1px 5px #dfbc7d25)}
+html.budget-start-private #budget-login .gate-monogram::before{top:0;width:46px;height:34px;border-left:0}
+html.budget-start-private #budget-login .gate-monogram::after{bottom:0;width:52px;height:37px;border-top-width:4px}
+html.budget-start-private #budget-login h1{font:650 clamp(42px,11vw,64px)/1.07 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;letter-spacing:-.045em;text-align:center;color:#f5e9d4;margin:0;text-shadow:0 2px 16px #04111670}
+html.budget-start-private #budget-login h1 span{display:block;font:400 clamp(29px,7vw,44px)/1.35 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;letter-spacing:.18em;padding-left:.18em;color:#d8b27b}
+html.budget-start-private #budget-login .gate-actions{grid-row:4;align-self:end;width:100%;padding:20px 10px 24px;background:linear-gradient(180deg,transparent,#07171fc9 35%,#07171fee);border-radius:24px;min-height:102px;margin-bottom:clamp(12px,4svh,48px)}
+html.budget-start-private #budget-login [role=status]{color:#f5e9d4;font-size:15px;line-height:1.45}
+html.budget-start-private #budget-login button{border-color:#b99663;color:#f5e9d4;background:#07171fbc}
+html.budget-start-private #budget-login [data-switch-account]{color:#d8cbb7;border-color:transparent;background:transparent}
+html.budget-start-private #budget-login .gate-progress{display:flex;justify-content:center;gap:7px;margin:15px auto 0}
+html.budget-start-private #budget-login .gate-progress i{width:7px;height:7px;border-radius:50%;background:#cbb59b;opacity:.34;animation:budget-gate-pulse 1.8s infinite}
+html.budget-start-private #budget-login .gate-progress i:nth-child(2){animation-delay:.15s}
+html.budget-start-private #budget-login .gate-progress i:nth-child(3){animation-delay:.3s}
+html.budget-start-private #budget-login .gate-progress i:nth-child(4){animation-delay:.45s}
+html.budget-start-private #budget-login .gate-progress i:nth-child(5){animation-delay:.6s}
+html.budget-start-private #budget-login .gate-actions:has(button:not([hidden]):not(:disabled)) .gate-progress,
+html.budget-start-private #budget-login [role=status][hidden] + .gate-progress,
+html.budget-start-private #budget-login [role=status]:empty + .gate-progress{display:none}
+@keyframes budget-gate-pulse{0%,55%,100%{opacity:.34}18%{opacity:1}}
+@media(prefers-reduced-motion:reduce){html.budget-start-private #budget-login .gate-progress i{animation:none}html.budget-start-private #budget-login .gate-progress i:first-child{opacity:1}}
+@media(max-height:500px){html.budget-start-private #budget-login .gate-card{min-height:100svh;grid-template-rows:minmax(8px,1fr) auto minmax(8px,1fr) auto;padding:10px 18px}html.budget-start-private #budget-login .gate-actions{padding:10px 8px;margin-bottom:0}html.budget-start-private #budget-login .gate-monogram{transform:scale(.7);margin:-12px}html.budget-start-private #budget-login header{gap:4px}}
 </style>
 <section id="budget-login" aria-label="Otwieranie prywatnego budżetu"><div class="gate-card">
-<header><h1>Budżet <span id="budget-gate-year"></span></h1></header>
+<header><span class="gate-monogram" aria-hidden="true"></span><h1>Budżet <span id="budget-gate-year"></span></h1></header>
 <img class="gate-wallet" src="./icons/start-wallet.webp" alt="" fetchpriority="high" width="800" height="822">
-<div class="gate-actions"><p role="status" id="wallet-login-status">Otwieranie budżetu…</p><button type="button" disabled>Zaloguj się przez Google</button><button type="button" data-switch-account hidden>Użyj innego konta Google</button><button type="button" data-file hidden>Wybierz arkusz</button></div></div></section>
+<div class="gate-actions"><p role="status" id="wallet-login-status">Otwieranie budżetu…</p><span class="gate-progress" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span><button type="button" disabled>Zaloguj się przez Google</button><button type="button" data-switch-account hidden>Użyj innego konta Google</button><button type="button" data-file hidden>Wybierz arkusz</button></div></div></section>
 <script>
 (() => {
   const status = document.getElementById('wallet-login-status');
@@ -1914,7 +1964,7 @@ html.budget-locked body>.budget-tabs,html.budget-locked body>#app{display:none!i
   update();
 })();
 </script>
-<script>document.getElementById('budget-gate-year').textContent=new Date().getFullYear();</script>
+<script>document.getElementById('budget-gate-year').textContent=new Intl.DateTimeFormat('pl-PL',{timeZone:'Europe/Warsaw',year:'numeric'}).format(new Date());</script>
 <script type="text/plain" id="budget-app-source">
 const budgetApi = {script:{run: makeRunner()}};
 function makeRunner(success=()=>{}, failure=()=>{}) {
