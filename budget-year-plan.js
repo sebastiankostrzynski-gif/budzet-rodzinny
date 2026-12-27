@@ -75,12 +75,16 @@ export function showYearPlan(rows, current, onArchive, onRetry) {
     node.append(make('span',label),make('strong',hidden ? '•••' : money.format(value)));
     return node;
   };
+  const goals=make('button','Oszczędności i kredyty · plan i wykonanie');
+  goals.type='button';
+  goals.dataset.monthlyGoals='savings';
   function render() {
+    goals.dataset.period=current.year+'-'+select.value.padStart(2,'0');
     const plan = monthOfPlan(rows,current.year,Number(select.value));
     content.replaceChildren(line('div','Planowane wpływy',plan.income),
       line('div','Planowane wydatki z rezerwą',plan.expenses),
       line('div','Do dyspozycji przed projektem mieszkania',plan.remainder),
-      make('h2','Limity kategorii'));
+      goals,make('h2','Limity kategorii'));
     for (const category of plan.categories) {
       const details = make('details');
       details.append(line('summary',category.name,category.value));

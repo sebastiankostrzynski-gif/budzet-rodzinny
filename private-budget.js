@@ -5016,6 +5016,46 @@
     try{localStorage.setItem(verifiedKey,testFileId);}catch(_){}
     return true;
   }
+  // The monthly comparison uses the same verified file and read roles as the private plan.
+  document.addEventListener('click',async event=>{
+    const button=event.target.closest?.('[data-monthly-goals]');
+    if(!button || button.disabled)return;
+    const issued=token;
+    const valid=()=>issued===token && sessionValid();
+    button.disabled=true;
+    try{
+      if(!valid() || !await verifyBudgetFile())throw Error('Sesja wygasła.');
+      const role=await rpc('getViewerRole',[]);
+      if(!['owner','viewer'].includes(role) || !valid())throw Error('Brak dostępu do planu.');
+      const {showMonthlyGoals}=await import('./monthly-goals.js');
+      if(!valid())throw Error('Sesja wygasła.');
+      const read=async()=>{
+        if(!valid())throw Error('Sesja wygasła.');
+        const ranges=async names=>{
+          const params=new URLSearchParams({valueRenderOption:'UNFORMATTED_VALUE'});
+          names.forEach(r=>params.append('ranges',r));
+          const response=await fetch('https://sheets.googleapis.com/v4/spreadsheets/'+testFileId+'/values:batchGet?'+params,
+            {headers:{Authorization:'Bearer '+issued},cache:'no-store',redirect:'error',credentials:'omit'});
+          if(!response.ok)throw Error('Brak odczytu.');
+          const data=(await response.json()).valueRanges;
+          if(!valid() || data?.length!==names.length)throw Error('Odczyt niepełny.');
+          return data.map(r=>r.values||[]);
+        };
+        const [plan,actual]=await Promise.all([
+          ranges(["'Plan aplikacji 2027'!A1:P100"]),
+          ranges(["'T4 Finansowe'!A3:M100","'Podział rat TEST'!A2:F"]).catch(()=>null)
+        ]);
+        if(!valid())throw Error('Sesja wygasła.');
+        return {plan:plan[0],grid:actual?.[0]||[],splits:actual?.[1]||[],unavailable:!actual};
+      };
+      showMonthlyGoals(button.dataset.monthlyGoals,button.dataset.period,read,valid);
+    }catch{
+      let message=button.parentElement?.querySelector('[data-goals-error]');
+      if(!message && button.isConnected){message=document.createElement('span');message.dataset.goalsError='';message.setAttribute('role','status');button.after(message);}
+      if(message)message.textContent=' Nie udało się potwierdzić dostępu. Otwórz ponownie po zalogowaniu.';
+    }finally{button.disabled=false;}
+  });
+
   async function showBudget(period = BudgetPhoneClient.budgetPeriod()) {
     const issued = token;
     if(!await verifyBudgetFile())return;

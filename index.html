@@ -4903,6 +4903,7 @@ const bigDec = (() => {
           </div>
         </details>
 
+ <button type="button" class="back-button" data-monthly-goals="savings" data-period="${data.year+'-'+String(data.monthNumber).padStart(2,'0')}">Plan i wykonanie 2027</button>
         ${BudgetPlan.monthSummaryHtml(data)}
         ${bigDec.html(data)}
 
@@ -6914,6 +6915,7 @@ function renderSavingsContentV24_(){
  if(savingsGroup_==='retirement')content+='<details class="sav-panel" data-sav-disclosure="retirement-access"><summary>Wartość a wcześniejszy zwrot</summary><p class="sav-muted">'+(p.key>='2025-12'?'PPK i PPE: pełna wartość rachunków, nie dostępna gotówka.':'Archiwalne dane sprzed grudnia 2025 r. według wcześniejszego sposobu wyceny.')+'</p><p class="sav-muted">PPK: rzeczywisty zwrot zależy od części pracownika, pracodawcy, dopłat państwa i podatku. PPE: zwrot podlega odrębnym warunkom. Do dokładnej kwoty potrzebne są dane instytucji.</p></details>';
  app.innerHTML=`<div class="sav-wrap">${unifiedHeader_('sav',savingsGroup_?savingsMeta_[savingsGroup_].name:'Oszczędności',savingsData_.periods,p.key,savingsGroup_?'savingsBack_()':null)}
  <div class="sav-status"><span id="savings-status" role="status"></span><button id="savings-refresh" onclick="savingsRefresh_()" aria-label="Odśwież oszczędności">↻</button></div>
+ ${!savingsGroup_?`<button type="button" class="back-button" data-monthly-goals="savings" data-period="${p.key}">Plan i wykonanie 2027</button>`:''}
  <section class="sav-hero savings-hero"><div>${title}</div><strong class="savings-total ${savingsPLN_(value).length>15?'savings-total-long':''}">${savingsPLN_(value)}</strong><span class="savings-change">${changeLine}</span>${(!savingsGroup_ || savingsGroup_==='cash') && BudgetPlan.reservedSavings(p.key) ? '<small>W tym rezerwacja z budżetu · '+savingsPLN_(BudgetPlan.reservedSavings(p.key))+'</small>' : ''}</section>
 
  ${savingsGroup_?"":reservePanel_(p)}
@@ -7010,6 +7012,7 @@ function renderDebtsContentV24_(){
 
  app.innerHTML=`<div class="sav-wrap debt-wrap">${unifiedHeader_('debt',title,debtData_.periods,p.key,debtId_?'debtBack_()':null)}
  <div class="sav-status"><span id="debt-status" role="status"></span><button id="debt-refresh" onclick="debtRefresh_()" aria-label="Odśwież kredyty">↻</button></div>
+ ${!debtId_?`<button type="button" class="back-button" data-monthly-goals="loans" data-period="${p.key}">Plan i wykonanie 2027</button>`:''}
  ${item?`<section class="sav-hero debt-hero loan-summary"><div class="loan-icons" aria-hidden="true">${(debtId_?[item]:active).map(i=>`<span class="glass-mini" data-art="${escapeHtml(debtIcon_(i))}" title="${escapeHtml(i.name)}"></span>`).join('')}</div><div>${debtId_?'Pozostało do spłaty':'Pozostało do spłaty łącznie'}</div><strong class="balance-total ${savingsPLN_(item.total).length>15?'balance-total-long':''}">${savingsPLN_(item.total)}</strong><span class="savings-change">${change}</span><div class="debt-breakdown"><span>Kapitał <b>${savingsPLN_(item.principal)}</b></span><span>Odsetki <b>${savingsPLN_(item.interest)}</b></span></div>${p.inProgress?'<span class="debt-progress">Miesiąc w trakcie</span>':''}</section>${!debtId_?debtComposition_(active):''}${item.asOf&&item.asOf<p.key?'<p class="sav-muted debt-note">Ostatni zapis: '+savingsLabel_(item.asOf)+'.</p>':''}`:'<section class="sav-panel">Brak zapisu tego zobowiązania w wybranym okresie.</section>'}
 
  <div id="family-loan-actions"></div>
