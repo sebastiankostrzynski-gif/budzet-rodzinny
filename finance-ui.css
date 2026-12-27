@@ -295,3 +295,24 @@ button,input,select,textarea{font-family:inherit}
 .assignment-wrap .income-form button:last-child:not(:disabled){background:#14553f;color:white;margin-top:8px}
 .assignment-wrap .income-form button:disabled{opacity:.52}
 .assignment-wrap .income-form [hidden]{display:none}
+
+/* Monthly contributions and repayments. The same card is used in the plan preview. */
+.goal-panel {--goal-color:#267754;--goal-paper:#fffefa;--goal-track:#e5ebe6;color:#253a32}
+.goal-panel[data-goal-group="loans"] {--goal-color:#714782;--goal-track:#eee7f0}
+.goal-panel h2 {margin:0 0 .2rem}
+.goal-panel small {display:block;color:#52655c;font-size:.85rem}
+.goal-panel details>summary {display:flex;align-items:center;gap:.8rem;min-height:44px;padding:.75rem 0;cursor:pointer;list-style:none}
+.goal-panel summary::-webkit-details-marker {display:none}
+.goal-dial {flex:none;display:grid;place-items:center;width:4.7rem;height:4.7rem;border-radius:50%;background:conic-gradient(var(--goal-color) var(--goal-fill),var(--goal-track) 0)}
+.goal-dial b {display:grid;place-items:center;background:var(--goal-paper);border-radius:50%;width:3.75rem;height:3.75rem;font-size:.95rem;font-variant-numeric:tabular-nums}
+.goal-caption {flex:1;min-width:0;overflow-wrap:anywhere}
+.goal-caption strong {display:block;font-size:1.13rem;margin:.13rem 0}
+.goal-cue {font-size:.84rem;color:var(--goal-color)}
+.goal-cue::after {content:' ﹀'}
+.goal-panel details[open] .goal-cue::after {content:' ﹀';display:inline-block;transform:rotate(180deg)}
+.goal-line {display:flex;justify-content:space-between;align-items:baseline;gap:.65rem;border-top:1px solid #dfe5df;padding:.55rem 0;overflow-wrap:anywhere}
+.goal-line>span:last-child {text-align:right;font-variant-numeric:tabular-nums}
+.goal-note {margin-top:.6rem}
+.goal-preview-link {margin-top:.75rem}
+.amounts-hidden [data-goals-inline] .goal-dial {background:var(--goal-track)}
+@media(max-width:370px){.goal-panel details>summary{flex-wrap:wrap}.goal-cue{margin-left:auto}}

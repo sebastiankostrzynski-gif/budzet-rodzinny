@@ -4903,7 +4903,6 @@ const bigDec = (() => {
           </div>
         </details>
 
- <button type="button" class="back-button" data-monthly-goals="savings" data-period="${data.year+'-'+String(data.monthNumber).padStart(2,'0')}">Plan i wykonanie 2027</button>
         ${BudgetPlan.monthSummaryHtml(data)}
         ${bigDec.html(data)}
 
@@ -6232,6 +6231,7 @@ function savingsWithReserve_(p){
    items:[...cash.items,{name:'Rezerwacja z budżetu',value:reserve}]}}};
 }
 function savingsRefresh_(automatic=false){
+ if(activeView_==='savings')syncMonthlyGoal_(!automatic);
  if(activeView_==='savings'){
   refreshSavingsPlan_();
   const panel=document.getElementById('buffer-panel');
@@ -6892,6 +6892,19 @@ function savingsChart_(){
   return historyPanel_('savings',savingsData_.periods.map(savingsWithReserve_),savingsPeriod_,savingsGroup_||'all',savingsValue_);
 }
 
+function monthlyGoalSlot_(group,period){
+ if(/^2027-(0[1-9]|1[0-2])$/.test(period)){
+  return `<section class="sav-panel goal-panel" data-goals-inline="${group}" data-period="${period}" aria-live="polite">Wczytywanie planu miesiąca…</section>`;
+ }
+ if(!period.startsWith('2026-'))return '';
+ const label=group==='savings'?'Plan wpłat na 2027':'Plan rat i nadpłat na 2027';
+ return `<button type="button" class="back-button goal-preview-link" data-monthly-goals="${group}" data-period="2027-01">${label} ›</button>`;
+}
+
+function syncMonthlyGoal_(force=false){
+ if(document.querySelector('#app [data-goals-inline]'))window.dispatchEvent(new CustomEvent('budget-monthly-goal',{detail:{force}}));
+}
+
 function renderSavingsContentV24_(){
  if(activeView_!=='savings')return;
  const app=document.getElementById('app');
@@ -6915,13 +6928,14 @@ function renderSavingsContentV24_(){
  if(savingsGroup_==='retirement')content+='<details class="sav-panel" data-sav-disclosure="retirement-access"><summary>Wartość a wcześniejszy zwrot</summary><p class="sav-muted">'+(p.key>='2025-12'?'PPK i PPE: pełna wartość rachunków, nie dostępna gotówka.':'Archiwalne dane sprzed grudnia 2025 r. według wcześniejszego sposobu wyceny.')+'</p><p class="sav-muted">PPK: rzeczywisty zwrot zależy od części pracownika, pracodawcy, dopłat państwa i podatku. PPE: zwrot podlega odrębnym warunkom. Do dokładnej kwoty potrzebne są dane instytucji.</p></details>';
  app.innerHTML=`<div class="sav-wrap">${unifiedHeader_('sav',savingsGroup_?savingsMeta_[savingsGroup_].name:'Oszczędności',savingsData_.periods,p.key,savingsGroup_?'savingsBack_()':null)}
  <div class="sav-status"><span id="savings-status" role="status"></span><button id="savings-refresh" onclick="savingsRefresh_()" aria-label="Odśwież oszczędności">↻</button></div>
- ${!savingsGroup_?`<button type="button" class="back-button" data-monthly-goals="savings" data-period="${p.key}">Plan i wykonanie 2027</button>`:''}
  <section class="sav-hero savings-hero"><div>${title}</div><strong class="savings-total ${savingsPLN_(value).length>15?'savings-total-long':''}">${savingsPLN_(value)}</strong><span class="savings-change">${changeLine}</span>${(!savingsGroup_ || savingsGroup_==='cash') && BudgetPlan.reservedSavings(p.key) ? '<small>W tym rezerwacja z budżetu · '+savingsPLN_(BudgetPlan.reservedSavings(p.key))+'</small>' : ''}</section>
 
+${!savingsGroup_?monthlyGoalSlot_('savings',p.key):''}
  ${savingsGroup_?"":reservePanel_(p)}
  ${content}${savingsChart_()}
  ${(savingsData_.warnings||[]).length?`<details class="sav-panel" data-sav-disclosure="warnings"><summary id="sav-warnings">Niektóre dane wymagają sprawdzenia (${savingsData_.warnings.length})</summary>${savingsData_.warnings.map(x=>`<p>${escapeHtml(x)}</p>`).join('')}</details>`:''}</div>`;
  for(const el of app.querySelectorAll('details[data-sav-disclosure]'))el.open=disclosures.includes(el.dataset.savDisclosure);
+ syncMonthlyGoal_();
  reserveMount_();
  if(focused){const el=document.getElementById(focused);if(el&&!el.disabled)el.focus({preventScroll:true});}
  if(scroll!==null&&window.scrollY!==scroll)window.scrollTo(0,scroll);
@@ -6940,6 +6954,7 @@ function debtURL_(){return new URL('./__debts_v1__.json',location.href).href;}
 async function debtRestore_(){if(debtLoaded_)return;debtLoaded_=true;FamilyLoans.restore();try{debtAdopt_(JSON.parse(localStorage.getItem(debtKey_)));}catch(_){}if(activeView_==='debts')renderDebts_();try{const c=await caches.open('budzet-rodzinny-runtime-v8'),r=await c.match(debtURL_());if(r&&debtAdopt_(await r.json())&&activeView_==='debts')renderDebts_();}catch(_){}}
 function openDebts_(){cleanupDetailSticky_();activeView_='debts';activeCategory_=null;setBudgetTab_('debts');debtRestore_();FamilyLoans.refresh();renderDebts_();debtRefresh_(true);window.scrollTo(0,0);}
 function debtRefresh_(automatic=false){
+ if(activeView_==='debts')syncMonthlyGoal_(!automatic);
  if(!automatic)FamilyLoans.refresh();
  if(automatic && activeView_==='debts' && document.querySelector('.installment-panel details[open]'))return;
  if(debtBusy_ || (automatic && !balanceNeedsRead_(debtData_,debtError_)))return;if(!navigator.onLine){debtError_=true;if(activeView_==='debts')renderDebts_();return;}
@@ -7012,8 +7027,7 @@ function renderDebtsContentV24_(){
 
  app.innerHTML=`<div class="sav-wrap debt-wrap">${unifiedHeader_('debt',title,debtData_.periods,p.key,debtId_?'debtBack_()':null)}
  <div class="sav-status"><span id="debt-status" role="status"></span><button id="debt-refresh" onclick="debtRefresh_()" aria-label="Odśwież kredyty">↻</button></div>
- ${!debtId_?`<button type="button" class="back-button" data-monthly-goals="loans" data-period="${p.key}">Plan i wykonanie 2027</button>`:''}
- ${item?`<section class="sav-hero debt-hero loan-summary"><div class="loan-icons" aria-hidden="true">${(debtId_?[item]:active).map(i=>`<span class="glass-mini" data-art="${escapeHtml(debtIcon_(i))}" title="${escapeHtml(i.name)}"></span>`).join('')}</div><div>${debtId_?'Pozostało do spłaty':'Pozostało do spłaty łącznie'}</div><strong class="balance-total ${savingsPLN_(item.total).length>15?'balance-total-long':''}">${savingsPLN_(item.total)}</strong><span class="savings-change">${change}</span><div class="debt-breakdown"><span>Kapitał <b>${savingsPLN_(item.principal)}</b></span><span>Odsetki <b>${savingsPLN_(item.interest)}</b></span></div>${p.inProgress?'<span class="debt-progress">Miesiąc w trakcie</span>':''}</section>${!debtId_?debtComposition_(active):''}${item.asOf&&item.asOf<p.key?'<p class="sav-muted debt-note">Ostatni zapis: '+savingsLabel_(item.asOf)+'.</p>':''}`:'<section class="sav-panel">Brak zapisu tego zobowiązania w wybranym okresie.</section>'}
+ ${item?`<section class="sav-hero debt-hero loan-summary"><div class="loan-icons" aria-hidden="true">${(debtId_?[item]:active).map(i=>`<span class="glass-mini" data-art="${escapeHtml(debtIcon_(i))}" title="${escapeHtml(i.name)}"></span>`).join('')}</div><div>${debtId_?'Pozostało do spłaty':'Pozostało do spłaty łącznie'}</div><strong class="balance-total ${savingsPLN_(item.total).length>15?'balance-total-long':''}">${savingsPLN_(item.total)}</strong><span class="savings-change">${change}</span><div class="debt-breakdown"><span>Kapitał <b>${savingsPLN_(item.principal)}</b></span><span>Odsetki <b>${savingsPLN_(item.interest)}</b></span></div>${p.inProgress?'<span class="debt-progress">Miesiąc w trakcie</span>':''}</section>${!debtId_?monthlyGoalSlot_('loans',p.key):''}${!debtId_?debtComposition_(active):''}${item.asOf&&item.asOf<p.key?'<p class="sav-muted debt-note">Ostatni zapis: '+savingsLabel_(item.asOf)+'.</p>':''}`:'<section class="sav-panel">Brak zapisu tego zobowiązania w wybranym okresie.</section>'}
 
  <div id="family-loan-actions"></div>
  ${loanMonth_(p,debtId_,debtData_.installments)}
@@ -7021,6 +7035,7 @@ function renderDebtsContentV24_(){
  ${!debtId_?`<section class="debt-active"><h2>Aktywne kredyty <span class="debt-count">${active.length}</span></h2>${active.length?'<div class="sav-grid debt-grid">'+active.slice().sort((a,b)=>b.total-a.total).map(i=>debtCard_(i,p.key)).join('')+'</div>':'<div class="sav-panel">Brak zobowiązań z dodatnim saldem w tym okresie.</div>'}</section>`:''}
  ${debtChart_()}
  ${!debtId_&&closed.length?`<details class="sav-panel" data-debt-open="closed"><summary id="debt-closed">Spłacone kredyty (${closed.length})</summary>${closed.map(i=>debtCard_(i,p.key)).join('')}</details>`:''}</div>`;
+ syncMonthlyGoal_();
  FamilyLoans.mount(item);
  for(const el of app.querySelectorAll('[data-debt-open]'))el.open=open.includes(el.dataset.debtOpen);
  if(focus){const el=document.getElementById(focus);if(el&&!el.disabled)el.focus({preventScroll:true});}

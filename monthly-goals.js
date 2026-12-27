@@ -90,6 +90,80 @@ function el(tag, text) {
   return node;
 }
 
+const percent = new Intl.NumberFormat('pl-PL', {maximumFractionDigits:1});
+const monthName = period => new Date(period+'-15T12:00:00Z').toLocaleDateString('pl-PL',{month:'long',year:'numeric',timeZone:'Europe/Warsaw'});
+
+export function goalSummary(entries, actual) {
+  const plan=entries.reduce((sum,row)=>sum+row.plan,0);
+  const known=entries.filter(row=>Number.isSafeInteger(actual[row.id]?.value));
+  const conflict=entries.some(row=>actual[row.id]?.conflict);
+  const paid=conflict || !known.length ? null : known.reduce((sum,row)=>sum+actual[row.id].value,0);
+  return {plan,paid,partial:known.length<entries.length,conflict};
+}
+
+export function paintMonthlyGoal(host,snapshot,group,period,{hidden=false,today=warsawMonth()}={}) {
+  const entries=monthTargets(snapshot.plan,period,group);
+  const actual=actualForMonth(snapshot.grid,snapshot.splits,period);
+  const future=period>today;
+  const savings=group==='savings';
+  const overall=goalSummary(entries,actual);
+  const money=n=>hidden?'••••':currency.format(n/100);
+  const fraction=future||!overall.plan||overall.paid===null ? null : overall.paid/overall.plan;
+  const pct=fraction===null?'—':percent.format(fraction*100)+'%';
+  const wasOpen=host.querySelector('details')?.open || false;
+  const heading=el('h2',savings?'Wpłaty w tym miesiącu':'Raty i nadpłaty w tym miesiącu');
+  const date=el('small',monthName(period));
+  const details=el('details'), summary=el('summary');
+  const dial=el('span');dial.className='goal-dial';dial.setAttribute('aria-hidden','true');
+  dial.style.setProperty('--goal-fill',(hidden?0:Math.min(100,Math.max(0,(fraction||0)*100)))+'%');
+  dial.append(el('b',hidden?'••••':pct));
+  const caption=el('span');caption.className='goal-caption';
+  const confirmed=overall.partial?'Potwierdzono':savings?'Odłożono':'Spłacono';
+  caption.append(el('small',future || overall.paid===null?'Plan miesiąca':confirmed),
+    el('strong',money(future || overall.paid===null?overall.plan:overall.paid)),
+    el('small',future?'Miesiąc przed rozpoczęciem':overall.conflict?'Kwoty do uzgodnienia':overall.paid===null?'Brak potwierdzonego wykonania':'z '+money(overall.plan)+' w planie'));
+  if(!future && overall.paid!==null && !overall.plan)caption.append(el('small','Brak zaplanowanej kwoty'));
+  const cue=el('span','Szczegóły');cue.className='goal-cue';
+  summary.append(dial,caption,cue);
+  details.append(summary);
+  function line(label,rows){
+    const part=goalSummary(rows,actual);
+    const line=el('div');line.className='goal-line';
+    const value=el('span');
+    const status=part.conflict?'Do uzgodnienia':part.paid===null?'Brak potwierdzenia':money(part.paid);
+    value.append(el('b',future?money(part.plan):status),el('small',future?'Plan': 'Plan · '+money(part.plan)));
+    line.append(el('span',label),value);
+    return line;
+  }
+  for(const row of entries)details.append(line(row.name,[row]));
+  details.open=wasOpen;
+  host.dataset.goalGroup=group;
+  host.replaceChildren(heading,date,details);
+  if(!savings){
+    const installments=entries.filter(row=>row.id!=='extra');
+    const extra=entries.filter(row=>row.id==='extra');
+    for(const [label,rows] of [['Raty obowiązkowe',installments],['Nadpłata hipoteki',extra]]){
+      const section=line(label,rows);
+      const part=goalSummary(rows,actual);
+      if(!future && !part.partial && !part.conflict && part.plan>0 && part.paid>=part.plan){
+        section.firstChild.append(el('small','Plan wykonany'));
+      } else if(!future && !part.partial && part.paid!==null && part.paid<part.plan){
+        section.firstChild.append(el('small','Pozostało '+money(part.plan-part.paid)));
+      } else if(!future && part.partial && part.paid!==null){
+        section.firstChild.append(el('small','Częściowe dane'));
+      }
+      host.append(section);
+    }
+  }
+  if(!future && (snapshot.unavailable || (overall.partial && overall.paid!==null))){
+    const note=el('small',snapshot.unavailable?'Część danych o wykonaniu jest niedostępna.':'Podsumowanie obejmuje potwierdzone wpłaty. Szczegóły pokazują brakujące dane.');
+    note.className='goal-note';host.append(note);
+  }
+  if(!hidden && !future && fraction!==null){
+    const spoken=el('span',pct+' miesięcznego planu.');spoken.className='sr-only';summary.prepend(spoken);
+  }
+}
+
 export function showMonthlyGoals(group, initial, read, session) {
   document.getElementById('monthly-goals')?.close();
   const dialog=el('dialog');
@@ -121,29 +195,16 @@ export function showMonthlyGoals(group, initial, read, session) {
   try{hidden=localStorage.getItem('budget-hide-amounts')==='1';}catch{}
   const privacy=el('button');const refresh=el('button','Odśwież');
   const bar=el('div');bar.className='goal-actions';bar.append(tabs,month,privacy,refresh);
-  const body=el('div');body.setAttribute('aria-live','polite');dialog.append(style,head,bar,body);
+  const body=el('div');body.className='goal-panel';body.setAttribute('aria-live','polite');dialog.append(style,head,bar,body);
   let snapshot, version=0;
   function paint() {
     if(!session()){dialog.close();return;}
     privacy.textContent=hidden?'Pokaż kwoty':'Ukryj kwoty';
     if(!snapshot)return;
-    const future=month.value>warsawMonth();
-    const entries=monthTargets(snapshot.plan,month.value,tabs.value);
-    const actual=actualForMonth(snapshot.grid,snapshot.splits,month.value);
-    const money=n=>hidden?'•••':currency.format(n/100);
-    const total=entries.reduce((s,r)=>s+r.plan,0);
-    const title=el('p','Plan miesiąca · '+money(total));title.className='goal-total';
-    body.replaceChildren(title);
-    if(future)body.append(el('p','Zaplanowane. Wykonanie pojawi się po rozpoczęciu miesiąca.'));
-    for(const entry of entries){
-      const section=el('section'),dl=el('dl');
-      const result=actual[entry.id], paid=future?null:result.value;
-      const delta=paid==null?null:entry.plan-paid;
-      const cols=[['Plan',money(entry.plan)],['Wykonano',paid==null?'—':money(paid)],[delta<0?'Ponad plan':'Pozostało',delta==null?'—':money(Math.abs(delta))]];
-      for(const [label,value] of cols){const c=el('div');c.append(el('dt',label),el('dd',value));dl.append(c);}
-      section.append(el('h3',entry.name),dl);
-      if(!future && paid==null) section.append(el('small',result.conflict?'Kwoty do uzgodnienia':snapshot.unavailable?'Nie udało się odczytać pełnego wykonania':entry.id==='moving'?'Brak wpłaty oznaczonej na przeprowadzkę':'Brak potwierdzonego wykonania'));
-      body.append(section);
+    try {
+      paintMonthlyGoal(body,snapshot,tabs.value,month.value,{hidden});
+    } catch {
+      body.textContent='Brak potwierdzonego planu dla wybranego miesiąca.';
     }
   }
   async function load(){
@@ -160,7 +221,7 @@ export function showMonthlyGoals(group, initial, read, session) {
   let end;
   dialog.addEventListener('close',()=>{version++;clearInterval(end);window.removeEventListener('budget-reserve-lock',dismiss);dialog.remove();},{once:true});
   privacy.onclick=()=>{hidden=!hidden;paint();};
-  month.onchange=tabs.onchange=paint;refresh.onclick=load;
+  month.onchange=tabs.onchange=()=>{body.replaceChildren();paint();};refresh.onclick=load;
   document.body.append(dialog);dialog.showModal();
   window.addEventListener('budget-reserve-lock',dismiss);
   end=setInterval(()=>{if(!session())dismiss();},1000);

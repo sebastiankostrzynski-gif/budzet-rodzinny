@@ -4956,6 +4956,7 @@
     gate.hidden=true;
     document.documentElement.classList.remove('budget-locked');
     requestAnimationFrame(clientView.opened);
+    if(started)mountMonthlyGoal();
     if(!started) {
       started=true;
       const artwork = document.createElement('link');
@@ -5016,43 +5017,88 @@
     try{localStorage.setItem(verifiedKey,testFileId);}catch(_){}
     return true;
   }
-  // The monthly comparison uses the same verified file and read roles as the private plan.
+  // Private to this login. Both tabs and the plan preview share one in-flight read.
+  let goalCache, goalFlight, goalGeneration=0;
+  async function readMonthlyGoals(force=false){
+    const issued=token, generation=goalGeneration;
+    const valid=()=>issued===token && sessionValid() && generation===goalGeneration;
+    if(!valid())throw Error('Sesja wygasła.');
+    if(goalFlight?.issued===issued)return goalFlight.promise;
+    if(!force && goalCache?.issued===issued && Date.now()-goalCache.time<60000)return goalCache.snapshot;
+    async function ranges(names){
+      const params=new URLSearchParams({valueRenderOption:'UNFORMATTED_VALUE'});
+      names.forEach(r=>params.append('ranges',r));
+      const response=await fetch('https://sheets.googleapis.com/v4/spreadsheets/'+testFileId+'/values:batchGet?'+params,
+        {headers:{Authorization:'Bearer '+issued},cache:'no-store',redirect:'error',credentials:'omit'});
+      if(!response.ok)throw Error('Brak odczytu.');
+      const data=(await response.json()).valueRanges;
+      if(!valid() || data?.length!==names.length)throw Error('Odczyt niepełny.');
+      return data.map(r=>r.values||[]);
+    }
+    const promise=(async()=>{
+      if(!await verifyBudgetFile() || !valid())throw Error('Brak dostępu do pliku.');
+      const role=await rpc('getViewerRole',[]);
+      if(!['owner','viewer'].includes(role) || !valid())throw Error('Brak dostępu do planu.');
+      const [plan,actual]=await Promise.all([
+        ranges(["'Plan aplikacji 2027'!A1:P100"]),
+        ranges(["'T4 Finansowe'!3:100","'Podział rat TEST'!A2:F"]).catch(()=>null)
+      ]);
+      if(!valid())throw Error('Sesja wygasła.');
+      const snapshot={plan:plan[0],grid:actual?.[0]||[],splits:actual?.[1]||[],unavailable:!actual};
+      goalCache={issued,time:Date.now(),snapshot};
+      return snapshot;
+    })();
+    goalFlight={issued,promise};
+    try{return await promise;}
+    finally{if(goalFlight?.promise===promise)goalFlight=null;}
+  }
+  window.addEventListener('budget-reserve-lock',()=>{
+    goalGeneration++;goalCache=null;goalFlight=null;
+    document.querySelectorAll('[data-goals-inline]').forEach(host=>host.replaceChildren());
+  });
+  const goalPainted=new WeakMap();
+  async function mountMonthlyGoal(force=false){
+    const host=document.querySelector('#app [data-goals-inline]');
+    if(!host || !expenseReadAllowed())return;
+    const issued=token, generation=goalGeneration;
+    const active=()=>host.isConnected && token===issued && goalGeneration===generation && expenseReadAllowed();
+    try{
+      const [api,snapshot]=await Promise.all([import('./monthly-goals.js'),readMonthlyGoals(force)]);
+      if(!active() || goalPainted.get(host)===snapshot)return;
+      api.paintMonthlyGoal(host,snapshot,host.dataset.goalsInline,host.dataset.period);
+      goalPainted.set(host,snapshot);
+      if(typeof applyAmountPrivacy_==='function')applyAmountPrivacy_();
+    }catch{
+      if(!active())return;
+      goalPainted.delete(host);
+      const retry=document.createElement('button');
+      retry.type='button';retry.className='back-button';retry.textContent='Ponów odczyt';
+      retry.onclick=()=>mountMonthlyGoal(true);
+      host.replaceChildren('Nie udało się potwierdzić planu miesiąca. ',retry);
+    }
+  }
+  window.addEventListener('budget-monthly-goal',event=>mountMonthlyGoal(event.detail?.force===true));
+  window.addEventListener('budget-assignment-saved',()=>{
+    goalGeneration++;goalFlight=null;goalCache=null;mountMonthlyGoal();
+  });
   document.addEventListener('click',async event=>{
     const button=event.target.closest?.('[data-monthly-goals]');
     if(!button || button.disabled)return;
-    const issued=token;
-    const valid=()=>issued===token && sessionValid();
+    const issued=token, generation=goalGeneration;
+    const valid=()=>issued===token && sessionValid() && generation===goalGeneration;
     button.disabled=true;
     try{
-      if(!valid() || !await verifyBudgetFile())throw Error('Sesja wygasła.');
-      const role=await rpc('getViewerRole',[]);
-      if(!['owner','viewer'].includes(role) || !valid())throw Error('Brak dostępu do planu.');
-      const {showMonthlyGoals}=await import('./monthly-goals.js');
       if(!valid())throw Error('Sesja wygasła.');
-      const read=async()=>{
-        if(!valid())throw Error('Sesja wygasła.');
-        const ranges=async names=>{
-          const params=new URLSearchParams({valueRenderOption:'UNFORMATTED_VALUE'});
-          names.forEach(r=>params.append('ranges',r));
-          const response=await fetch('https://sheets.googleapis.com/v4/spreadsheets/'+testFileId+'/values:batchGet?'+params,
-            {headers:{Authorization:'Bearer '+issued},cache:'no-store',redirect:'error',credentials:'omit'});
-          if(!response.ok)throw Error('Brak odczytu.');
-          const data=(await response.json()).valueRanges;
-          if(!valid() || data?.length!==names.length)throw Error('Odczyt niepełny.');
-          return data.map(r=>r.values||[]);
-        };
-        const [plan,actual]=await Promise.all([
-          ranges(["'Plan aplikacji 2027'!A1:P100"]),
-          ranges(["'T4 Finansowe'!A3:M100","'Podział rat TEST'!A2:F"]).catch(()=>null)
-        ]);
-        if(!valid())throw Error('Sesja wygasła.');
-        return {plan:plan[0],grid:actual?.[0]||[],splits:actual?.[1]||[],unavailable:!actual};
-      };
+      const [{showMonthlyGoals},snapshot]=await Promise.all([import('./monthly-goals.js'),readMonthlyGoals()]);
+      if(!valid() || !button.isConnected)return;
+      button.parentElement?.querySelector('[data-goals-error]')?.remove();
+      let initial=snapshot;
+      const read=()=>{if(!initial)return readMonthlyGoals(true);const result=initial;initial=null;return result;};
       showMonthlyGoals(button.dataset.monthlyGoals,button.dataset.period,read,valid);
     }catch{
       let message=button.parentElement?.querySelector('[data-goals-error]');
       if(!message && button.isConnected){message=document.createElement('span');message.dataset.goalsError='';message.setAttribute('role','status');button.after(message);}
-      if(message)message.textContent=' Nie udało się potwierdzić dostępu. Otwórz ponownie po zalogowaniu.';
+      if(message)message.textContent=' Nie udało się odczytać planu. Spróbuj ponownie.';
     }finally{button.disabled=false;}
   });
 
