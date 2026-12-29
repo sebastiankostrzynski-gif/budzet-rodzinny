@@ -2,7 +2,7 @@ const groups = {
   savings: [
     ['IKZE rodziców', 32, 'retirement'],
     ['Oszczędności dzieci', 30, 'children'],
-    ['Fundusz na przeprowadzkę', 33, 'moving']
+    ['Oszczędności ogólne', 33, 'generalSavings']
   ],
   loans: [
     ['Rata hipoteczna', 22, 'mortgage'],
@@ -80,7 +80,7 @@ export function actualForMonth(grid, splits, period) {
     phone:{value:recorded('paid', [/^- kredyt iphone 17 pro$/])},
     retirement:{value:recorded('settled', [/^emerytura - ikze seba$/, /^emerytura - ikze ewa$/])},
     children:{value:recorded('settled', [/^kapitał na start dzieci - etf julka$/, /^kapitał na start dzieci - etf olek$/, /^kapitał na start dzieci - xtb etf po połowie$/])},
-    moving:{value:recorded('settled', [/^fundusz na przeprowadzkę$/])}
+    generalSavings:{value:recorded('settled', [/^odłożono na oszczędności$/])}
   };
 }
 
