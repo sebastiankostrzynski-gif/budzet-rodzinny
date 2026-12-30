@@ -1828,19 +1828,58 @@
     }
     return result;
   }
-  async function markSettledRedemptions(rows) {
+  // A durable redemption receipt is authoritative; never recreate a posted bond payout as ordinary income.
+  function applyRedemptionReceipts(rows, receipts, movements, notices) {
+    const bankId = value => String(value || '').replace(/^bank-n26\|/, '');
+    const identifiers = b => ['external-mail|' + b[1], bankId(b[7]), 'bank-n26|' + bankId(b[7])].filter(k => k && k !== 'bank-n26|');
+    for (const row of rows) {
+      const keys = [row.key, ...(row.incomeAliases || [])];
+      const matches = receipts.filter(b => b[1] && keys.some(k => identifiers(b).includes(k)));
+      if (!matches.length) continue;
+      const b = matches[0], id = b[1], bank = bankId(b[7]), date = r2Day(b[2]), cents = b[6];
+      const ms = movements.filter(m => m[0] === id || (bank && bankId(m[4]) === bank));
+      const ns = notices.filter(n => n[0] === id || (bank && n[13] === 'POTWIERDZONE W API' && bankId(n[14]) === bank));
+      const m = ms[0], n = ns[0];
+      if (matches.length !== 1 || !/^BOND\|/.test(b[0]) || !/^[a-f0-9]{16}$/.test(id) ||
+          !/\|\d{4}-\d{2}-\d{2}\/[^/]+\/[^/]+$/.test(bank) || b[8] !== 'ROZLICZONY' ||
+          !String(b[9] || '').startsWith('Wykonanie ' + date.slice(0,4) + '!') || !date || b[3] !== date.slice(0,7) ||
+          !Number.isSafeInteger(cents) || cents <= 0 || row.date !== date || row.amountCents !== cents ||
+          row.account !== 'R2' || (row.currency || 'PLN') !== 'PLN' || row.incomeLinkPending ||
+          ms.length !== 1 || m[0] !== id || r2Day(m[1]) !== date || m[2] !== 'CRDT' || m[3] !== cents || bankId(m[4]) !== bank ||
+          ns.length !== 1 || n[0] !== id || r2Day(n[2]) !== date || n[3] !== 'RACHUNEK' || n[4] !== 'CRDT' ||
+          n[5] !== 'R2' || n[6] !== cents || n[7] !== 'PLN' || n[13] !== 'POTWIERDZONE W API' ||
+          bankId(n[14]) !== bank || n[15] !== id) {
+        row.incomeLinkPending = true;
+        continue;
+      }
+      row.settledRedemption = true;
+    }
+  }
+  async function markSettledRedemptions(rows, movements, notices) {
     const candidates = rows.filter(row => !row.decision && row.account === 'R2' &&
       (row.currency || 'PLN') === 'PLN' && row.amountCents > 0 &&
       /BIURO MAKLERSKIE PKO/i.test(row.merchant || '') && /^\d{4}-\d{2}-\d{2}$/.test(row.date));
     if (!candidates.length) return;
-    const years = [...new Set(candidates.map(row => row.date.slice(0,4)))];
+    let receipts;
+    try {
+      const ledger = await queueSheets(encodeURIComponent("'Wykupy obligacji TEST'!A2:M")+'?valueRenderOption=UNFORMATTED_VALUE');
+      receipts = ledger.values || [];
+    } catch (error) {
+      // Fail closed on a ledger read error rather than permitting duplicate assignment.
+      for (const row of candidates) row.incomeLinkPending = true;
+      return;
+    }
+    applyRedemptionReceipts(candidates, receipts, movements, notices);
+    const legacy = candidates.filter(row => !row.settledRedemption && !row.incomeLinkPending);
+    if (!legacy.length) return;
+    const years = [...new Set(legacy.map(row => row.date.slice(0,4)))];
     const query = new URLSearchParams({fields:'sheets(properties(title),data(rowData(values(effectiveValue,note))))'});
     for (const year of years) query.append('ranges', "'Wykonanie " + year + "'!A37:N37");
     const ledger = await portfolioRequest('?' + query);
     for (const sheet of ledger.sheets || []) {
       const cells = sheet.data?.[0]?.rowData?.[0]?.values || [];
       if (cells[0]?.effectiveValue?.stringValue !== 'Wykup obligacji') continue;
-      for (const row of candidates) {
+      for (const row of legacy) {
         if (sheet.properties.title !== 'Wykonanie ' + row.date.slice(0,4)) continue;
         const cell = cells[Number(row.date.slice(5,7)) + 1];
         if (!(cell?.effectiveValue?.numberValue < 0) || !cell.note) continue;
@@ -3061,7 +3100,7 @@
       data.income.rows=mergeMailIncome(data.income,{notices:notices.values || [],movements:sourceMovements,
         receipts:incomeLedger.values || [],months:operationMonths(data),technical,salaryMarkers},incomeCommands,r2Day);
       for(const row of data.income.rows) if(identifyTradeTransfer(row,transfers,true)) row.tradeTransfer=true;
-      await markSettledRedemptions(data.income.rows);
+      await markSettledRedemptions(data.income.rows, sourceMovements, notices.values || []);
       data.income.rows = [...fxRows.filter(r=>r.type==='Wpływ'),
         ...mergeCardCredits(reconcileIncomeRows(data.income.rows, incomeCommands),credits || [])];
     }
