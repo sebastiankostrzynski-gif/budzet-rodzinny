@@ -71,7 +71,7 @@ function renderChoices(data){
  setOptions($('category'),[['','Wybierz kategorię'],...Array.from(new Set([feeSheet,...data.expenseSheets])).map(x=>[x,x.replace(/^T\d+\s+/, '')]) ]);if(previousCategory===feeSheet||data.expenseSheets.includes(previousCategory))$('category').value=previousCategory;renderControls();
 }
 function renderState(data, keepForm=false){
- if(lastExpense && data.rows.some(r=>r.id===lastExpense.id)){lastExpense.phase='confirmed';rememberReceipt();}
+ if(lastExpense && data.rows.some(r=>r.id===lastExpense.id && r.kind==='WYDATEK' && r.budgetStatus==='POSTED_TEST_BUDGET' && !r.cancelled)){lastExpense.phase='confirmed';rememberReceipt();}
  window.parent.manualExpenses?.reconcile(window,data.rows);renderManualProgress();
  state=data;$('balances').replaceChildren();let heading=document.createElement('h2');heading.textContent='Salda kont';$('balances').append(heading);data.accounts.forEach(a=>{let p=document.createElement('p');p.textContent=a.name+' · BO '+(a.openingDate||'—')+': '+(a.openingCents==null?'uzupełnij saldo początkowe':money(a.openingCents))+' · saldo bieżące: '+(a.balanceCents==null?'brak BO':money(a.balanceCents));$('balances').append(p);});
  if(data.daily&&data.daily.length){let control=$('asOf'),previous=control.value;control.min=data.daily[0].date;control.max=data.daily.at(-1).date;control.value=previous>=control.min&&previous<=control.max?previous:control.max;renderAsOf();}
@@ -238,9 +238,16 @@ function scheduleLedgerRefresh(){
  ledgerRefresh=setTimeout(()=>{
    if(busy){scheduleLedgerRefresh();return;}
    const version=++readVersion;
+   $('msg').textContent='Zapis potwierdzony. Aktualizuję salda i historię…';
    google.script.run.withSuccessHandler(data=>{
-     if(version===readVersion)renderState(data,true);
-   }).withFailureHandler(()=>{}).krGetDEV();
+     if(version!==readVersion)return;
+     try{
+       renderState(data,true);
+       $('msg').textContent='Dane rejestru z '+new Date(data.manualAsOf || Date.now()).toLocaleString('pl-PL')+'.';
+     }catch(e){$('msg').textContent='Nie udało się wyświetlić aktualnych sald. Wybierz „Odśwież”.';}
+   }).withFailureHandler(()=>{
+     if(version===readVersion)$('msg').textContent='Zapis potwierdzony, ale odczyt sald się nie udał. Widoczne salda mogą być nieaktualne. Wybierz „Odśwież”.';
+   }).krGetDEV();
  },500);
 }
 window.parent.addEventListener('budget-manual-confirmed',scheduleLedgerRefresh);
