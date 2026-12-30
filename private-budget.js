@@ -570,6 +570,36 @@
     return Number.isFinite(mine) && Number.isFinite(family) && Math.round((mine+family)*100)===Math.round(total*100)
       ? [mine,family,total] : [null,null,total];
   }
+  function ledgerCardLimit(execution,closing,card){
+    const atBank=card[0]?.[0]==='Data salda z aplikacji banku' ? r2Day(card[0][1]) : '';
+    const bankDebt=card[1]?.[0]==='Wykorzystanie karty wg banku' ? card[1][1] : null;
+    const matches=closing.filter(row=>atBank && r2Day(row[0])===atBank && row[1]==='Karta kredytowa – dostępny limit' && row[2]==='PLN');
+    const bankAvailable=matches.length===1 ? matches[0][3] : null;
+    const debts=execution.filter(row=>row[0]==='karta kredytowa');
+    const currentDebt=debts.length===1 ? debts[0][1] : null;
+    return [bankAvailable,bankDebt,currentDebt].every(Number.isFinite) ? Math.round((bankAvailable-bankDebt+currentDebt)*100)/100:null;
+  }
+  // The assignment panel needs the card comparison only, not the complete
+  // wallet/Trade Republic portfolio. Use one read and the identical ledger formula.
+  async function readCardControl(){
+    const issued=token;
+    requireSheetSession(issued);
+    if(window.budgetViewerRole!=='owner')throw Error('Sesja niedostępna.');
+    return shareRead('card-control|'+issued,async()=>{
+      const now=Date.now(),year=settlementPeriod().slice(0,4);
+      const [execution,closing,card,checkpoint,messages,balances,controls,refunds,repayments,trade,settlements,owner]=await walletRanges([
+        "'Wykonanie "+year+"'!T1:Y60","'Zamknięcia rachunków'!A2:D","'Automat karty DEV'!A3:B4",
+        ...walletEvidenceRanges.slice(0,8),walletEvidenceRanges[walletEvidenceRanges.length-1]
+      ]);
+      requireSheetSession(issued);
+      const verified=WalletEvidence.canonicalNotices(messages.map((row,i)=>[...Array.from({length:12},(_,k)=>row[k]),...(balances[i]||[])]));
+      const sources={messages:verified.rows,balances:verified.rows.map(r=>r.slice(12)),conflictAccounts:verified.accounts,controls,refunds,repayments,trade,settlements};
+      const api=WalletEvidence.checkpoint(checkpoint,now);
+      const receipt=WalletEvidence.ownerReceipt(owner,'R1',now);
+      const bank=receipt&&(!api||receipt.at>api.at)?receipt:api;
+      return WalletEvidence.cardComparison(ledgerCardLimit(execution,closing,card),bank,sources,now);
+    });
+  }
   async function readWorkbookWallet(now) {
     if(window.budgetViewerRole!=='owner'||!token||Date.now()>=expires)throw Error('Sesja niedostępna.');
     const session=token;
@@ -594,10 +624,7 @@
     const monthName=portfolioMonths[month-1];
     const monthSavings=savings.filter(row=>row[5]===monthName);
     const cardName='Karta kredytowa – dostępny limit';
-    const atBank=card[0]?.[0]==='Data salda z aplikacji banku' ? r2Day(card[0][1]) : '';
-    const bankDebt=card[1]?.[0]==='Wykorzystanie karty wg banku' ? card[1][1] : null;
-    const bankAvailable=closed(atBank,cardName,'PLN'),currentDebt=amountFor('karta kredytowa');
-    const available=[bankAvailable,bankDebt,currentDebt].every(Number.isFinite) ? bankAvailable-bankDebt+currentDebt : null;
+    const available=ledgerCardLimit(execution,closing,card);
     const entry=(name,amount,openingName=name)=>{
       const opening=closed(openingDay,openingName,'PLN');
       if(opening!==null){
@@ -889,21 +916,62 @@
     task.catch(()=>{if(archiveRead===task)archiveRead=null;});
     return task;
   };
-  async function portfolioRequest(path, options = {}) {
-    if (window.budgetViewerRole !== 'owner' || !token || Date.now() >= expires)
-      throw Error('Zaloguj się ponownie jako właściciel budżetu.');
-    const response = await fetch('https://sheets.googleapis.com/v4/spreadsheets/'+testFileId+path, {
-      ...options,cache:'no-store',redirect:'error',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'}
-    });
-    if (!response.ok) {
-      const error=Error('Nie udało się połączyć z arkuszem ('+response.status+').');
-      error.status=response.status;
-      const retryAfter=response.headers.get('Retry-After');
-      if (retryAfter) error.retryAfterMs=/^\d+$/.test(retryAfter)
-        ? Number(retryAfter)*1000 : Math.max(0,Date.parse(retryAfter)-Date.now()) || 0;
-      throw error;
+  // A Sheets read uses the same session-expiry handling as Apps Script RPC.
+  // Never resend mutations; retry only one transient network/5xx READ.
+  function requireSheetSession(issued){
+    if(issued!==token)throw Error('Sesja zmieniła się. Odśwież budżet.');
+    if(!issued || Date.now()>=expires){
+      token='';expires=0;clearSession();
+      if(gate.hidden)lock('Sesja wygasła. Zaloguj się ponownie.');
+      const error=Error('Sesja wygasła. Zaloguj się ponownie.');error.status=401;throw error;
     }
-    return response.json();
+  }
+  let sheetCooldownSession='',sheetCooldownUntil=0;
+  async function sheetRequest(url,options={}){
+    const issued=token,read=!options.method||options.method==='GET';
+    requireSheetSession(issued);
+    for(let attempt=0;;attempt++){
+      requireSheetSession(issued);
+      if(read&&sheetCooldownSession===issued&&Date.now()<sheetCooldownUntil){
+        const error=Error('Google chwilowo ogranicza odczyty. Spróbuj za minutę.');
+        error.status=429;error.retryAfterMs=sheetCooldownUntil-Date.now();throw error;
+      }
+      let response;
+      try{
+        response=await fetch(url,{...options,cache:'no-store',redirect:'error',
+          headers:{Authorization:'Bearer '+issued,'Content-Type':'application/json'}});
+      }catch(error){
+        if(!read||attempt||options.signal?.aborted||!navigator.onLine||!(error instanceof TypeError))throw error;
+        await new Promise(resolve=>setTimeout(resolve,900));continue;
+      }
+      if(response.status===401 && issued===token){
+        token='';expires=0;clearSession();
+        if(gate.hidden)lock('Sesja wygasła. Zaloguj się ponownie.');
+      }
+      if(!response.ok){
+        const error=Error('Nie udało się połączyć z arkuszem (HTTP '+response.status+').');
+        error.status=response.status;
+        const retryAfter=response.headers.get('Retry-After');
+        if(retryAfter)error.retryAfterMs=/^\d+$/.test(retryAfter)
+          ? Number(retryAfter)*1000 : Math.max(0,Date.parse(retryAfter)-Date.now())||0;
+        if(read&&response.status===429&&issued===token){
+          sheetCooldownSession=issued;
+          sheetCooldownUntil=Math.max(sheetCooldownUntil,Date.now()+Math.max(60000,error.retryAfterMs||0));
+        }
+        if(read&&!attempt&&!options.signal?.aborted&&[502,503,504].includes(response.status)&&!(error.retryAfterMs>1500)){
+          await new Promise(resolve=>setTimeout(resolve,Math.max(900,error.retryAfterMs||0)));continue;
+        }
+        throw error;
+      }
+      if(read)requireSheetSession(issued);
+      const result=await response.json();
+      if(read)requireSheetSession(issued);
+      return result;
+    }
+  }
+  async function portfolioRequest(path, options = {}) {
+    if(window.budgetViewerRole!=='owner')throw Error('Zaloguj się ponownie jako właściciel budżetu.');
+    return sheetRequest('https://sheets.googleapis.com/v4/spreadsheets/'+testFileId+path,options);
   }
 
   // Owner-only, lazy reads. Keep planning separate from transaction writers.
@@ -1315,13 +1383,9 @@
   async function queueSheetsRequestRaw(path, options = {}) {
     const viewerPlanRead = window.budgetViewerRole==='viewer' && (!options.method || options.method==='GET') &&
       path===encodeURIComponent("'Decyzje budżetowe'!A2:B");
-    if ((!viewerPlanRead && window.budgetViewerRole !== 'owner') || !token || Date.now() >= expires)
+    if(!viewerPlanRead && window.budgetViewerRole!=='owner')
       throw Error('Zaloguj się ponownie jako właściciel budżetu.');
-    const response = await fetch('https://sheets.googleapis.com/v4/spreadsheets/' + testFileId + '/values/' + path, {
-      ...options, cache:'no-store', redirect:'error', headers:{Authorization:'Bearer ' + token,'Content-Type':'application/json'}
-    });
-    if (!response.ok) throw Error('Nie udało się połączyć z kolejką (HTTP ' + response.status + ').');
-    return response.json();
+    return sheetRequest('https://sheets.googleapis.com/v4/spreadsheets/'+testFileId+'/values/'+path,options);
   }
   // Compare schedules from the same cutoff. Paid interest belongs to the old cash flow.
   function scheduleSaving(before, after, charged) {
@@ -1995,7 +2059,11 @@
     try{
       const response=await portfolioRequest('/values:batchGet?'+query);
       if(response.valueRanges?.length===ranges.length)return response.valueRanges;
-    }catch{/* Recover independent registers when one range is temporarily unavailable. */}
+    }catch(error){
+      // A missing register can justify individual reads. Network, login and
+      // quota failures cannot; avoid multiplying those failures.
+      if(![400,404].includes(error?.status))throw error;
+    }
     return Promise.all(ranges.map(range=>queueSheets(encodeURIComponent(range)+'?valueRenderOption=UNFORMATTED_VALUE').catch(()=>null)));
   }
   async function verifiedInternalLegs(ranges,notices,trade,bridge,cashAlerts=[],movements=[]){
@@ -4095,7 +4163,6 @@
       button.textContent = 'Odświeżanie…';
       try {
         let resolution,queue=supplied;
-        const cardRead=verifiedWalletRead().then(data=>data.cardControl).catch(()=>null);
         try{
           queue ||= await phoneQueue();
           const candidates=settlementCandidates(queue);
@@ -4129,7 +4196,7 @@
         const pending=resolution.items.reduce((sum,item)=>sum+item.cents,0);
         const transfers=resolution.items.filter(item=>item.kind==='transfer').reduce((sum,item)=>sum+item.cents,0);
         const residual=cents-pending;
-        const card=await cardRead;
+        const card=await readCardControl().catch(()=>null);
         if(!panel.isConnected||dirty)return;
         const cardStatus=card?.status||'unverified';
         const state=residual!==0||cardStatus==='difference'?'difference':resolution.items.length||cardStatus!=='ok'?'pending':'ok';
@@ -4162,10 +4229,11 @@
         const now = new Date();
         time.dateTime = now.toISOString();
         time.textContent = 'Odczyt ' + now.toLocaleString('pl-PL', {day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
-      } catch {
+      } catch(error) {
         panel.dataset.state = 'unknown';
         panel.open = true;
-        title.textContent = 'Nie udało się odświeżyć rozliczenia';
+        title.textContent = error?.status===429?'Google ogranicza odczyty. Spróbuj za minutę':
+          !navigator.onLine?'Brak połączenia. Rozliczenie nieodświeżone':'Nie udało się odświeżyć rozliczenia';
         if (time.dateTime) time.textContent = time.textContent.replace(/^Odczyt /,'Ostatni odczyt ');
       } finally {
         button.disabled = false;
@@ -4916,7 +4984,11 @@
         }catch(e){
           if(seq!==generation || !root.isConnected)return;
           console.warn('Assignment queue refresh failed',e);
-          status.textContent=state?'Nie udało się odświeżyć. Ostatni odczyt: '+new Date(state.stamp).toLocaleString('pl-PL')+'.':'Nie udało się wczytać listy. Wybierz „Odśwież”, aby spróbować ponownie.';
+          const reason=e?.status===429?'Google chwilowo ogranicza odczyty. Spróbuj za minutę.':
+            !navigator.onLine?'Brak połączenia z internetem.':
+            e?.status===401?'Sesja Google wygasła. Zaloguj się ponownie.':'Nie udało się odświeżyć kolejki.';
+          status.textContent=state?reason+' Ostatni odczyt: '+new Date(state.stamp).toLocaleString('pl-PL')+'.':
+            reason+' Wybierz „Odśwież”, aby spróbować ponownie.';
         }
       }
       const onQueueRead=event=>{
