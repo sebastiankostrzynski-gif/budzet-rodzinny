@@ -476,6 +476,22 @@
       const [name,value]=separate[0];
       result.push({name,amount:Number.isFinite(value)?Math.round(value*100)/100:null,currency:'PLN'});
     }
+    // Other existing authorized wallet readers use this function too. The new
+    // account is added only when its private workbook row actually exists.
+    const multiRows=rows.filter(([label])=>/^Erste Multi oszczędnościowe(?: · \d{4})?$/.test(String(label||'')));
+    if(multiRows.length===1){
+      const [label,value]=multiRows[0],name=String(label).split(' · ')[0];
+      const matches=a=>String(a.name).split(' · ')[0]===name && (!a.currency||a.currency==='PLN');
+      const existing=result.findIndex(matches);
+      const item={name:String(label)+' · Saldo według budżetu',amount:Number.isFinite(value)?Math.round(value*100)/100:null,currency:'PLN'};
+      if(existing>=0){
+        result[existing]=item;
+        for(let i=result.length-1;i>existing;i--)if(matches(result[i]))result.splice(i,1);
+      }else{
+        const at=result.findIndex(a=>String(a.name).split(' · ')[0]==='Konto oszczędnościowe');
+        result.splice(at>=0?at+1:result.length,0,item);
+      }
+    }
     for (const name of walletEuroNames.keys()) {
       const native = accounts.find(account => walletEuroName(account.name) === name &&
         account.currency === 'EUR' && Number.isFinite(account.amount));
