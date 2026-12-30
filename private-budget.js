@@ -786,7 +786,9 @@
       if(!displayed.length)throw model.reason||evidence.reason||Error('Brak sald.');
       const partial=model.status!=='fulfilled'||evidence.status!=='fulfilled'||!WalletEvidence.cardSourcesReady(sources)||
         !main||!savings||!bank||displayed.some(row=>!Number.isFinite(row.amount)||row.sourceConflict);
-      return {...data,walletVerified:true,walletPartial:partial,accounts:displayed};
+      const cardModel=accounts.find(row=>/^Karta kredytowa(?:\s+[·–-]|$)/i.test(row.name));
+      const cardControl=WalletEvidence.cardComparison(cardModel?.amount,walletProof.bank,sources,Date.now());
+      return {...data,walletVerified:true,walletPartial:partial,cardControl,accounts:displayed};
     });
   }
   window.budgetRpc = async (method, args, preview) => {
@@ -4093,6 +4095,7 @@
       button.textContent = 'Odświeżanie…';
       try {
         let resolution,queue=supplied;
+        const cardRead=verifiedWalletRead().then(data=>data.cardControl).catch(()=>null);
         try{
           queue ||= await phoneQueue();
           const candidates=settlementCandidates(queue);
@@ -4126,16 +4129,22 @@
         const pending=resolution.items.reduce((sum,item)=>sum+item.cents,0);
         const transfers=resolution.items.filter(item=>item.kind==='transfer').reduce((sum,item)=>sum+item.cents,0);
         const residual=cents-pending;
-        const state=residual!==0?'difference':resolution.items.length?'pending':'ok';
+        const card=await cardRead;
+        if(!panel.isConnected||dirty)return;
+        const cardStatus=card?.status||'unverified';
+        const state=residual!==0||cardStatus==='difference'?'difference':resolution.items.length||cardStatus!=='ok'?'pending':'ok';
         Object.assign(panel.dataset,{raw:cents,explained:pending,assignments:pending-transfers,transfers,residual});
         if(state!==panel.dataset.state)panel.open=state==='difference';
         panel.dataset.state=state;
         const format=n=>(n/100).toLocaleString('pl-PL',{style:'currency',currency:'PLN',useGrouping:true});
-        amount.textContent=format(state==='pending'?Math.abs(pending):residual);
+        amount.textContent=format(residual!==0?residual:cardStatus==='difference'?card.residual:Math.abs(pending));
         const hasTransfer=resolution.items.some(item=>item.kind==='transfer');
         const hasAssignment=resolution.items.some(item=>item.kind!=='transfer');
         const pendingTitle=hasTransfer ? (hasAssignment?'Oczekujące rozliczenie operacji':'Oczekujące potwierdzenie transferu') : 'Oczekujące na przypisanie';
-        title.textContent=state==='difference'?'Różnica do wyjaśnienia':state==='pending'?pendingTitle:'✓ Rozliczenie zgodne';
+        title.textContent=residual!==0?'Różnica budżetu do wyjaśnienia':
+          cardStatus==='difference'?'Budżet zgodny · karta do uzgodnienia':
+          resolution.items.length?pendingTitle:
+          cardStatus!=='ok'?'Budżet zgodny · karta do potwierdzenia':'✓ Rozliczenie zgodne';
         const explanation=panel.querySelector('.u47-explanation');
         explanation.replaceChildren();
         if(resolution.items.length){
@@ -4144,6 +4153,12 @@
           for(const item of resolution.items)line((item.kind==='transfer'?'Transfer własny':item.cents<0?'Wydatek':'Wpływ')+' · '+compactParty(item.label||'R2')+' · '+format(item.cents));
           line('Pozostaje · '+format(residual));
         }
+        const cardLine=text=>{const p=document.createElement('p');p.textContent=text;explanation.append(p);};
+        cardLine('Różnica budżetu: '+format(residual));
+        if(card?.modelCents!=null)cardLine('Karta – limit według alertów i rejestrów: '+format(card.modelCents));
+        if(card?.bankCents!=null)cardLine('Karta – odczyt kontrolny Erste: '+format(card.bankCents)+(Number.isFinite(card.at)?' · '+new Date(card.at).toLocaleString('pl-PL',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit',timeZone:'Europe/Warsaw'}):''));
+        if(card?.residual!=null)cardLine('Różnica karty względem ostatniego odczytu: '+format(card.residual));
+        if(cardStatus==='unverified')cardLine('Kontrola karty wymaga aktualnego potwierdzenia bankowego; saldo z rejestrów nie jest nadpisywane.');
         const now = new Date();
         time.dateTime = now.toISOString();
         time.textContent = 'Odczyt ' + now.toLocaleString('pl-PL', {day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
