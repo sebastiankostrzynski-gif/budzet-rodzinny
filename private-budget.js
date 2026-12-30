@@ -3291,7 +3291,11 @@
       const request=job.request,entry=posted.get(request.id);
       if(!entry || entry.date!==request.date || entry.account!==request.account || entry.cents!==request.cents)continue;
       const latest=storedAssignment(jobKey(job));
-      if(latest?.id===job.id && latest.phase==='error')recordAssignment({...latest,phase:'confirmed',message:''});
+      if(latest?.id===job.id && latest.phase==='error'){
+        recordAssignment({...latest,phase:'confirmed',message:''});
+        window.dispatchEvent(new Event('budget-assignment-saved'));
+        window.dispatchEvent(new Event('budget-manual-confirmed'));
+      }
     }
   }
   function confirmCardAssignments(failed,receipts){
@@ -3653,10 +3657,12 @@
         if(result!=='OK')return;
         job.phase='confirmed';
         lastEditorData=null;
-        window.dispatchEvent(new Event('budget-assignment-saved'));
       }
       recordAssignment(job);
-      if(job.method==='krSaveDEV' && job.phase==='confirmed')window.dispatchEvent(new Event('budget-manual-confirmed'));
+      if(job.phase==='confirmed'){
+        window.dispatchEvent(new Event('budget-assignment-saved'));
+        if(job.method==='krSaveDEV')window.dispatchEvent(new Event('budget-manual-confirmed'));
+      }
     }catch(error){
       // Keep the same receipt across network errors and app restarts.
       if(job.phase==='sending' && /HTTP (400|403|401)\b/.test(error.message)){
@@ -3761,10 +3767,18 @@
       return manualHost(caller)?assignments().filter(j=>j.method==='krSaveDEV'):[];
     },
     reconcile(caller,rows){
-      const ids=new Set(rows.map(r=>r.id));
+      const posted=new Map(rows.filter(r=>r.kind==='WYDATEK' && r.budgetStatus==='POSTED_TEST_BUDGET' && !r.cancelled).map(r=>[r.id,r]));
+      let recovered=false;
       for(const job of this.list(caller)){
-        if(ids.has(job.request.id))localStorage.removeItem(assignmentPrefix+jobKey(job));
+        const row=posted.get(job.request.id);
+        if(!row || row.date!==job.request.date || row.account!==job.request.account || row.cents!==job.request.cents)continue;
+        if(job.phase!=='confirmed'){
+          recordAssignment({...job,phase:'confirmed',message:''});
+          recovered=true;
+        }
+        localStorage.removeItem(assignmentPrefix+jobKey(job));
       }
+      if(recovered)window.dispatchEvent(new Event('budget-assignment-saved'));
     }
   };
   const planReceiptKey='budget-plan-pending-v1';
