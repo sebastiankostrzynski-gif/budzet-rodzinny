@@ -13,7 +13,8 @@ const ctx = vm.createContext({WalletEvidence:require('../wallet-evidence.js'),
   incomeReceiptActive: c => Boolean(c)
 });
 vm.runInContext(section('  function childTransferName(', '  async function markSettledRedemptions('),ctx);
-vm.runInContext(section('  function pendingIncome(', '  const formMethods'),ctx);
+vm.runInContext(section('  function settlementPeriod(', '  function selectTransitForSettlement('),ctx);
+vm.runInContext(section('  function historicalUnconfirmedCredit(', '  const formMethods'),ctx);
 const day='2025-03-08', later='2025-03-10', amount=56.78, cents=5678;
 const mailIn='aaaaaaaaaaaa0001', mailOut='bbbbbbbbbbbb0002', other='cccccccccccc0003';
 const bankIn='bank-n26|fake-account|2025-03-10/10001/1', bankOut='bank-n26|fake-account|2025-03-10/10002/2';

@@ -14,7 +14,8 @@ const context = vm.createContext({WalletEvidence:require('../wallet-evidence.js'
 vm.runInContext(fs.readFileSync('income-reconciliation.js', 'utf8'), context);
 vm.runInContext(between('  function childTransferName(', '  async function markSettledRedemptions('), context);
 vm.runInContext(between('  function assignmentCommands(', '  async function readPhoneQueue('), context);
-vm.runInContext(between('  function pendingIncome(', '  const formMethods'), context);
+vm.runInContext(between('  function settlementPeriod(', '  function selectTransitForSettlement('),context);
+vm.runInContext(between('  function historicalUnconfirmedCredit(', '  const formMethods'), context);
 
 vm.runInContext(between('  function applyCardPostings(', '  async function reconcileExpenseRows('), context);
 const cardId='abcdef0123456789';
@@ -60,7 +61,7 @@ assert.equal(context.reconcileIncomeRows([mail, settled], decision)[0], settled)
 
 // A busy writer can rotate the attempt ID, while the expense ID remains stable.
 const manualForm = fs.readFileSync('manual-entry.html', 'utf8');
-const submitted = {id:'attempt-two', request:{id:'purchase-one'}, phase:'confirmed'};
+const submitted = {id:'attempt-two', request:{id:'purchase-one',kind:'WYDATEK',account:'Gotówka',date:'2026-12-10',cents:100}, phase:'confirmed'};
 const controls = new Map();
 const receipt = {id:'purchase-one',phase:'waiting'};
 const manual = vm.createContext({
@@ -80,14 +81,18 @@ vm.runInContext('window.manualExpenses={'+reconcile, Object.assign(manual,{
 }));
 manual.window.manualExpenses.list=()=>[submitted];
 manual.window.manualExpenses.reconcile(null,[{id:'some-other-purchase'}]);
-manual.window.manualExpenses.reconcile(null,[{id:'purchase-one'}]);
+manual.window.manualExpenses.reconcile(null,[{...submitted.request,budgetStatus:'PENDING'}]);
+assert.deepEqual(removed,[],'unposted expense must retain pending receipt');
+manual.window.manualExpenses.reconcile(null,[{...submitted.request,budgetStatus:'POSTED_TEST_BUDGET',cents:99}]);
+assert.deepEqual(removed,[],'mismatched posting must retain pending receipt');
+manual.window.manualExpenses.reconcile(null,[{...submitted.request,budgetStatus:'POSTED_TEST_BUDGET'}]);
 assert.deepEqual(removed,['saved:manual:purchase-one']);
 
 const request={id:'manual-purchase',kind:'WYDATEK',account:'Rachunek A',date:'2025-03-31',cents:1234};
 const failed={id:'delivery',method:'krSaveDEV',phase:'error',request};
 let current=failed;
-const recovered=vm.createContext({storedAssignment:()=>current,recordAssignment:job=>{current=job;}});
-vm.runInContext(between('  function jobKey(', '  // Freeze the pre-click balance'),recovered);
+const recovered=vm.createContext({window:{dispatchEvent(){}},Event,storedAssignment:()=>current,recordAssignment:job=>{current=job;}});
+vm.runInContext(between('  function jobKey(', '  // Anchor the expense side only'),recovered);
 const entry={...request,budgetStatus:'POSTED_TEST_BUDGET'};
 for(const mismatch of [{id:'other'},{kind:'BO'},{account:'Rachunek B'},{date:'2025-04-01'},{cents:1235},{budgetStatus:'PENDING'}]){
   recovered.confirmPostedManual([failed],[[''],[JSON.stringify({...entry,...mismatch})]]);

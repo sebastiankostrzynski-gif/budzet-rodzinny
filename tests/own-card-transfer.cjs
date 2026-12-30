@@ -12,7 +12,8 @@ function section(start, end) {
 section('  function r2Day(', '  function ikzeAddress(');
 section('  async function incomePaymentMarker(', '  async function freshIncomeTarget(');
 section('  const ownTransferCaption', '  async function reconcileExpenseRows(');
-section('  function pendingIncome(', '  const formMethods');
+section('  function settlementPeriod(', '  function selectTransitForSettlement(');
+section('  function historicalUnconfirmedCredit(', '  const formMethods');
 const card = 'aaaaaaaaaaaa0001', income = 'aaaaaaaaaaaa0002', other = 'aaaaaaaaaaaa0003';
 const day = '2025-04-11', nextDay = '2025-04-12', amount = 67.89, cents = 6789;
 const bank = 'income-account|2025-04-11/101/1', cardBank = 'card-account|2025-04-11/202/2';

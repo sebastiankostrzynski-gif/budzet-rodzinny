@@ -1,5 +1,13 @@
 const assert=require('node:assert/strict');
 const W=require('../wallet-evidence.js');
+// The former bank-first display is now used only as a diagnostic estimate.
+// Exercise the underlying estimate in isolation, separately from the ledger-first UI.
+const fs=require('node:fs'),vm=require('node:vm');
+const diagnostic={module:{exports:{}}};
+const sourceText=fs.readFileSync(require.resolve('../wallet-evidence.js'),'utf8');
+assert(sourceText.includes('return {canonicalNotices,checkpoint,'));
+vm.runInNewContext(sourceText.replace('return {canonicalNotices,checkpoint,','return {cardRow,canonicalNotices,checkpoint,'),diagnostic);
+const estimate=diagnostic.module.exports.cardRow;
 const start='2030-04-18T11:15:00Z',after='2030-04-18T11:16:00Z',now=Date.parse('2030-04-18T11:17:00Z');
 const debit='aaaaaaaaaaaaaaaa',credit='bbbbbbbbbbbbbbbb',pay='cccccccccccccccc';
 const labels=['R1_BANK_API_V1','Zaksięgowane PLN','Dostępne PLN','Limit karty PLN'];
@@ -8,7 +16,7 @@ const day='2030-04-18';
 const card=[debit,after,day,'KARTA','','',753,'PLN'];
 const hold=[debit,'',day,753,'R1','DO PRZYPISANIA'];
 const sources={messages:[card],controls:[hold],refunds:[],repayments:[],balances:[],trade:[],settlements:[]};
-const render=(source,bank=checkpoint)=>W.apply([],[],bank,source,now).find(r=>r.name.startsWith('Karta'));
+const render=(source,bank=checkpoint)=>estimate(bank,source,now);
 assert.equal(W.checkpoint([labels,['2030-04-18T12:15:00Z',-475,400,1000]],now),null);
 assert.equal(W.checkpoint([labels,[start,-475,null,1000]],now),null);
 assert.equal(W.checkpoint([labels,[start,-1475,-400,1000]],now).available,-400);
@@ -48,7 +56,7 @@ assert.equal(render({...sources,messages:[card,alias],controls:[posted,aliasCont
 
 
 const tomorrow=Date.parse('2030-04-19T08:00:00Z');
-const renderLater=(inputs,anchor=checkpoint)=>W.apply([],[],anchor,inputs,tomorrow).find(r=>r.name.startsWith('Karta'));
+const renderLater=(inputs,anchor=checkpoint)=>estimate(anchor,inputs,tomorrow);
 assert.equal(renderLater(sources).amount,392.47);
 const morning=[credit,'2030-04-19T07:50:00Z','2030-04-19','KARTA','','',420,'PLN'];
 const morningControl=[credit,'','2030-04-19',420,'R1','DO PRZYPISANIA'];
@@ -162,3 +170,14 @@ assert.equal(W.canonicalNotices([complete,independent]).rows.length,2);
   assert.equal(row(s,25,{at:Date.parse('2030-04-20T19:30:00Z'),owner:true,cents:2700}).amount,27);
   console.log('PASS: R2 ATM confirmation time, exact reconciliation, duplicate protection and newer bank receipts');
 }
+
+// Current UI must retain the accounting model regardless of the diagnostic estimate.
+const ledgerCard=model=>W.apply([{name:'Karta kredytowa',amount:model}],[],checkpoint,sources,now).find(r=>r.name.startsWith('Karta'));
+assert.equal(ledgerCard(350).amount,350);
+assert.match(ledgerCard(350).name,/Według alertów i rejestrów/);
+assert.match(ledgerCard(350).name,/Różnica do uzgodnienia/);
+assert.equal(ledgerCard(null).amount,null);
+assert.equal(W.cardComparison(400,checkpoint,{...sources,messages:[],controls:[]},now).status,'ok');
+assert.equal(W.cardComparison(350,checkpoint,{...sources,messages:[],controls:[]},now).status,'difference');
+assert.equal(W.cardComparison(350,checkpoint,sources,now).status,'unverified');
+console.log('PASS: ledger-first card model, bank control, and unresolved activity');

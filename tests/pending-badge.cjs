@@ -27,11 +27,12 @@ function fixture(readQueue = async () => snapshot()) {
     Date: class extends Date { static now() { return now; } },
     document: {hidden: false, getElementById: () => badge},
     window: {budgetViewerRole: 'owner', dispatchEvent: e => events.push(e.detail)},
-    CustomEvent: class { constructor(type, {detail}) { this.type = type; this.detail = detail; } },
+    Event, CustomEvent: class { constructor(type, {detail}) { this.type = type; this.detail = detail; } },
     clientView:{opened(){}},token: "session", gate: {hidden: true}, storedAssignment: key => jobs.get(key), phoneQueue: readQueue
   });
   vm.runInContext(read('income-reconciliation.js'), context);
-  vm.runInContext(section('  function pendingIncome(', '  const formMethods'), context);
+  vm.runInContext(section('  function settlementPeriod(', '  function selectTransitForSettlement('),context);
+  vm.runInContext(section('  function historicalUnconfirmedCredit(', '  const formMethods'), context);
   vm.runInContext(section('  function olderQueue(','  async function readPhoneQueue('),context);
   vm.runInContext(controller, context);
   return {badge, jobs, events, refresh: context.refreshExpenseCount};

@@ -2,8 +2,8 @@
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const source=fs.readFileSync('index.html','utf8');
-const start=source.indexOf('function openBalances_() {');
-const end=source.indexOf('function openSavings_(){',start);
+const start=source.indexOf('let walletWriteRevision_=');
+const end=source.indexOf('// The allocation view and the wallet view overlap.',start);
 assert(start>=0&&end>start,'wallet function must be present in published HTML');
 const build=new Function('document','window','navigator','localStorage','setInterval','clearInterval','MutationObserver',
   'setBudgetTab_','privacyButton_','applyAmountPrivacy_','formatPLN','Intl','Date',
@@ -45,10 +45,10 @@ const at=new Date().toISOString();
 const fail=async()=>{throw Error('Network failed')};
 const good=async()=>({accounts,readAt:at,source:'workbook'});
 (async()=>{
-  let t=fixture(fail,good);
+  let t=fixture(async()=>({...await good(),walletPartial:true}),good);
   await settle();
   assert.equal(t.nodes.get('balances-list').children.length,1);
-  assert.match(t.nodes.get('balances-status').textContent,/Odczyt awaryjny.+bez bieżącego potwierdzenia banku/);
+  assert.match(t.nodes.get('balances-status').textContent,/Częściowy odczyt z arkusza/);
   assert(t.events.some(e=>e.status==='PARTIAL'&&e.count===2));
   t=fixture(fail,fail);
   await settle();
@@ -59,5 +59,5 @@ const good=async()=>({accounts,readAt:at,source:'workbook'});
   await settle();
   assert.equal(t.nodes.get('balances-list').children.length,1);
   assert(t.events.some(e=>e.status==='OK'&&e.count===2));
-  console.log('PASS: wallet emergency fallback, retained stale values on reboot, subsequent successful refresh.');
+  console.log('PASS: wallet partial verified read, retained stale values on reboot, subsequent successful refresh.');
 })().catch(err=>{console.error(err);process.exitCode=1;});

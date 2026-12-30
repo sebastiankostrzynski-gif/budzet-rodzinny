@@ -6,12 +6,12 @@ const parts = (a,b) => source.slice(source.indexOf(a), source.indexOf(b,source.i
 const ctx = vm.createContext({Date:class extends Date {
   constructor(...args){super(...(args.length?args:['2026-12-09T08:00:00Z']));}
   static now(){return new this().getTime();}
-}, URLSearchParams, Event, console, storedAssignment: () => null});
+}, URLSearchParams, Event, console, navigator:{onLine:true}, setTimeout, storedAssignment: () => null});
 for (const [a,b] of [
   ['  function r2Day(', '  function ikzeAddress('],
   ['  function uniqueR2Movements(', '  // The signed bank packet'],
   ['  function mergeExternalMailDebits(', '  function mergeR2SplitReceipts('],
-  ['  function pendingIncome(', '  const formMethods'],
+  ['  function historicalUnconfirmedCredit(', '  const formMethods'],
   ['  function pendingExpenses(', '  function showExpenseCount('],
   ['  function settlementCandidates(', '  function mountSettlementControl(']
 ]) vm.runInContext(parts(a,b),ctx);
@@ -156,6 +156,7 @@ function grid(raw,movements,receipts=[],pay='',controlFormula="=U44-(O47-'Automa
     addEventListener(){}
     dispatchEvent(){}
   }
+  ctx.readCardControl=async()=>({status:'ok',modelCents:10000,bankCents:10000,residual:0});
   ctx.window={budgetViewerRole:'owner'};
   ctx.document={createElement:()=>new Node()};
   ctx.phoneQueue=async()=>state;
@@ -169,11 +170,11 @@ function grid(raw,movements,receipts=[],pay='',controlFormula="=U44-(O47-'Automa
   assert.equal(panel.dataset.state,'difference');
   assert.match(panel.querySelector('strong').textContent,/-23,00/);
   assert.match(detail.children[0].textContent,/-50,00/);
-  assert.match(detail.children.at(-1).textContent,/-23,00/);
+  assert(detail.children.some(n=>/Różnica budżetu: -23,00/.test(n.textContent)));
   ctx.portfolioRequest=async()=>grid(-27,moves);
   await panel.querySelector('button').onclick();
   assert.equal(panel.dataset.state,'pending');
-  assert.match(detail.children.at(-1).textContent,/ 0,00/);
+  assert(detail.children.some(n=>/Różnica budżetu: 0,00/.test(n.textContent)));
   ctx.portfolioRequest=async()=>{throw Error('offline');};
   await panel.querySelector('button').onclick();
   assert.equal(panel.dataset.state,'unknown');
@@ -209,6 +210,12 @@ function grid(raw,movements,receipts=[],pay='',controlFormula="=U44-(O47-'Automa
   assert.equal(panel.dataset.transfers,-8800);
   assert.equal(panel.dataset.residual,1234);
   assert.equal(panel.dataset.state,'difference');
+  // A zero settlement residual is not enough if card control differs or is unavailable.
+  ctx.phoneQueue=async()=>ownOnly;ctx.portfolioRequest=async()=>selectGrid(-88);
+  ctx.readCardControl=async()=>({status:'difference',residual:1234,modelCents:11234,bankCents:10000});
+  await panel.querySelector('button').onclick();assert.equal(panel.dataset.residual,0);assert.equal(panel.dataset.state,'difference');
+  ctx.readCardControl=async()=>({status:'unverified'});
+  await panel.querySelector('button').onclick();assert.equal(panel.dataset.state,'pending');
   state.transferEvidence.partial=true;
   assert.equal(ctx.settlementCandidates(state).length,0);
   console.log('Verified source identity, duplicate/conflict handling, signed residuals, and posting races.');

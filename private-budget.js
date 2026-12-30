@@ -796,6 +796,8 @@
       const selectState=WalletEvidence.selectState(sources.select,Date.now());
       const select=WalletEvidence.mainReceipt(sources.messages,sources.balances,Date.now(),selectState?.bank,walletProof.select,'R3');
       if(select && !sources.conflictAccounts?.has('R3'))walletProof.select=select;
+      const multi=WalletEvidence.mainReceipt(sources.messages,sources.balances,Date.now(),null,walletProof.multi,'R5');
+      if(multi && !sources.conflictAccounts?.has('R5'))walletProof.multi=multi;
       // A partial Sheets failure can still supply a bank checkpoint. Preserve previously verified
       // movements for this session and recompute them against the newest available checkpoint.
       let activity=sources;
@@ -803,12 +805,12 @@
       else if(walletProof.activity)activity=walletProof.activity;
       const accounts=data.accounts;
       const sourceRows=[['konto wspólne',accounts.find(row=>/^Konto główne(?: ·|$)/.test(row.name))?.amount]];
-      const displayed=WalletEvidence.apply(accounts,sourceRows,walletProof.bank,activity,Date.now(),main,savings,select);
+      const displayed=WalletEvidence.apply(accounts,sourceRows,walletProof.bank,activity,Date.now(),main,savings,select,multi);
       for(const [id,at] of new Map([...(activity.conflictAccounts||[]),...(sources.conflictAccounts||[])])){
-        const code={R1:['Karta kredytowa',walletProof.bank],R2:['Konto główne',main],R3:['Select',select],R4:['Konto oszczędnościowe',savings]}[id];
+        const code={R1:['Karta kredytowa',walletProof.bank],R2:['Konto główne',main],R3:['Select',select],R4:['Konto oszczędnościowe',savings],R5:['Erste Multi oszczędnościowe',multi]}[id];
         if(!code || (code[1] && code[1].at>at))continue;
         const row=displayed.find(r=>r.name.split(' · ')[0]===code[0]);
-        if(row)Object.assign(row,{name:code[0]+' · Sprzeczne dane alertu bankowego. Saldo wymaga uzgodnienia.',amount:null,sourceConflict:true});
+        if(row)Object.assign(row,{name:code[0]+' · Sprzeczne dane alertu bankowego. Saldo wymaga uzgodnienia.',amount:id==='R5'?row.amount:null,sourceConflict:true});
       }
       if(!displayed.length)throw model.reason||evidence.reason||Error('Brak sald.');
       const partial=model.status!=='fulfilled'||evidence.status!=='fulfilled'||!WalletEvidence.cardSourcesReady(sources)||

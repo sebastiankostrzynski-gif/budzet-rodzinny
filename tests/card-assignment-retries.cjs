@@ -20,7 +20,7 @@ const context=vm.createContext({
   }
 });
 vm.runInContext(section('  async function deliverAssignment(', '  function runAssignment('),context);
-vm.runInContext(section('  function confirmCardAssignments(', '  // Freeze the pre-click balance'),context);
+vm.runInContext(section('  function confirmCardAssignments(', '  // Anchor the expense side only'),context);
 async function retry(){
   job={...failed,row:10,phase:'waiting'};
   reply={status:'ERROR',message:'Kolejka jest zajęta. Spróbuj ponownie.'};

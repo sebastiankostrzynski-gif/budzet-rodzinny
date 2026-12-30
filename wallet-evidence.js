@@ -440,7 +440,7 @@ const WalletEvidence = (() => {
     }
     return {holds,settledAfterReceipt};
   }
-  function apply(accounts,execution,bank,sources,now,receipt=mainReceipt(sources.messages,sources.balances,now),savingsReceipt=mainReceipt(sources.messages,sources.balances,now,null,null,'R4'),selectReceipt) {
+  function apply(accounts,execution,bank,sources,now,receipt=mainReceipt(sources.messages,sources.balances,now),savingsReceipt=mainReceipt(sources.messages,sources.balances,now,null,null,'R4'),selectReceipt,multiReceipt) {
     const result=accounts.slice();
     const main=execution.filter(r=>r[0]==='konto wspólne');
     function replace(matches,row) {
@@ -519,6 +519,25 @@ const WalletEvidence = (() => {
         if(pending)details.push('Wysłano na to konto własny przelew '+pln.format(pending/100)+'. Oczekiwanie na potwierdzenie wpływu');
         replace(isSelect,{...row,name:details.join(' · ')});
       }
+    }
+    // Multi is a separate account. A direct R5 alert verifies the ledger;
+    // neither its balance nor the sender-side R2 alert is a second posting.
+    const isMulti=r=>mainMatch(r) && /^Erste Multi oszczędnościowe(?:\s+·|$)/i.test(r.name);
+    const multi=result.find(isMulti);
+    if(multi){
+      if(multiReceipt===undefined)multiReceipt=mainReceipt(sources.messages,sources.balances,now,null,null,'R5');
+      const details=['Erste Multi oszczędnościowe','Według budżetu'];
+      const conflicted=sources.conflictAccounts?.has('R5') && (sources.conflictAccounts.get('R5') >= (multiReceipt?.at??-Infinity));
+      if(conflicted)details.push('Sprzeczne dane alertu R5 — saldo do uzgodnienia');
+      else if(multiReceipt){
+        details.push('Saldo z alertu Erste: '+pln.format(multiReceipt.cents/100)+', '+dateTime.format(multiReceipt.at));
+        if(multiReceipt.later)details.push('Oczekuje na potwierdzenie późniejszej operacji');
+        else if(Number.isFinite(multi.amount)){
+          const gap=Math.round(multi.amount*100)-multiReceipt.cents;
+          details.push(gap===0?'Zgodne z alertem R5':'Różnica do uzgodnienia: '+pln.format(gap/100));
+        }
+      }else details.push('Oczekuje na bezpośredni alert R5');
+      replace(isMulti,{...multi,name:details.join(' · '),bankAt:multiReceipt?.at,sourceConflict:!!conflicted});
     }
     const card=result.find(isCard);
     // Never use an independent bank snapshot to overwrite the account model.
