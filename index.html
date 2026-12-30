@@ -6259,6 +6259,13 @@ function openAssignments_() {
   window.scrollTo(0,0);
 }
 
+// A confirmed posting invalidates the displayed and persisted wallet snapshot.
+let walletWriteRevision_=0;
+const walletCacheKey_='budget-wallet-last-success-test-v1';
+window.addEventListener('budget-assignment-saved',()=>{
+  walletWriteRevision_++;
+  try{localStorage.removeItem(walletCacheKey_);}catch(_){}
+});
 function openBalances_() {
   window.scrollTo(0,0);
   activeView_='balances';
@@ -6277,7 +6284,7 @@ function openBalances_() {
   const status=document.getElementById('balances-status');
   const list=document.getElementById('balances-list');
   let reading=false,lastRead='',lastStamp='',lastAccounts=[],lastKnown=new Map();
-  const walletCacheKey='budget-wallet-last-success-test-v1';
+  const walletCacheKey=walletCacheKey_;
   function accountKey(row){
     const name=String(row.name).split(/\s+·\s+/);
     return (row.currency||'PLN')+'|'+(name[0]==='Trade Republic'?name.slice(0,2).join(' · '):name[0]);
@@ -6375,14 +6382,15 @@ function openBalances_() {
   async function refresh(){
     if(!status.isConnected || document.hidden || reading)return;
     if(!navigator.onLine){status.textContent='Brak połączenia.'+(lastRead?' Ostatni odczyt z '+lastRead+'.':'');window.budgetPhoneWallet?.(lastAccounts,lastStamp,'OFFLINE',list);return;}
+    const revision=walletWriteRevision_;
     reading=true;refreshButton.disabled=true;
-    status.textContent='Odświeżanie sald…';
+    status.textContent='Odświeżanie sald…'+(lastRead?' Ostatni odczyt: '+lastRead+' (może być nieaktualny).':'');
     try{
       const data=await window.budgetRpc('getAccountBalances',[]);
       const year=Number(new Intl.DateTimeFormat('en',{year:'numeric',timeZone:'Europe/Warsaw'}).format(new Date()));
       const received=window.withWalletEuroBalances && !data.walletVerified && data.source!=='workbook'
         ? await window.withWalletEuroBalances(year,data.accounts) : data.accounts;
-      if(!status.isConnected)return;
+      if(!status.isConnected || revision!==walletWriteRevision_)return;
       if(!Array.isArray(received)||!received.length||!Number.isFinite(Date.parse(data.readAt)))throw Error('Brak sald.');
       const readTime=new Date(data.readAt).toLocaleString('pl-PL');
       const accounts=[],seen=new Set();
@@ -6416,12 +6424,23 @@ function openBalances_() {
       const source=data.source==='workbook'?' z arkusza':'';
       status.textContent=(partial?'Częściowy odczyt':'Odczyt')+source+' · '+readTime+'.';
     }catch(error){
-      if(status.isConnected)window.budgetPhoneWallet?.(lastAccounts,lastStamp,'ERROR',list);
+      if(!status.isConnected || revision!==walletWriteRevision_)return;
+      window.budgetPhoneWallet?.(lastAccounts,lastStamp,'ERROR',list);
       const cause=Number(error?.status)===429?' (limit odczytów)':Number(error?.status)===401?' (wymagane ponowne logowanie)':'';
       if(status.isConnected)status.textContent='Nie udało się odświeżyć sald'+cause+'.'+
         (lastRead?' Pokazuję poprzedni odczyt z '+lastRead+' — to nie są bieżące salda.':' Brak wcześniejszego odczytu na tym urządzeniu.')+' Ponowię odczyt automatycznie.';
-    }finally{reading=false;refreshButton.disabled=false;}
+    }finally{
+      reading=false;refreshButton.disabled=false;
+      if(revision!==walletWriteRevision_ && status.isConnected && !document.hidden)Promise.resolve().then(refresh);
+    }
   }
+  function onWalletWrite(){
+    if(!status.isConnected)return;
+    status.textContent='Przyjęto zmianę. Odświeżam salda…'+(lastRead?' Poprzedni odczyt: '+lastRead+' (nieaktualny).':'');
+    // Defer until other confirmation listeners have invalidated shared reads.
+    Promise.resolve().then(refresh);
+  }
+  window.addEventListener('budget-assignment-saved',onWalletWrite);
   const timer=setInterval(refresh,60000);
   document.addEventListener('visibilitychange',refresh);
   window.addEventListener('online',refresh);
@@ -6430,6 +6449,7 @@ function openBalances_() {
     clearInterval(timer);
     document.removeEventListener('visibilitychange',refresh);
     window.removeEventListener('online',refresh);
+    window.removeEventListener('budget-assignment-saved',onWalletWrite);
     observer.disconnect();
   });
   observer.observe(app,{childList:true});
