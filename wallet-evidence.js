@@ -261,6 +261,31 @@ const WalletEvidence = (() => {
     }
     return {name:'Karta kredytowa · '+details.join(' · '),amount:estimated?activity.estimate:bank.available,bankAt:bank.at};
   }
+  // The ledger/mail model is primary; bank readings are independent evidence only.
+  function cardComparison(model,bank,sources,now) {
+    const modelCents=Number.isFinite(model)?Math.round(model*100):null;
+    const bankCents=Number.isFinite(bank?.available)?Math.round(bank.available*100):null;
+    const at=bank?.at;
+    const activity=bank && cardActivity(bank,sources,now);
+    const later=Boolean(activity && (activity.uncertain || activity.holds.length || activity.credits.length || activity.sent.length || activity.credited.length || activity.posted.length || activity.unresolvedCredits.length));
+    const conflict=(sources.conflictAccounts?.get('R1')??-Infinity)>=(at??-Infinity) && sources.conflictAccounts?.has('R1');
+    const residual=modelCents===null||bankCents===null?null:modelCents-bankCents;
+    const recent=Number.isFinite(at)&&at<=now&&now-at<=86400000;
+    const status=modelCents===null||bankCents===null||!recent||!activity||later||conflict?'unverified':residual!==0?'difference':'ok';
+    return {modelCents,bankCents,at:bankCents===null?null:at,residual,status,later};
+  }
+  function modelCardRow(model,bank,sources,now) {
+    const control=cardComparison(model?.amount,bank,sources,now);
+    const details=['Według alertów i rejestrów'];
+    if(control.bankCents!==null && Number.isFinite(control.at)) {
+      details.push('Kontrola Erste: '+pln.format(control.bankCents/100)+', '+dateTime.format(control.at));
+      if(control.residual!==null && control.residual!==0)details.push('Różnica do uzgodnienia: '+pln.format(control.residual/100));
+      else if(control.status==='ok')details.push('Zgodne z odczytem kontrolnym');
+    }
+    if(control.status==='unverified')details.push('Oczekuje na potwierdzenie kontrolne');
+    if(control.modelCents===null)details.push('Brak odczytu rejestru');
+    return {name:'Karta kredytowa · '+details.join(' · '),amount:control.modelCents===null?null:control.modelCents/100,bankAt:control.at};
+  }
   function mainDay(receipt) { return receipt.owner?dateKey.format(receipt.at):day(receipt.row[2]); }
   function mainReceipt(messages,balances,now,owner,previous,account='R2') {
     if(!Array.isArray(messages)||!Array.isArray(balances)){
@@ -495,13 +520,11 @@ const WalletEvidence = (() => {
         replace(isSelect,{...row,name:details.join(' · ')});
       }
     }
-    if(bank)replace(isCard,cardRow(bank,sources,now));
-    else{
-      const card=result.find(isCard);
-      if(card && !/według budżetu/i.test(card.name))replace(isCard,{...card,name:'Karta kredytowa · dostępne według budżetu'});
-    }
+    const card=result.find(isCard);
+    // Never use an independent bank snapshot to overwrite the account model.
+    if(card||bank)replace(isCard,modelCardRow(card,bank,sources,now));
     return result;
   }
-  return {canonicalNotices,checkpoint,ownerReceipt,mainReceipt,cardSourcesReady,selectState,apply};
+  return {canonicalNotices,checkpoint,ownerReceipt,mainReceipt,cardSourcesReady,selectState,cardComparison,apply};
 })();
 if(typeof module!=='undefined'&&module.exports)module.exports=WalletEvidence;
