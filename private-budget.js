@@ -278,7 +278,7 @@
   const revolutApi = {request:portfolioRequest, cells:creditCells, replace:creditReplace, cents:portfolioCents,
     values:name=>queueSheets(encodeURIComponent(name)+'?valueRenderOption=UNFORMATTED_VALUE')};
 
-  async function openInterestForm(onSaved) {
+  async function openInterestForm(onSaved,onlyAccount=null) {
     const dialog=document.createElement('dialog');
     dialog.className='fx-dialog';
     dialog.setAttribute('aria-label','Odsetki od oszczędności');
@@ -314,12 +314,15 @@
       const slots=[];
       for(const {name,range} of metadata.namedRanges||[]){
         const match=/^OdsetkiNetto_(Erste|Julka|TRRazem)_(\d{4})_(0[1-9]|1[0-2])$/.exec(name);
-        if(!match)continue;
+        if(!match||(onlyAccount&&match[1]!==onlyAccount))continue;
         const split=match[1]==='TRRazem';
         if(range.sheetId!==tabs.get(split?splitTab:'Lokaty i obligacje kr'))continue;
         const row=range.startRowIndex+1;
         slots.push({name,range,key:match[2]+'-'+match[3],account:match[1],split,
           read:split?creditQuote(splitTab)+'!B'+row+':F'+row:name});
+      }
+      if(onlyAccount==='TRRazem'&&!slots.some(s=>s.key==='2026-12'&&s.account==='TRRazem')&&tabs.has(splitTab)){
+        slots.push({name:'TRRazem_2026_12',range:{sheetId:tabs.get(splitTab),startRowIndex:2,endRowIndex:3,startColumnIndex:1,endColumnIndex:2},key:'2026-12',account:'TRRazem',split:true,read:creditQuote(splitTab)+'!B3:F3'});
       }
       if(!slots.length)throw Error('Brak przygotowanego miesiąca do zapisu odsetek.');
       const sheets=await creditCells(slots.map(s=>s.read));
@@ -399,7 +402,7 @@
           (!slot.split || (Number.isFinite(slot.base)&&slot.base>=0&&Number.isFinite(slot.due)&&slot.due>=0));
         amount.value=Number.isFinite(slot?.current)&&slot.current!==0?slot.current.toFixed(2).replace('.',','):'';
         gross.value=tax.value='';
-        entryMode.value=amount.value?'net':'gross';
+        entryMode.value=amount.value||slot?.split?'net':'gross';
         entryMode.disabled=!ready;
         refresh();
       }
@@ -5472,7 +5475,7 @@
         archiveCategory:(month,name)=>archiveCategory(archivePlan,archiveActual,month,name),
         refresh: refreshYearSnapshot, refreshCount:refreshYearCount,
         renderQueue: host => {
-          const opts=()=>({planRows:data.values,decisions:decisionRows,journal:journalRows,legacyReviews,legacyHistory,reconciliation,submit:role==='owner'&&yearLegacyReady?submitYearDecision:null});
+          const opts=()=>({planRows:data.values,decisions:decisionRows,journal:journalRows,legacyReviews,legacyHistory,reconciliation,submit:role==='owner'&&yearLegacyReady?submitYearDecision:null,openTradeInterest:role==='owner'?()=>{if(issued!==token||!sessionValid()||window.budgetViewerRole!=='owner')return;openInterestForm(message=>{const note=document.createElement('p');note.setAttribute('role','status');note.textContent=message;host.prepend(note);refreshYearSnapshot().catch(()=>{});},'TRRazem');}:null});
           const retry=async()=>{await refreshYearSnapshot();return {alerts:alertRows,options:opts()};};
           const loading=document.createElement('section');loading.className='assignment-wrap';loading.textContent='Wczytuję kolejkę i historię…';host.replaceChildren(loading);
           const render=()=>{
