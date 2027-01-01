@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 const source=readFileSync('budget-year-plan.js','utf8')+'\nexport {yearCategoryPicker,yearDecisionForm,historyCorrectionForm};';
-const {yearCategoryPicker,yearDecisionForm,historyCorrectionForm,yearChoices,validYearRequest}=await import('data:text/javascript;base64,'+Buffer.from(source).toString('base64'));
+const {yearCategoryPicker,yearDecisionForm,historyCorrectionForm,yearChoices,yearDetailChoices,yearDetailBooking,readYearDetail,yearDetailGroups,validYearRequest,queueModel}=await import('data:text/javascript;base64,'+Buffer.from(source).toString('base64'));
 // Native select semantics in a lightweight DOM, without bank data or writes.
 class Element {
   constructor(tag,text=''){this.tagName=tag;this.children=[];this.style={};this.attributes={};this._text=text;this._value='';this.checked=false;this.disabled=false;this.hidden=false;}
@@ -59,15 +59,16 @@ form=create();const [split,confirm]=confirms(form);check(split);
 const parents=selects(form,'Kategoria części'),subs=selects(form,'Podkategoria części');
 assert.equal(parents.length,2);
 change(parents[0],'Taniec Julki');change(subs[0],'Stroje');
-change(parents[1],'Transport');assert.equal(subs[1].value,'Transport i samochody');
+change(parents[1],'Transport');assert.equal(subs[1].value,'');change(subs[1],'Paliwo');
 const nums=form.all(x=>x.tagName==='input'&&x.type==='number');input(nums[0],'10');input(nums[1],'8,49');check(confirm);
 req=await send(form);assert(validYearRequest(req,[evt],plan));
 assert.deepEqual(JSON.parse(req[10]).parts.map(p=>[p.category,p.sub,p.cents]),[['Taniec Julki','Stroje',1000],['Transport','Transport i samochody',849]]);
+assert.equal(readYearDetail('Transport','Transport i samochody',JSON.parse(req[10]).parts[1].description).name,'Paliwo');
 // Manual entry uses the same two-stage picker.
 form=create(null);change(select(form,'Wybierz rachunek'),'Gotówka wspólna');
 input(form.all(x=>x.tagName==='input'&&x.type==='date')[0],'2027-01-01');
 input(form.all(x=>x.tagName==='input'&&x.type==='number')[0],'20');input(form.all(x=>x.tagName==='input'&&x.type==='text')[0],'Test');
-pair(form,'Transport');check(confirms(form).at(-1));req=await send(form);assert(validYearRequest(req,[],plan));assert.equal(req[6],'Transport i samochody');
+pair(form,'Transport','Serwis i opony');check(confirms(form).at(-1));req=await send(form);assert(validYearRequest(req,[],plan));assert.equal(req[6],'Transport i samochody');assert.equal(JSON.parse(req[10]).description,'[Serwis i opony] Test');
 // Refunds retain expense categories, ordinary income retains its simple
 // single dropdown and the monthly-interest preset continues to work.
 form=create({...evt,direction:'CRDT'});change(select(form,'Rodzaj operacji'),'ZWROT');pair(form,'Dom i rachunki','Subskrypcje');check(confirms(form).at(-1));req=await send(form);assert.equal(req[4],'ZWROT');assert.equal(req[6],'Subskrypcje');
@@ -79,5 +80,50 @@ const journal=[[],['row1','op1','MAIL|'+key,evt.date,'2027-01','WYDATEK','Taniec
 const edit={...evt,original:'row1',category:'Taniec Julki',sub:'Stroje',originalDescription:'Original'};
 form=root();historyCorrectionForm(form,edit,context([evt],{journal}));
 assert.equal(select(form,'Kategoria').value,'Taniec Julki');assert.equal(select(form,'Podkategoria').value,'Stroje');check(confirms(form)[0]);assert(button(form,'Zapisz korektę').disabled);
-pair(form,'Transport');check(confirms(form)[0]);assert(!button(form,'Zapisz korektę').disabled);await button(form,'Zapisz korektę').onclick();req=submitted.at(-1);assert(validYearRequest(req,[evt],plan,journal));assert.deepEqual(req.slice(3,7),[1849,'KOREKTA','Transport','Transport i samochody']);
-console.log('PASS dependent category picker: filtered choices, one-option shortcut, reset, exact normal/split/manual/refund/income/correction payloads.');
+pair(form,'Transport','Paliwo');check(confirms(form)[0]);assert(!button(form,'Zapisz korektę').disabled);await button(form,'Zapisz korektę').onclick();req=submitted.at(-1);assert(validYearRequest(req,[evt],plan,journal));assert.deepEqual(req.slice(3,7),[1849,'KOREKTA','Transport','Transport i samochody']);assert.equal(JSON.parse(req[10]).description,'[Paliwo] Original');
+
+// Exact 2027 plan labels, without any real amounts or account data.
+const actualPlan=[['Rodzaj / kategoria','Pozycja'],
+  ...['Dom i rachunki','Żywność i chemia','Transport','Dzieci i edukacja','Taniec Julki','Zdrowie, uroda i odzież','Prezenty i uroczystości','Wyjazdy, hobby i wypoczynek','Raty obowiązkowe i polisy','Rezerwa ogólna'].map(c=>['Kategoria',c]),
+  ['Dom i rachunki','Mieszkanie i media'],['Dom i rachunki','Telekomunikacja i subskrypcje'],
+  ['Żywność i chemia','Żywność, jedzenie na mieście i chemia'],['Transport','Transport i samochody'],
+  ['Dzieci i edukacja','Szkoła, opieka, basen i zajęcia Olka'],
+  ['Taniec Julki','Prestige i dodatkowe zajęcia Julki'],['Taniec Julki','Turnieje, warsztaty i przejazdy'],['Taniec Julki','Stroje, wyposażenie i regeneracja'],['Taniec Julki','Prestige · obóz zimowy'],['Taniec Julki','Prestige · obóz letni'],
+  ['Zdrowie, uroda i odzież','Zdrowie, uroda i odzież'],['Prezenty i uroczystości','Prezenty, święta i urodziny'],
+  ['Wyjazdy, hobby i wypoczynek','Rozrywka i hobby w domu'],['Wyjazdy, hobby i wypoczynek','Rodzinny wyjazd zimowy'],['Wyjazdy, hobby i wypoczynek','Rodzinne wakacje letnie'],['Wyjazdy, hobby i wypoczynek','Krótsze wyjazdy rodzinne'],
+  ['Raty obowiązkowe i polisy','Obowiązkowa rata hipoteczna'],['Raty obowiązkowe i polisy','Raty sprzętu'],['Raty obowiązkowe i polisy','Raty za iPhone’a 17 Pro'],['Raty obowiązkowe i polisy','Polisy osobowe'],
+  ['Rezerwa ogólna','Rezerwa na drobne wydatki']];
+const details=yearDetailChoices(actualPlan);
+assert.equal(yearChoices(actualPlan,'DBIT').length,21);
+assert.equal(details.length,54);assert.equal(new Set(details.map(x=>x[0]+'|'+x[1])).size,54);
+for(const pick of details){
+  const b=yearDetailBooking(pick,'Test');
+  const proposed=[key,evt.date,evt.account,1849,'WYDATEK',b.category,b.sub,'TAK','','',JSON.stringify({currency:'PLN',nativeCents:1849,description:b.description})];
+  assert(validYearRequest(proposed,[evt],actualPlan),pick.join(' / '));
+  assert.deepEqual(readYearDetail(b.category,b.sub,b.description).name,pick[1]);
+}
+const sample={...evt,description:'InPost test'};
+form=create(sample,{planRows:actualPlan});
+pair(form,'Rezerwa ogólna');
+assert.deepEqual(options(select(form,'Podkategoria')),['','Przesyłki i poczta','Dokumenty i opłaty urzędowe','Drobne zakupy i usługi','Nieprzewidziane wydatki']);
+check(confirms(form).at(-1));assert(button(form).disabled);
+change(select(form,'Podkategoria'),'Przesyłki i poczta');check(confirms(form).at(-1));req=await send(form);
+assert.deepEqual(req.slice(3,7),[1849,'WYDATEK','Rezerwa ogólna','Rezerwa na drobne wydatki']);assert.equal(JSON.parse(req[10]).description,'[Przesyłki i poczta] InPost test');
+const header=['ID wiersza','ID operacji','ID źródła','Data operacji ISO','Miesiąc','Typ','Kategoria','Podkategoria','Z rachunku','Na rachunek','Grosze','Stan','Kontrola','Kwota zdarzenia gr','Dane operacji JSON'];
+const posted=[header,['r','op','MAIL|'+key,evt.date,'2027-01','WYDATEK',req[5],req[6],evt.account,'',1849,'ZAKSIĘGOWANO','OK',1849,req[10]]];
+const model=queueModel([], {journal:posted,decisions});
+assert.equal(model.history[0].detailName,'Przesyłki i poczta');assert.equal(model.history[0].description,'InPost test');
+form=root(); historyCorrectionForm(form,model.history[0],context([evt],{planRows:actualPlan,journal:posted}));
+assert.equal(select(form,'Podkategoria').value,'Przesyłki i poczta');check(confirms(form)[0]);assert(button(form,'Zapisz korektę').disabled,'reopening must not create another booking');
+pair(form,'Rezerwa ogólna','Drobne zakupy i usługi');check(confirms(form)[0]);
+assert(!button(form,'Zapisz korektę').disabled);await button(form,'Zapisz korektę').onclick();req=submitted.at(-1);
+assert.equal(req[6],'Rezerwa na drobne wydatki');assert.equal(JSON.parse(req[10]).description,'[Drobne zakupy i usługi] InPost test');
+const groups=yearDetailGroups('Rezerwa ogólna','Rezerwa na drobne wydatki',[
+  {amount:18.49,originalDescription:'[Przesyłki i poczta] InPost test'},
+  {amount:-3.49,originalDescription:'[Przesyłki i poczta] Zwrot'},
+  {amount:2.5,originalDescription:'[Drobne zakupy i usługi] usługa'},
+  {amount:8,originalDescription:'Stary wydatek'}
+]);
+assert.deepEqual(groups.map(g=>g.execution),[15,0,2.5,0,8]);assert.equal(groups.at(-1).legacy,true);
+assert(yearDetailGroups('Rezerwa ogólna','Rezerwa na drobne wydatki',[],false).every(g=>g.execution===null));
+console.log('PASS V90: 54 details across 21 unchanged posting buckets; normal/split/manual/refund/income/correction, persisted history, signed breakdown and unclassified legacy values.');

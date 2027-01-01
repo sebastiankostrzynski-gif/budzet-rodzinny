@@ -5847,7 +5847,7 @@ tripsHtml = `
           <span
             class="subcategories-count"
             aria-label="Liczba podkategorii"
-          >${data.loadingDetails ? "…" : data.subcategories ? data.subcategories.length : 0}</span>
+          >${data.loadingDetails ? "…" : data.native2027 ? (data.subcategories||[]).reduce((n,s)=>n+Math.max(1,(s.detailGroups||[]).filter(g=>!g.legacy).length),0) : data.subcategories ? data.subcategories.length : 0}</span>
         </div>
 
 
@@ -5863,9 +5863,20 @@ tripsHtml = `
         const panel=document.getElementById('entry-panel');
         [...panel.querySelectorAll('.subcategory-card')].forEach((card,i)=>{
           const sub=data.subcategories[i];if(!sub)return;
-          if(!data.nativeKnown)return;
+          const groups=sub.detailGroups||[];
+          const rows=entries=>[...entries].sort((a,b)=>b.amount-a.amount).map(r=>'<div class="entry-row"><div><span>'+escapeHtml(r.description)+'</span><small>'+escapeHtml(r.day)+'</small></div><strong>'+formatPLN(r.amount)+'</strong></div>').join('');
           const detail=document.createElement('details');detail.className='entry-subdetails';
-          detail.innerHTML='<summary><span>Zestawienie wydatków</span><span class="entry-chevron" aria-hidden="true">⌄</span></summary><div class="entry-subcontent">'+(sub.entries.length?[...sub.entries].sort((a,b)=>b.amount-a.amount).map(r=>'<div class="entry-row"><div><span>'+escapeHtml(r.description)+'</span><small>'+escapeHtml(r.day)+'</small></div><strong>'+formatPLN(r.amount)+'</strong></div>').join(''):'<p class="entry-muted">Brak zaksięgowanych wydatków.</p>')+'</div>';
+          if(groups.length){
+            // The outer card is the existing shared limit. Child groups show
+            // confirmed actuals; no fictional individual limits are created.
+            detail.open=true;
+            detail.innerHTML='<summary><span>Szczegółowe podkategorie</span><span class="entry-chevron" aria-hidden="true">⌄</span></summary><div class="entry-subcontent">'+groups.map(g=>{
+              const label=escapeHtml(g.name), amount=g.execution==null?'—':formatPLN(g.execution);
+              return g.entries.length?'<details class="entry-group"><summary><span>'+label+'</span><strong>'+amount+'</strong><span class="entry-chevron" aria-hidden="true">⌄</span></summary>'+rows(g.entries)+'</details>':'<div class="entry-row"><span>'+label+'</span><strong>'+amount+'</strong></div>';
+            }).join('')+'</div>';
+          }else if(data.nativeKnown){
+            detail.innerHTML='<summary><span>Zestawienie wydatków</span><span class="entry-chevron" aria-hidden="true">⌄</span></summary><div class="entry-subcontent">'+(sub.entries.length?rows(sub.entries):'<p class="entry-muted">Brak zaksięgowanych wydatków.</p>')+'</div>';
+          }else return;
           card.append(detail);
         });
         if(!data.nativeKnown){const msg=document.createElement('p');msg.className='entry-muted';msg.textContent='Wykonanie niepotwierdzone. Wyświetlamy wyłącznie limity planu.';panel.prepend(msg);}
