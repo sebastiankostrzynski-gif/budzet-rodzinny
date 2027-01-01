@@ -286,7 +286,28 @@ const WalletEvidence = (() => {
     if(control.modelCents===null)details.push('Brak odczytu rejestru');
     return {name:'Karta kredytowa · '+details.join(' · '),amount:control.modelCents===null?null:control.modelCents/100,bankAt:control.at};
   }
-  function mainDay(receipt) { return receipt.owner?dateKey.format(receipt.at):day(receipt.row[2]); }
+  function mainDay(receipt) { return receipt.balanceDay || (receipt.owner?dateKey.format(receipt.at):day(receipt.row[2])); }
+  // Bank notices can arrive in the same second at the turn of a month/year.
+  // Infer the last balance only if exactly two direct savings notices prove
+  // a unique balance chain. Never use this inference to change booking dates.
+  function pairedSavingsBalance(mail,eligible,latest,account) {
+    if(!['R4','R5'].includes(account))return null;
+    const pair=new Map();
+    for(const entry of mail.filter(f=>f.at===latest.at)){
+      const id=entry.row[0],old=pair.get(id);
+      if(old && (old.cents!==entry.cents || JSON.stringify(old.row)!==JSON.stringify(entry.row)))return null;
+      pair.set(id,entry);
+    }
+    if(pair.size!==2)return null;
+    const rows=[...pair.values()],credit=rows.find(f=>f.row[4]==='CRDT'),debit=rows.find(f=>f.row[4]==='DBIT');
+    if(!credit||!debit || !rows.every(f=>eligible.includes(f) && Number.isSafeInteger(f.row[6]) && f.row[6]>0))return null;
+    const days=rows.map(mainDay).sort();
+    const difference=Date.parse(days[1])-Date.parse(days[0]);
+    if(!Number.isFinite(difference) || difference>86400000)return null;
+    if(credit.cents-debit.row[6]!==debit.cents || debit.cents+credit.row[6]===credit.cents)return null;
+    if(eligible.some(f=>f.at===latest.at && !rows.some(r=>r.cents===f.cents)))return null;
+    return {...debit,balanceDay:days[1],pairedSavingsReceipt:true};
+  }
   function mainReceipt(messages,balances,now,owner,previous,account='R2') {
     if(!Array.isArray(messages)||!Array.isArray(balances)){
       return owner && (!previous || owner.at>previous.at) ? owner : previous||null;
@@ -294,14 +315,19 @@ const WalletEvidence = (() => {
     const found=messages.map((row,index)=>({row,cents:balances[index]?.[0],at:instant(row[1])}))
       .filter(({row,cents,at})=>row[3]==='RACHUNEK' && row[5]===account && row[7]==='PLN' &&
         ['CRDT','DBIT'].includes(row[4]) && mailId.test(row[0]) && Number.isSafeInteger(cents) && at<=now);
+    const mail=found.slice();
     if(owner)found.push(owner);
     if(previous)found.push(previous);
     if(!found.length)return null;
     // A late-delivered notification can describe an older balance. Compare banking dates first.
     const eligible=found.filter(f=>/^\d{4}-\d{2}-\d{2}$/.test(mainDay(f)) && mainDay(f)<=dateKey.format(f.at));
     if(!eligible.length)return null;
-    const latest=eligible.reduce((a,b)=>mainDay(a)===mainDay(b) ? (a.at>=b.at?a:b) : (mainDay(a)>mainDay(b)?a:b));
-    if(found.some(f=>f.at===latest.at && f.cents!==latest.cents))return null;
+    let latest=eligible.reduce((a,b)=>mainDay(a)===mainDay(b) ? (a.at>=b.at?a:b) : (mainDay(a)>mainDay(b)?a:b));
+    if(found.some(f=>f.at===latest.at && f.cents!==latest.cents)){
+      const paired=pairedSavingsBalance(mail,eligible,latest,account);
+      if(!paired || found.some(f=>f.at===latest.at && !eligible.includes(f)))return null;
+      latest=paired;
+    }
     const later=(previous?.at===latest.at && previous.later) || messages.some(r=>r[3]==='RACHUNEK' && r[5]===account && r[7]==='PLN' &&
       mailId.test(r[0]) && instant(r[1])>latest.at && instant(r[1])<=now && day(r[2])>=mainDay(latest));
     return {...latest,later};
@@ -537,7 +563,14 @@ const WalletEvidence = (() => {
           details.push(gap===0?'Zgodne z alertem R5':'Różnica do uzgodnienia: '+pln.format(gap/100));
         }
       }else details.push('Oczekuje na bezpośredni alert R5');
-      replace(isMulti,{...multi,name:details.join(' · '),bankAt:multiReceipt?.at,sourceConflict:!!conflicted});
+      // A uniquely proven pair is only a display balance. The ledger amount
+      // remains intact and its difference visible until reconciliation.
+      const showPair=multiReceipt?.pairedSavingsReceipt && !multiReceipt.later && !conflicted;
+      if(showPair){
+        details[1]='Saldo z alertów Erste';
+        if(Number.isFinite(multi.amount))details.push('Saldo w budżecie: '+pln.format(multi.amount));
+      }
+      replace(isMulti,{...multi,amount:showPair?multiReceipt.cents/100:multi.amount,name:details.join(' · '),bankAt:multiReceipt?.at,sourceConflict:!!conflicted});
     }
     const card=result.find(isCard);
     // Never use an independent bank snapshot to overwrite the account model.
