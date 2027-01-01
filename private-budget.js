@@ -4275,8 +4275,11 @@
         activeView_='assignments'; activeCategory_=null; setBudgetTab_('assignments');
         cleanupDetailSticky_();
         const root = document.getElementById('app');
-        root.innerHTML='<section class="assignment-wrap"><h1>Przypisz transakcje</h1><p>Ręczne przypisywanie wstrzymane do potwierdzenia wykonania 2027. Nie dodawaj ponownie operacji z banku.</p><button class="back-button" type="button">Sprawdź dostęp do wykonania</button></section>';
-        root.querySelector('button').onclick=()=>location.reload();
+        if (typeof window.budgetYearFallback.renderQueue==='function') window.budgetYearFallback.renderQueue(root);
+        else {
+          root.innerHTML='<section class="assignment-wrap"><h1>Przypisz transakcje</h1><p>Ręczne przypisywanie wstrzymane do potwierdzenia wykonania 2027. Nie dodawaj ponownie operacji z banku.</p><button class="back-button" type="button">Sprawdź dostęp do wykonania</button></section>';
+          root.querySelector('button').onclick=()=>location.reload();
+        }
         window.scrollTo(0,0);
         return;
       }
@@ -5295,16 +5298,33 @@
       const response = await fetch(url,{headers:{Authorization:'Bearer '+issued},cache:'no-store',credentials:'omit',redirect:'error'});
       if (!response.ok) throw Error('Nie udało się odczytać prywatnego planu 2027.');
       const data = await response.json();
-      const {showYearPlan,monthOfPlan} = await import('./budget-year-plan.js');
+      const {showYearPlan,showYearQueue,monthOfPlan} = await import('./budget-year-plan.js');
       monthOfPlan(data.values,period.year,period.month);
+      // The private execution and mail-control ranges are separate from legacy 2026 accounting.
+      // An unavailable or malformed range is not interpreted as zero.
+      let executionRows=null, alertRows=null;
+      try {
+        const query = new URLSearchParams({valueRenderOption:'UNFORMATTED_VALUE'});
+        query.append('ranges',"'Wykonanie 2027'!A1:N130");
+        query.append('ranges',"'Alerty 2027 – kontrola'!A1:R5000");
+        const reading = await fetch('https://sheets.googleapis.com/v4/spreadsheets/'+testFileId+'/values:batchGet?'+query,
+          {headers:{Authorization:'Bearer '+issued},cache:'no-store',credentials:'omit',redirect:'error'});
+        if(reading.ok){
+          const values=(await reading.json()).valueRanges;
+          if(Array.isArray(values)&&values.length===2){
+            executionRows=values[0].values||null; alertRows=values[1].values||null;
+          }
+        }
+      } catch (_) { /* Plan remains available without fabricated execution. */ }
       if (issued !== token || !sessionValid()) throw Error('Sesja zmieniła się. Otwórz budżet ponownie.');
       if (started && window.budgetViewerRole !== role) { location.reload(); return; }
       window.budgetViewerRole = role;
       rememberAccountHint();
       // Do not seed the live dashboard with fabricated zero values or December actuals.
-      window.budgetYearFallback = { period, archive:false, render: (host, archive) =>
-        showYearPlan(data.values, period, archive, ()=>location.reload(), host) };
-      status.textContent='Plan 2027';
+      window.budgetYearFallback = { period, archive:false,
+        render: (host, archive) => showYearPlan(data.values, period, archive, ()=>location.reload(), host, executionRows, alertRows),
+        renderQueue: host => showYearQueue(alertRows,()=>location.reload(),host,()=>window.showMainDashboard()) };
+      status.textContent='Budżet 2027';
       const alreadyStarted=started;
       startBudgetApp();
       if (alreadyStarted && typeof window.showMainDashboard === 'function') window.showMainDashboard();
