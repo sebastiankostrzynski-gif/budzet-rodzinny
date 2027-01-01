@@ -138,11 +138,11 @@ export function canRequestYear(e){
 }
 // Opening balances stay in the private workbook. Mail balances are authoritative
 // for deposit accounts; journal rows change only accounts without mail balances.
-export function yearWallet(opening,journal,registry,projection,trade=[]){
+export function yearWallet(opening,journal,registry,projection,trade=[],bank=null){
   if(opening?.[0]?.[0]!=='Rachunek'||journal?.[0]?.[0]!=='ID wiersza'||registry?.[0]?.[0]!=='ID Gmail')throw Error('Niekompletny odczyt sald 2027.');
   const names={R1:'Karta kredytowa',R2:'Konto główne',R3:'Select',R4:'Konto oszczędnościowe',R5:'Erste Multi oszczędnościowe','Trade Republic Ewy':'Trade Republic · Ewa','Trade Republic moje':'Trade Republic · moje środki'};
   const amounts=new Map(),notes=new Map(),curr=new Map();
-  for(const [a,c,n,source] of opening.slice(1)){if(!a||!Number.isSafeInteger(n)||amounts.has(a))throw Error('Błąd salda otwarcia.');amounts.set(a,n);curr.set(a,c);notes.set(a,source);}
+  for(const [a,c,n,source] of opening.slice(1)){if(!a||!Number.isSafeInteger(n)||amounts.has(a))throw Error('Błąd salda otwarcia.');amounts.set(a,n);curr.set(a,c);notes.set(a,'Według budżetu · '+source);}
   const events=alertEvidence(projection);if(events===null)throw Error('Brak odczytu alertów.');
   const byId=new Map(events.map(e=>[e.id,e]));
   const unknown=new Set(),seen=new Set(),mailCard=new Set();
@@ -163,7 +163,7 @@ export function yearWallet(opening,journal,registry,projection,trade=[]){
       if(a==='R1'&&(byId.get(source)?.account==='R1'||byId.get(m.peer)?.account==='R1'))continue;
       const n=(curr.get(a)!==m.currency&&sign===1)?m.otherNativeCents:native;
       if(!Number.isSafeInteger(n)||n<=0){unknown.add(a);continue;}
-      amounts.set(a,amounts.get(a)+sign*n);notes.set(a,'Otwarcie 2027 + zaksięgowane operacje');
+      amounts.set(a,amounts.get(a)+sign*n);notes.set(a,'Według budżetu · otwarcie 2027 + zaksięgowane operacje');
     }
   }
   // Resolve multiple notices received at the same instant by their balance chain.
@@ -176,9 +176,15 @@ export function yearWallet(opening,journal,registry,projection,trade=[]){
     if(endpoints.length!==1){unknown.add(a);continue;}
     amounts.set(a,endpoints[0][12]);notes.set(a,'Saldo z maila Erste · '+new Date(time).toISOString().slice(0,10));
   }
-  notes.set('R1','Model: otwarcie 2027 + alerty karty i spłaty; kontrola bankowa osobno');
+  let cardNote='Według budżetu · Oczekuje na potwierdzenie kontrolne';
+  if(Number.isFinite(bank?.available)&&Number.isFinite(bank.at)){
+    const diff=Math.round(amounts.get('R1')-bank.available*100);
+    cardNote+=' · Ostatnia kontrola Erste '+money.format(bank.available)+' ('+new Intl.DateTimeFormat('pl-PL',{dateStyle:'short',timeStyle:'short',timeZone:'Europe/Warsaw'}).format(bank.at)+')';
+    if(diff)cardNote+=' · Różnica do uzgodnienia: '+money.format(diff/100)+' (względem tego odczytu)';
+  }
+  notes.set('R1',cardNote);
   const accounts=[...amounts].map(([a,n])=>({name:(names[a]||a)+' · '+(unknown.has(a)?'Do uzgodnienia':notes.get(a)),amount:unknown.has(a)?null:n/100,currency:curr.get(a)}));
-  if(trade.length>=3){for(const [i,name] of [[0,'Trade Republic · moje środki'],[1,'Trade Republic · środki taty']])accounts.push({name:name+' · wg ostatniej wyceny arkusza',amount:Number.isFinite(trade[i])?trade[i]:null,currency:'PLN'});}
+  if(trade.length>=3){for(const [i,name] of [[0,'Trade Republic · moje środki'],[1,'Trade Republic · środki taty'],[2,'Trade Republic · razem']])accounts.push({name:name+' · Według budżetu · ostatnia wycena arkusza',amount:Number.isFinite(trade[i])?trade[i]:null,currency:'PLN'});}
   return {readAt:new Date().toISOString(),source:'workbook',walletVerified:true,walletPartial:true,accounts,cardControl:null};
 }
 
@@ -305,12 +311,12 @@ export function showYearPlan(rows,current,onArchive,onRetry,host,executionRows,a
   const action=(label,fn)=>{const b=make('button',label);b.type='button';b.onclick=fn;return b;};
   function render(){
     const m=Number(select.value),plan=monthOfPlan(rows,current.year,m),actual=monthOfExecution(executionRows,current.year,m,plan);
-    const isPartial=actual.state==='partial';
+    const isPartial=actual.state==='partial',isEmpty=actual.state==='empty';
     const hero=make('article',undefined,'y-hero');
-    hero.append(make('p','Plan do dyspozycji'),make('strong',fmt(plan.remainder)),make('small','Przed projektem mieszkania · wykonanie potwierdzone osobno poniżej.'));
-    const grid=make('div',undefined,'y-grid');grid.append(tile('Wpływy',actual.income,plan.income),tile('Wydatki',actual.expenses,plan.expenses));
+    hero.append(make('p',isPartial||isEmpty?'Pozostało z zaksięgowanych operacji':'Plan do dyspozycji'),make('strong',fmt(isPartial?actual.income-actual.expenses-actual.allocations:isEmpty?0:plan.remainder)),make('small','Plan przed projektem mieszkania: '+fmt(plan.remainder)));
+    const grid=make('div',undefined,'y-grid');grid.append(tile('Wpływy',isEmpty?0:actual.income,plan.income),tile('Wydatki',isEmpty?0:actual.expenses,plan.expenses));if(isPartial||isEmpty){const a=make('article',undefined,'y-card');a.append(make('p','Rozdysponowano'),make('strong',fmt(isEmpty?0:actual.allocations)));grid.append(a);}
     const note=make('p',actual.state==='error'?'Wykonanie wstrzymane: kontrola dziennika wykazała błąd lub niepełne dane.':
-      isPartial?'Wykonanie częściowe – tylko potwierdzone zapisy dziennika 2027. Nie jest pełnym uzgodnieniem sald.':
+      isPartial?'Wykonanie – potwierdzone zapisy dziennika 2027. Otwarte alerty rozlicz osobno.':isEmpty?'W dzienniku nie ma jeszcze zaksięgowanych operacji tego miesiąca. Otwarte alerty nie są wliczone.':
       'Wykonanie niepotwierdzone. Nie pokazujemy 0 zł ani kwot z grudnia jako wykonania stycznia.','y-note');
     const actions=make('div',undefined,'y-actions');actions.append(action('Odśwież dane',onRetry),action('Grudzień 2026',onArchive));
     const goals=action('Oszczędności i kredyty · plan i wykonanie',()=>{});goals.dataset.monthlyGoals='savings';goals.dataset.period=current.year+'-'+select.value.padStart(2,'0');actions.append(goals);
@@ -319,12 +325,12 @@ export function showYearPlan(rows,current,onArchive,onRetry,host,executionRows,a
     categories.sort((a,b)=>(b.actual?.actual??-1)-(a.actual?.actual??-1)||b.value-a.value);
     for(const c of categories){
       const details=make('details',undefined,'y-category'),summary=make('summary'),title=make('div',undefined,'y-line');
-      title.append(make('span',c.name,'y-category-name'),make('strong',fmt(c.actual?.actual)));
+      title.append(make('span',c.name,'y-category-name'),make('strong',fmt(isEmpty?0:c.actual?.actual)));
       summary.append(title);
       const bar=make('div',undefined,'y-progress'),fill=make('span');
       if(c.actual?.actual!=null&&c.value>0&&!hidden){fill.style.width=Math.max(0,Math.min(100,100*c.actual.actual/c.value))+'%';if(c.actual.actual>c.value)fill.style.background='#b04936';}
-      bar.append(fill);summary.append(make('div','Plan: '+fmt(c.value)+' · '+(c.actual?.actual==null?'wykonanie niepotwierdzone':'Pozostało: '+fmt(c.value-c.actual.actual)),'y-meta'),bar);details.append(summary);
-      for(const l of c.limits){const item=make('div',undefined,'y-detail'),a=c.actual?.limits.find(x=>x.name===l.name)?.actual;item.append(line(l.name,a),make('div','Plan: '+fmt(l.value),'y-meta'));details.append(item);}
+      bar.append(fill);summary.append(make('div','Plan: '+fmt(c.value)+' · '+(isEmpty?'Pozostało: '+fmt(c.value):c.actual?.actual==null?'wykonanie niepotwierdzone':'Pozostało: '+fmt(c.value-c.actual.actual)),'y-meta'),bar);details.append(summary);
+      for(const l of c.limits){const item=make('div',undefined,'y-detail'),a=c.actual?.limits.find(x=>x.name===l.name)?.actual;item.append(line(l.name,isEmpty?0:a),make('div','Plan: '+fmt(l.value),'y-meta'));details.append(item);}
       content.append(details);
     }
     const alerts=alertEvidence(alertRows);
