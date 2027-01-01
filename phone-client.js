@@ -1,7 +1,7 @@
 'use strict';
 
 const BudgetPhoneClient = (() => {
-  const build='fast-v56';
+  const build='fast-v77';
   const calendar = new Intl.DateTimeFormat('en-GB', {timeZone:'Europe/Warsaw', year:'numeric', month:'numeric'});
   function budgetPeriod(date = new Date()) {
     const parts = calendar.formatToParts(date);
@@ -10,20 +10,16 @@ const BudgetPhoneClient = (() => {
       month: Number(parts.find(p => p.type === 'month').value)
     };
   }
-  const expectedShell='budzet-rodzinny-shell-'+build;
   function start({isOwner,canReload,append}) {
     const workers=navigator.serviceWorker;
-    let controller=workers?.controller, shell='', needsReload=false, reloading=false, checking=false, checkedAt=0;
+    let shell='', checking=false, checkedAt=0;
     const session=crypto.randomUUID();
-    const openedYear=budgetPeriod().year;
     let latest, timer, sending=false, previous='', sentAt=0, attemptedAt=0;
     const standalone=navigator.standalone===true || window.matchMedia('(display-mode: standalone)').matches;
     const ios=/iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform==='MacIntel' && navigator.maxTouchPoints>1);
     const client=(ios?'IOS_':'OTHER_')+(standalone?'PWA':'WEB');
-    function safeReload() {
-      if(!needsReload || reloading || document.hidden || !navigator.onLine || !canReload())return;
-      reloading=true;location.reload();
-    }
+    // Never force a reload into an open/authenticated budget. The worker installs
+    // the complete new shell for the next normal launch, independently of data refresh.
     function identify() {
       const current=workers?.controller;
       if(!current)return;
@@ -33,16 +29,12 @@ const BudgetPhoneClient = (() => {
         clearTimeout(close);channel.port1.close();
         if(current!==workers.controller || typeof event.data!=='string' || !/^budzet-rodzinny-shell-[\w-]{1,70}$/.test(event.data))return;
         shell=event.data;
-        needsReload=shell!==expectedShell;
-        safeReload();
       };
       try{current.postMessage('budget-shell-version',[channel.port2]);}catch{clearTimeout(close);channel.port1.close();}
     }
     let registration;
     async function check() {
       if(document.hidden)return;
-      if(budgetPeriod().year!==openedYear)needsReload=true;
-      safeReload();
       if(!workers || !navigator.onLine || checking || Date.now()-checkedAt<60000)return;
       checking=true;checkedAt=Date.now();
       try{
@@ -53,9 +45,7 @@ const BudgetPhoneClient = (() => {
       finally{checking=false;}
     }
     workers?.addEventListener('controllerchange',()=>{
-      const next=workers.controller;
-      if(controller && next!==controller)needsReload=true;
-      controller=next;shell='';identify();
+      shell='';identify();
     });
     document.addEventListener('visibilitychange',check);
     for(const event of ['pageshow','online','focus'])window.addEventListener(event,check);
