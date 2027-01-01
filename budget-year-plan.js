@@ -270,7 +270,7 @@ export function canRequestYear(e){
 }
 // Opening balances stay in the private workbook. Mail balances are authoritative
 // for deposit accounts; journal rows change only accounts without mail balances.
-export function yearWallet(opening,journal,registry,projection,trade=[],bank=null){
+export function yearWallet(opening,journal,registry,projection,trade=[],bank=null,cardEstimate=null){
   if(opening?.[0]?.[0]!=='Rachunek'||journal?.[0]?.[0]!=='ID wiersza'||registry?.[0]?.[0]!=='ID Gmail')throw Error('Niekompletny odczyt sald 2027.');
   const names={R1:'Karta kredytowa',R2:'Konto główne',R3:'Select',R4:'Konto oszczędnościowe',R5:'Erste Multi oszczędnościowe','Trade Republic Ewy':'Trade Republic · Ewa','Trade Republic moje':'Trade Republic · moje środki'};
   const amounts=new Map(),notes=new Map(),curr=new Map();
@@ -310,23 +310,32 @@ export function yearWallet(opening,journal,registry,projection,trade=[],bank=nul
     if(endpoints.length!==1){unknown.add(a);continue;}
     amounts.set(a,endpoints[0][12]);notes.set(a,'Saldo z maila Erste · '+new Date(time).toISOString().slice(0,10));
   }
-  let cardNote='Według budżetu · Oczekuje na potwierdzenie kontrolne';
-  if(Number.isFinite(bank?.available)&&Number.isFinite(bank.at)){
-    const diff=Math.round(amounts.get('R1')-bank.available*100);
-    cardNote+=' · Ostatnia kontrola Erste '+money.format(bank.available)+' ('+new Intl.DateTimeFormat('pl-PL',{dateStyle:'short',timeStyle:'short',timeZone:'Europe/Warsaw'}).format(bank.at)+')';
-    const later=events.some(e=>e.account==='R1'&&Number.isFinite(Date.parse(e.received))&&Date.parse(e.received)>bank.at);
-    if(later)cardNote+=' · Odczyt banku poprzedza nowsze alerty; potrzeba aktualnego salda';
-    else if(diff)cardNote+=' · Różnica do uzgodnienia: '+money.format(diff/100)+' (względem tego odczytu)';
+  const cardModelCents=unknown.has('R1')?null:amounts.get('R1');
+  let cardNote='Według budżetu · Brak potwierdzonego limitu z alertami';
+  if(Number.isSafeInteger(cardEstimate?.cents)){
+    amounts.set('R1',cardEstimate.cents);unknown.delete('R1');
+    const formatAt=t=>new Intl.DateTimeFormat('pl-PL',{dateStyle:'short',timeStyle:'short',timeZone:'Europe/Warsaw'}).format(t);
+    cardNote='Według alertów e-mail · Punkt odniesienia Erste '+money.format(cardEstimate.baseCents/100)+' ('+formatAt(cardEstimate.bankAt)+')';
+    cardNote+=' · Płatności od odczytu: −'+money.format(cardEstimate.debits/100);
+    if(cardEstimate.credits)cardNote+=' · Potwierdzone uznania: +'+money.format(cardEstimate.credits/100);
+    if(cardEstimate.pendingCredits)cardNote+=' · Zwroty/spłaty oczekujące: '+money.format(cardEstimate.pendingCredits/100)+' (nie zwiększają limitu przed potwierdzeniem)';
+    if(cardEstimate.uncertain)cardNote+=' · Część operacji wymaga sprawdzenia; pokazano znane ruchy';
+    if(Number.isSafeInteger(cardModelCents))cardNote+=' · Niezależny model budżetu '+money.format(cardModelCents/100);
+    const gap=cardModelCents===null?null:cardEstimate.cents-cardModelCents;
+    if(gap)cardNote+=' · Różnica modelu budżetu: '+money.format(gap/100);
+    if(Number.isFinite(bank?.at)&&bank.at>cardEstimate.bankAt)cardNote+=' · Nowszy odczyt kontrolny Erste: '+money.format(bank.available)+' ('+formatAt(bank.at)+')';
+  }else if(Number.isFinite(bank?.available)&&Number.isFinite(bank.at)){
+    cardNote+=' · Ostatni odczyt kontrolny Erste '+money.format(bank.available);
   }
   notes.set('R1',cardNote);
   const accounts=[...amounts].map(([a,n])=>({name:(names[a]||a)+' · '+(unknown.has(a)?'Do uzgodnienia':notes.get(a)),amount:unknown.has(a)?null:n/100,currency:curr.get(a)}));
   if(trade.length>=3){for(const [i,name] of [[0,'Trade Republic · moje środki'],[1,'Trade Republic · środki taty'],[2,'Trade Republic · razem']])accounts.push({name:name+' · Według budżetu · ostatnia wycena arkusza',amount:Number.isFinite(trade[i])?trade[i]:null,currency:'PLN'});}
-  return {readAt:new Date().toISOString(),source:'workbook',walletVerified:true,walletPartial:true,accounts,cardControl:null};
+  return {readAt:new Date().toISOString(),source:'workbook',walletVerified:true,walletPartial:true,accounts,cardControl:{modelCents:cardModelCents,mailCents:cardEstimate?.cents??null,bankAt:cardEstimate?.bankAt??null}};
 }
 
 // Read-only evidence comparison. A zero residual is not a successful close
 // while raw controls differ, source evidence is partial or requests remain open.
-export function yearReconciliation(opening,journal,registry,projection,bank,cycle,legacyRaw,legacyReviews=[]){
+export function yearReconciliation(opening,journal,registry,projection,bank,cycle,legacyRaw,legacyReviews=[],cardEstimate=null){
   const wallet=yearWallet(opening,journal,registry,projection,[],bank);
   const model=new Map(opening.slice(1).filter(r=>r[0]&&Number.isSafeInteger(r[2])).map(r=>[r[0],r[2]]));
   const names={R1:'Karta kredytowa',R2:'Konto główne',R3:'Select',R4:'Konto oszczędnościowe',R5:'Erste Multi'};
@@ -363,7 +372,7 @@ export function yearReconciliation(opening,journal,registry,projection,bank,cycl
   const newCardAlert=Number.isFinite(bank?.at)&&cardAlerts?.some(e=>e.account==='R1'&&Number.isFinite(Date.parse(e.received))&&Date.parse(e.received)>bank.at);
   const comparable=Number.isFinite(bank?.at)&&!newCardAlert;
   // Do not net unconfirmed authorizations into a confirmed ledger balance.
-  lines.unshift({account:'R1',label:names.R1,expected:cardModel,observed:available,difference:cardDifference,pending:pendingCard,bankAt:bank?.at??null,comparable,reason:newCardAlert?'Odczyt bankowy starszy niż nowsze alerty karty':''});
+  lines.unshift({account:'R1',label:names.R1,expected:cardModel,observed:available,difference:cardDifference,pending:pendingCard,bankAt:bank?.at??null,mailEstimate:cardEstimate?.cents??null,comparable,reason:newCardAlert?'Odczyt bankowy starszy niż nowsze alerty karty':''});
   const raw=Number.isFinite(legacyRaw)?Math.round(legacyRaw*100):null;
   const state=cycle?.[3]||null;
   return {raw,lines,cycle:state,lastFull:cycle?.[2]||null,readAt:Date.now(),complete:raw!==null&&state==='OK'&&lines.every(r=>r.difference!==null&&r.comparable!==false)};
@@ -707,7 +716,7 @@ export function showYearQueue(alertRows,onRetry,host,onBudget,options={}){
     control.dataset.state=s.state;
     const fmt=v=>v==null?'—':hidden?'•••':money.format(v/100);
     const head=make('summary'),heading=make('span',undefined,'u47-compact-heading');
-    const title=s.ok?'✓ Rozliczenie zgodne':s.hasDifference?'Różnica do uzgodnienia':s.outdated.length?'Oczekiwanie na aktualne saldo banku':s.processing||s.explained.length?'Trwa księgowanie':'Kontrola w toku';
+    const title=s.ok?'✓ Rozliczenie zgodne':s.hasDifference?'Różnica do uzgodnienia':s.outdated.length?'Saldo karty aktualizowane z alertów':s.processing||s.explained.length?'Trwa księgowanie':'Kontrola w toku';
     heading.append(make('span',title,'u47-compact-title'));
     const info=[];
     if(s.ok)info.push(fmt(0));
@@ -734,6 +743,7 @@ export function showYearQueue(alertRows,onRetry,host,onBudget,options={}){
       details.append(make('small','Różnica odpowiada autoryzacjom. Czekają na rozliczenie.'));
     }
     for(const x of s.outdated){
+      if(Number.isSafeInteger(x.mailEstimate))line(x.label+' · limit według alertów',x.mailEstimate);
       line(x.label+' · porównanie ze starszym odczytem',x.difference);
       details.append(make('small','Odczyt bankowy '+new Intl.DateTimeFormat('pl-PL',{dateStyle:'short',timeStyle:'short',timeZone:'Europe/Warsaw'}).format(x.bankAt)+' · '+fmt(x.observed)+'; budżet '+fmt(x.expected)+'. '+(x.reason||'Czekamy na aktualny odczyt.')+'. To nie jest jeszcze potwierdzona różnica.'));
     }

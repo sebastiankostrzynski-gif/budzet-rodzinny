@@ -183,7 +183,7 @@ const WalletEvidence = (() => {
         if(account==='R1' || (kind==='GOTÓWKA' && !account)){
           if(kind==='RACHUNEK' && ['DBIT','CRDT'].includes(direction) &&
              mailId.test(id) && matchingRow(messages,id) && Number.isSafeInteger(cents) && cents>0){
-            if(!seen.has(id))posted.push({amount:(direction==='DBIT'?-1:1)*cents,ref:confirmedBooking(sources.balances?.[index])});
+            if(!seen.has(id))posted.push({amount:(direction==='DBIT'?-1:1)*cents,ref:confirmedBooking(sources.balances?.[index]),received,id,direct:Number.isSafeInteger(row[12])&&day(date)>=dateKey.format(bank.at)&&day(date)<=dateKey.format(received)});
             seen.add(id);
           }else uncertain=true;
         }
@@ -236,12 +236,83 @@ const WalletEvidence = (() => {
       if(p && p.recordedAt>bank.at && p.creditDay>=dateKey.format(bank.at) &&
          !includedCredits.has(p.credit) && !cardCredits.has(p.credit))observedCredits.set(p.credit,p.cents);
     }
+    // A distinct issuer-side mail with a post-operation balance is proof
+    // of an actual movement. Do not count it a second time if a paired
+    // repayment already supplied the very same credit.
+    const directByRef=new Map(),directConflicts=new Set();
+    for(const p of posted){
+      if(!p.direct||cardCredits.has(p.ref))continue;
+      if(!p.ref&&p.amount>0&&[...cardCredits.values(),...observedCredits.values()].some(c=>(c?.cents??c)===p.amount)){uncertain=true;continue;}
+      const key=p.ref||p.id;
+      if(directByRef.has(key)&&directByRef.get(key).amount!==p.amount){directConflicts.add(key);uncertain=true;}
+      else if(!directByRef.has(key))directByRef.set(key,p);
+    }
+    const directPosted=[...directByRef].filter(([key])=>!directConflicts.has(key)).map(([,p])=>p);
     const credited=[...cardCredits.values()].map(p=>p.cents);
     const otherPosted=posted.filter(p=>cardCredits.get(p.ref)?.cents!==p.amount && observedCredits.get(p.ref)!==p.amount).map(p=>p.amount);
     if(otherPosted.length || observedCredits.size)uncertain=true;
     const net=credited.reduce((total,c)=>total+c,0)-holds.reduce((total,h)=>total+h.cents,0);
     const estimate=!uncertain && (holds.length || credited.length) ? (Math.round(bank.available*100)+net)/100:null;
-    return {holds,credits,sent,credited,unresolvedCredits:[...observedCredits.values()],posted:otherPosted,uncertain,estimate};
+    return {holds,credits,sent,credited,directPosted,unresolvedCredits:[...observedCredits.values()],posted:otherPosted,uncertain,estimate};
+  }
+  // The available credit limit is a separate cash-flow estimate, not the
+  // expense journal. Start with a timestamped available limit and apply each
+  // later, evidenced authorization once. API access and category assignment
+  // are not prerequisites for a debit to affect the displayed limit.
+  function cardMailLimit(bank,registry,projection,inputs={},now=Date.now()) {
+    if(!Number.isFinite(bank?.available)||!Number.isFinite(bank?.at)||bank.at>now)return null;
+    const raw=Array.isArray(registry)&&registry[0]?.[0]==='ID Gmail'?registry.slice(1):null;
+    const projected=Array.isArray(projection)&&projection[0]?.[0]==='ID Gmail'&&projection[0]?.[17]==='Data księgowania z maila'?projection.slice(1):null;
+    if(!raw&&!projected)return null;
+    const canonical=canonicalNotices(raw||[]),messages=new Map(canonical.rows.map(r=>[r[0],r.slice()]));
+    const controls=(inputs.controls||[]).map(r=>r.slice()),refunds=(inputs.refunds||[]).map(r=>r.slice());
+    const conflicts=new Set(canonical.conflicts),projectedById=new Map();
+    let partial=!raw||!projected||!cardSourcesReady({...inputs,messages:raw});
+    for(const row of projected||[]){
+      if(row[3]!=='KARTA'||row[5]!=='R1')continue;
+      const id=row[0],t=instant(row[1]),d=day(row[17]);
+      if(Number.isFinite(t)&&t>now)continue;
+      if(!mailId.test(id)||!Number.isFinite(t)||t>now||!/^\d{4}-\d{2}-\d{2}$/.test(d)||row[18]!=='AUTORYZACJA'||
+         row[7]!=='PLN'||!Number.isSafeInteger(row[6])||row[6]<=0||!['DBIT','CRDT'].includes(row[4])){if(!Number.isFinite(t)||t>bank.at)partial=true;continue;}
+      const signature=JSON.stringify([t,d,row[4],row[6],row[7]]);
+      if(projectedById.has(id)&&projectedById.get(id)!==signature){conflicts.add(id);continue;}
+      projectedById.set(id,signature);
+      const old=messages.get(id);
+      if(old&&(instant(old[1])!==t||day(old[2])!==d||old[3]!=='KARTA'||old[6]!==row[6]||old[7]!==row[7]||
+         (old[4]&&old[4]!==row[4])||(old[5]&&old[5]!=='R1'))){conflicts.add(id);continue;}
+      if(conflicts.has(id))continue;
+      const next=old||row.slice(0,16);next[2]=d;next[4]=row[4];next[5]='R1';messages.set(id,next);
+      if(!controls.some(c=>c[0]===id))controls.push([id,row[1],d,row[6],'R1','DO PRZYPISANIA']);
+      // An authorization of a return is not proof the issuer restored the limit.
+      if(row[4]==='CRDT'&&!refunds.some(r=>r[0]===id))refunds.push([id,d,'R1',row[6],row[11]||'','','AUTORYZACJA']);
+      if(row[4]==='DBIT'&&refunds.some(r=>r[0]===id))conflicts.add(id);
+    }
+    // A credit authorization must not be interpreted as a card purchase
+    // while the refund registry or the yearly projection catches up.
+    for(const [id,row] of messages){
+      if(row[3]!=='KARTA')continue;
+      if(row[4]==='CRDT'&&row[5]==='R1'&&!refunds.some(r=>r[0]===id))
+        refunds.push([id,day(row[2]),'R1',row[6],row[11]||'','','AUTORYZACJA']);
+      if(row[4]==='DBIT'&&refunds.some(r=>r[0]===id))conflicts.add(id);
+      if(row[5]&&row[5]!=='R1'&&controls.some(c=>c[0]===id&&c[4]==='R1'))conflicts.add(id);
+    }
+    for(const id of conflicts){
+      const message=messages.get(id),at=instant(message?.[1]);
+      if(!Number.isFinite(at)||at>bank.at)partial=true;
+      messages.delete(id);
+    }
+    const rows=[...messages.values()],sources={messages:rows,balances:rows.map(r=>r.slice(12)),controls,refunds,
+      repayments:inputs.repayments||[],trade:inputs.trade||[],settlements:inputs.settlements||[]};
+    const activity=cardActivity(bank,sources,now);
+    if(!activity)return null;
+    const debits=activity.holds.reduce((sum,h)=>sum+h.cents,0)+activity.directPosted.filter(p=>p.amount<0).reduce((sum,p)=>sum-p.amount,0),credits=activity.credited.reduce((sum,c)=>sum+c,0)+activity.directPosted.filter(p=>p.amount>0).reduce((sum,p)=>sum+p.amount,0);
+    const pendingCredits=activity.credits.reduce((sum,h)=>sum+h.cents,0)+activity.sent.reduce((sum,h)=>sum+h.cents,0);
+    // Verified debits must never be blocked just because a different alert or
+    // an outgoing repayment is still waiting for matching bank evidence.
+    const cents=Math.round(bank.available*100)-debits+credits;
+    return {cents,baseCents:Math.round(bank.available*100),bankAt:bank.at,debits,credits,pendingCredits,
+      count:activity.holds.length,uncertain:partial||activity.uncertain||activity.unresolvedCredits.length>0,
+      latestMailAt:Math.max(bank.at,...activity.holds.map(h=>h.received),...activity.credits.map(h=>h.received),...activity.directPosted.map(p=>p.received))};
   }
   function cardRow(bank,sources,now) {
     const activity=cardActivity(bank,sources,now);
@@ -577,6 +648,7 @@ const WalletEvidence = (() => {
     if(card||bank)replace(isCard,modelCardRow(card,bank,sources,now));
     return result;
   }
-  return {canonicalNotices,checkpoint,ownerReceipt,mainReceipt,cardSourcesReady,selectState,cardComparison,apply};
+  return {canonicalNotices,checkpoint,ownerReceipt,mainReceipt,cardSourcesReady,selectState,cardComparison,cardMailLimit,apply};
 })();
 if(typeof module!=='undefined'&&module.exports)module.exports=WalletEvidence;
+

@@ -6349,7 +6349,7 @@ function openAssignments_() {
 
 // A confirmed posting invalidates the displayed and persisted wallet snapshot.
 let walletWriteRevision_=0;
-const walletCacheKey_='budget-wallet-last-success-test-v1';
+const walletCacheKey_='budget-wallet-last-success-test-v2';
 window.addEventListener('budget-assignment-saved',()=>{
   walletWriteRevision_++;
   try{localStorage.removeItem(walletCacheKey_);}catch(_){}
@@ -6380,6 +6380,7 @@ function openBalances_() {
   const expandedWalletDetails=new Set();
   function walletRowStatus(details,conflict){
     if(conflict || /do uzgodnienia|wymagają uzgodnienia|do sprawdzenia względem/i.test(details))return 'Do uzgodnienia';
+    if(/według alertów e-mail/i.test(details))return /część operacji wymaga sprawdzenia/i.test(details)?'Według alertów · do sprawdzenia':'Według alertów e-mail';
     if(/(?:^| · )Ostatni odczyt \d/i.test(details))return 'Nieaktualne';
     if(/szacowan|szacunek/i.test(details))return 'Szacunkowe';
     if(/oczekuje na|oczekiwanie na/i.test(details))return 'Oczekuje na potwierdzenie';
@@ -6529,7 +6530,7 @@ function openBalances_() {
     Promise.resolve().then(refresh);
   }
   window.addEventListener('budget-assignment-saved',onWalletWrite);
-  const timer=setInterval(refresh,60000);
+  const timer=setInterval(refresh,30000);
   document.addEventListener('visibilitychange',refresh);
   window.addEventListener('online',refresh);
   const observer=new MutationObserver(()=>{

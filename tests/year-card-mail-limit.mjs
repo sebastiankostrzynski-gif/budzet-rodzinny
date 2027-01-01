@@ -1,0 +1,37 @@
+import assert from 'node:assert/strict';
+import {createRequire} from 'node:module';
+import {readFileSync} from 'node:fs';
+const W=createRequire(import.meta.url)('../wallet-evidence.js');
+const {yearWallet}=await import('data:text/javascript;base64,'+Buffer.from(readFileSync('budget-year-plan.js')).toString('base64'));
+const at=Date.parse('2027-01-01T10:00:00Z'),now=Date.parse('2027-01-01T12:00:00Z'),bank={at,available:2000};
+const header=Array(19).fill('');header[0]='ID Gmail';header[17]='Data księgowania z maila';
+const mail=(id,cents,direction='DBIT',time='2027-01-01T10:15:00Z')=>{const r=Array(19).fill('');Object.assign(r,{0:id,1:time,2:'2027-01-01',3:'KARTA',4:direction,5:'R1',6:cents,7:'PLN',11:'Test shop',17:'2027-01-01',18:'AUTORYZACJA'});return r;};
+const a=mail('aaaaaaaaaaaaaaaa',1250),b=mail('bbbbbbbbbbbbbbbb',1250,'DBIT','2027-01-01T10:20:00Z'),refund=mail('cccccccccccccccc',900,'CRDT','2027-01-01T10:30:00Z');
+const raw=r=>{const n=r.slice(0,18);n[4]='';n[5]='';return n;};
+const control=r=>[r[0],r[1],r[2],r[6],'R1','DO PRZYPISANIA'];
+const inputs={controls:[control(a),control(b)],refunds:[],repayments:[],trade:[],settlements:[]};
+const calc=(reg,proj,ins=inputs,checkpoint=bank)=>W.cardMailLimit(checkpoint,[header,...reg],[header,...proj],ins,now);
+let e=calc([raw(a),raw(b)],[a,b]);
+assert.equal(e.cents,197500);assert.equal(e.count,2);assert.equal(e.uncertain,false);
+assert.equal(calc([raw(a),raw(b)],[]).cents,197500,'raw alert and control before projection');
+assert.equal(calc([raw(a)],[a,b],{...inputs,controls:[]}).cents,197500,'validated projection before control');
+assert.equal(calc([raw(a),raw(a),raw(b)],[a,a,b]).cents,197500,'identical duplicate mail deduped');
+const alias='fake|2027-01-01/1/1',aliased=inputs.controls.map(r=>Object.assign(r.slice(),{8:alias}));
+assert.equal(calc([raw(a),raw(b)],[a,b],{...inputs,controls:aliased}).cents,198750,'same bank alias counted once');
+assert.equal(calc([raw(a),raw(b)],[a,b],{...inputs,controls:[Object.assign(control(a),{5:'ANULOWANA'}),control(b)]}).cents,198750);
+assert.equal(calc([raw(a),raw(b)],[a,b],inputs,{at:Date.parse('2027-01-01T10:16:00Z'),available:1987.5}).cents,197500,'new checkpoint includes previous alert');
+const r=calc([raw(a),raw(b),raw(refund)],[a,b,refund]);
+assert.equal(r.cents,197500);assert.equal(r.pendingCredits,900,'refund authorization cannot inflate limit');
+const credit=mail('dddddddddddddddd',3000,'CRDT','2027-01-01T10:45:00Z');credit[3]='RACHUNEK';credit[12]=100000;
+assert.equal(calc([raw(a),raw(b),credit],[a,b,credit]).cents,200500,'issuer-side confirmed incoming mail counted');
+const late=mail('eeeeeeeeeeeeeeee',1000,'DBIT','2027-01-01T09:30:00Z');
+assert.equal(calc([raw(a),raw(b),raw(late)],[a,b,late],{...inputs,controls:[...inputs.controls,control(late)]}).cents,197500);
+const opening=[['Rachunek','Waluta','Saldo gr','Źródło'],['R1','PLN',220000,'otwarcie']];
+const journal=[['ID wiersza']];
+const booked=['row','op','MAIL|'+a[0],'2027-01-01','2027-01','WYDATEK','Kategoria','pod','R1','',a[6],'ZAKSIĘGOWANO','OK',a[6],JSON.stringify({currency:'PLN',nativeCents:a[6]})];
+for(const j of [journal,[...journal,booked]]) {
+  const w=yearWallet(opening,j,[header,raw(a),raw(b)],[header,a,b],[],bank,e);
+  assert.equal(w.accounts[0].amount,1975);assert(w.accounts[0].name.includes('Według alertów e-mail'));
+}
+assert.equal(W.cardMailLimit(null,[header],[header],inputs,now),null);
+console.log('PASS alert-before-assignment, confirmed journal, raw/projection, repeated payments and aliases, cancellation, checkpoint, refund and issuer credit.');

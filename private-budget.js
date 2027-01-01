@@ -769,18 +769,48 @@
   }
   // Read the workbook directly, not through the slower Apps Script bridge. Independently
   // obtain bank evidence; a failed workbook read must not discard a valid bank checkpoint.
+  // The checkpoint is a read of the workbook, never a request to the bank.
+  // Retain a known anchor during the session when a newer API snapshot has
+  // not caught up with mail authorizations. A matching snapshot or an explicit
+  // owner-confirmed receipt can become the new anchor.
+  const yearCardInputRanges=[...walletEvidenceRanges.slice(3,8)];
+  function yearCardInputs(rows){
+    if(!Array.isArray(rows)||rows.length!==yearCardInputRanges.length)return {};
+    const [controls,refunds,repayments,trade,settlements]=rows;
+    return {controls,refunds,repayments,trade,settlements};
+  }
+  let yearCardAnchor=null;
+  function estimateYearCard(bank,registry,projection,inputs,session){
+    const now=Date.now();
+    if(yearCardAnchor?.session!==session)yearCardAnchor=null;
+    let anchor=yearCardAnchor?.bank||bank;
+    if(!anchor)return null;
+    if(bank&&bank.at>anchor.at){
+      const atNew=WalletEvidence.cardMailLimit(anchor,registry,projection,inputs,bank.at);
+      if(bank.owner||atNew?.cents===Math.round(bank.available*100))anchor=bank;
+    }
+    const estimate=WalletEvidence.cardMailLimit(anchor,registry,projection,inputs,now);
+    if(estimate&&Number.isSafeInteger(estimate.cents))yearCardAnchor={session,bank:anchor};
+    return estimate;
+  }
   let walletRetryAt=0,walletRetryError,walletRetrySession;
   async function verifiedWalletRead(){
     const session=token,now=new Date();
     if(!session||Date.now()>=expires||window.budgetViewerRole!=='owner')throw Error('Sesja wygasła.');
     if(window.budgetYearFallback){
       return shareRead('wallet-2027|'+session,async()=>{
-        const [opening,journal,registry,projection]=await walletRanges(["'Otwarcie sald 2027'!A1:D50","'Dziennik 2027'!A1:O","'Rejestr wiadomości Erste TEST'!A1:R","'Zdarzenia 2027'!A1:S"]);
-        const [{yearWallet},trade,controls]=await Promise.all([import('./budget-year-plan.js'),walletTradeBalances("'Lokaty i obligacje kr'!").catch(()=>[]),walletRanges(["'Automat - status dostepu DEV'!H1:K2","'Zamknięcia rachunków'!H1:L"]).catch(()=>[])]);
+        const [main,{yearWallet},trade,controls,inputs]=await Promise.all([
+          walletRanges(["'Otwarcie sald 2027'!A1:D50","'Dziennik 2027'!A1:O","'Rejestr wiadomości Erste TEST'!A1:R","'Zdarzenia 2027'!A1:S"]),
+          import('./budget-year-plan.js'),walletTradeBalances("'Lokaty i obligacje kr'!").catch(()=>[]),
+          walletRanges(["'Automat - status dostepu DEV'!H1:K2","'Zamknięcia rachunków'!H1:L"]).catch(()=>[]),
+          walletRanges(yearCardInputRanges).then(yearCardInputs).catch(()=>({}))
+        ]);
+        const [opening,journal,registry,projection]=main;
         const api=WalletEvidence.checkpoint(controls[0],Date.now()),owner=WalletEvidence.ownerReceipt(controls[1],'R1',Date.now());
         const bank=owner&&(!api||owner.at>api.at)?owner:api;
         requireSheetSession(session);
-        return yearWallet(opening,journal,registry,projection,trade,bank);
+        const estimate=estimateYearCard(bank,registry,projection,inputs,session);
+        return yearWallet(opening,journal,registry,projection,trade,bank,estimate);
       });
     }
     if(walletRetrySession===session && Date.now()<walletRetryAt)throw walletRetryError;
@@ -5404,12 +5434,12 @@
       }
       async function readYearControls(signal){
         const query=new URLSearchParams({valueRenderOption:"UNFORMATTED_VALUE"});
-        for(const r of ["'Otwarcie sald 2027'!A1:D50","'Automat - status dostepu DEV'!H1:K2","'Zamknięcia rachunków'!H1:L","'Wykonanie 2026'!U47","'Kontrola ciągłości'!A1:D8"])query.append("ranges",r);
+        for(const r of ["'Otwarcie sald 2027'!A1:D50","'Automat - status dostepu DEV'!H1:K2","'Zamknięcia rachunków'!H1:L","'Wykonanie 2026'!U47","'Kontrola ciągłości'!A1:D8",...yearCardInputRanges])query.append("ranges",r);
         const rows=(await sheetRequest("https://sheets.googleapis.com/v4/spreadsheets/"+testFileId+"/values:batchGet?"+query,{signal})).valueRanges;
-        if(!Array.isArray(rows)||rows.length!==5)throw Error("Niepełna kontrola sald.");
+        if(!Array.isArray(rows)||rows.length!==5+yearCardInputRanges.length)throw Error("Niepełna kontrola sald.");
         const [opening,checkpoint,receipts,raw,cycle]=rows.map(x=>x.values||[]);
         const api=WalletEvidence.checkpoint(checkpoint,Date.now()),owner=WalletEvidence.ownerReceipt(receipts,"R1",Date.now());
-        return {opening,bank:owner&&(!api||owner.at>api.at)?owner:api,raw:raw[0]?.[0],cycle:cycle.find(r=>r[0]==="BANK")||null};
+        return {opening,bank:owner&&(!api||owner.at>api.at)?owner:api,raw:raw[0]?.[0],cycle:cycle.find(r=>r[0]==="BANK")||null,inputs:yearCardInputs(rows.slice(5).map(x=>x.values||[]))};
       }
       let yearRefreshFlight=null, yearReadAt=Date.now(), yearLegacyReady=false;
       let archiveReadAt=archivePlan&&archiveActual?yearReadAt:0,archiveRefreshFlight=null;
@@ -5493,7 +5523,7 @@
             if(startedAt>=archiveReadAt){archivePlan=ap;archiveActual=aa;priorSalary=previousSalary;archiveReadAt=startedAt;}
             yearLegacyReady=!!legacy; if(legacy){legacyHistory=legacy.history;legacyReviews=legacy.reviews;legacyActive=legacy.active;merchantDescriptions=legacy.descriptions;}
             reconciliation=null;
-            if(controls&&legacy?.registry)try{reconciliation=yearReconciliation(controls.opening,journal,legacy.registry,alerts,controls.bank,controls.cycle,controls.raw,[...legacy.reviews,...legacy.active]);}catch(_){}
+            if(controls&&legacy?.registry)try{reconciliation=yearReconciliation(controls.opening,journal,legacy.registry,alerts,controls.bank,controls.cycle,controls.raw,[...legacy.reviews,...legacy.active],estimateYearCard(controls.bank,legacy.registry,alerts,controls.inputs,issued));}catch(_){}
             yearReadAt=Date.now();fallback.priorSalary=priorSalary;
             paintYearCount(nextQueue,yearLegacyReady);
           }finally{clearTimeout(timer);controller.abort();}
