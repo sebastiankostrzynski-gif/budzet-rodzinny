@@ -273,7 +273,7 @@ export function yearReconciliation(opening,journal,registry,projection,bank,cycl
   const card=balance('R1'),available=Number.isFinite(bank?.available)?Math.round(bank.available*100):null;
   const cardModel=Number.isFinite(card?.amount)?Math.round(card.amount*100):null;
   const pendingMap=new Map();
-  for(const r of legacyReviews)if(isoDay(r.date)?.startsWith('2026-')&&r.reason==='POZA MIGAWKĄ'&&Number.isSafeInteger(r.amountCents)&&r.amountCents>0&&r.gmailMessageId)pendingMap.set(r.gmailMessageId,r.amountCents);
+  for(const r of legacyReviews)if(isoDay(r.date)?.startsWith('2026-')&&['POZA MIGAWKĄ','DO PRZYPISANIA'].includes(r.reason)&&Number.isSafeInteger(r.amountCents)&&r.amountCents>0&&r.gmailMessageId)pendingMap.set(r.gmailMessageId,r.amountCents);
   const pendingCard=[...pendingMap.values()].reduce((a,b)=>a+b,0);
   const cardDifference=available===null||cardModel===null?null:available-cardModel;
   // Do not net unconfirmed authorizations into a confirmed ledger balance.
@@ -417,7 +417,16 @@ export function queueModel(alertRows,options={}){
   const pending=[],review=[],history=[];
   const sourceDescriptions=options.merchantDescriptions;
   const selected=new Set();
+  // Prior-year assignments use the existing 2026 queue, not the 2027 journal.
+  for(const r of options.legacyActive||[]){
+    const id=String(r.key||'').replace(/^alerty24-queue\|/,'');
+    if(!/^[a-f0-9]{16}$/.test(id)||selected.has(id)||used.has(id)||legacyIds.has(id)||!isoDay(r.date)?.startsWith('2026-')||!Number.isSafeInteger(r.amountCents)||r.amountCents<=0)continue;
+    selected.add(id);
+    const item={id,legacyKey:r.key,date:isoDay(r.date),directionUI:'expense',account:'R1',currency:'PLN',cents:r.amountCents,legacy:true,legacyActive:true,description:r.description,displayDescription:merchantDescription(r.description,sourceDescriptions?.get(id)),requested:!!r.requested};
+    if(r.requested||!options.legacyReady)review.push(item);else pending.push(item);
+  }
   for(const e of live){
+    if(selected.has(e.id))continue;
     const request=(decisions||[]).some(r=>String(r[0])===e.id||String(r[10]||'').includes('"peer":"'+e.id+'"'));
     const direction=e.direction==='CRDT'?'income':'expense';
     const item={...e,directionUI:direction,displayDescription:e.conflict?'':merchantDescription(e.description,sourceDescriptions?.get(e.id))};
@@ -570,11 +579,14 @@ export function showYearQueue(alertRows,onRetry,host,onBudget,options={}){
     if(mode==='history'){if(e.category)card.append(make('small',e.category,'y-meta'));card.append(make('small',e.status,'y-meta'));if(e.correctable&&typeof opts.submit==='function')historyCorrectionForm(card,e,opts);return card;}
     if(mode==='pending'){
       const d=make('details');d.style.gridColumn='1/-1';d.append(make('summary','Wybierz kategorię'));
-      yearDecisionForm(d,e,opts);card.append(d);
+      if(e.legacyActive){
+        if(typeof opts.renderLegacyAssignment==='function')opts.renderLegacyAssignment(d,e,()=>b.click());
+        else d.append(make('p','Odśwież kolejkę, aby potwierdzić dostęp do grudnia.','y-meta'));
+      }else yearDecisionForm(d,e,opts);card.append(d);
     }else{
       const reason=e.conflict?'Sprzeczne kopie alertu – do kontroli':e.requested?'Przekazano dyspozycję · w trakcie księgowania':e.legacy?'Autoryzacja z 2026 – oczekuje na rozliczenie':e.date?.startsWith('2026-')?'Operacja z poprzedniego roku – nie przypisuj w 2027':!e.date?'Wymaga ustalenia daty operacji, nie daty odbioru maila':'Wymaga uzgodnienia źródła przed przypisaniem';
       card.append(make('small',reason,'y-meta'));
-      if(e.requested)yearDecisionForm(card,e,opts);
+      if(e.requested&&!e.legacy)yearDecisionForm(card,e,opts);
     }
     return card;
   }

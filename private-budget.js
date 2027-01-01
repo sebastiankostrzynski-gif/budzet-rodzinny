@@ -5325,16 +5325,16 @@
       const batch=Array.isArray(initial?.valueRanges)&&initial.valueRanges.length===8?initial.valueRanges:null;
       const data=batch?.[0]?.values?{values:batch[0].values}:await request(url);
       monthOfPlan(data.values,period.year,period.month);
-      let executionRows=batch?.[1]?.values||null,alertRows=batch?.[2]?.values||null,journalRows=batch?.[3]?.values||null,archivePlan=batch?.[4]?.values||null,archiveActual=batch?.[5]?.values||null,decisionRows=batch?.[7]?.values||null,priorSalary=null,legacyReviews=[],legacyHistory=[],merchantDescriptions=new Map(),reconciliation=null;
+      let executionRows=batch?.[1]?.values||null,alertRows=batch?.[2]?.values||null,journalRows=batch?.[3]?.values||null,archivePlan=batch?.[4]?.values||null,archiveActual=batch?.[5]?.values||null,decisionRows=batch?.[7]?.values||null,priorSalary=null,legacyReviews=[],legacyHistory=[],legacyActive=[],merchantDescriptions=new Map(),reconciliation=null;
       const salary=batch?.[6]?.values||[],v=salary[2]?.[0];
       if(r2Day(salary[0]?.[0]).slice(0,7)==='2026-12'&&Number.isFinite(v)&&v>0&&Math.round(v*100)===Math.round(Number(archiveActual?.[4]?.[13])*100))priorSalary=Math.round(v*100)/100;
 
-      // Only this narrow request writer is enabled in the 2027 fallback. No legacy write route is opened.
+      // 2027 uses its own journal; authenticated 2026 card expenses use the existing guarded assignment queue.
       async function readLegacyQueue(signal){
         const query=new URLSearchParams({valueRenderOption:'UNFORMATTED_VALUE'});
-        for(const r of ["'Kolejka iPhone TEST'!1:1","'Automat karty DEV'!A9:F","'Automat konta R2 DEV'!A2:F","'Księgowania wpływów TEST V4'!A2:F","'Rejestr wiadomości Erste TEST'!A1:R"])query.append('ranges',r);
+        for(const r of ["'Kolejka iPhone TEST'!1:1","'Automat karty DEV'!A9:F","'Automat konta R2 DEV'!A2:F","'Księgowania wpływów TEST V4'!A2:F","'Rejestr wiadomości Erste TEST'!A1:R","'Kolejka iPhone TEST'!A2:D"])query.append('ranges',r);
         const vals=(await sheetRequest('https://sheets.googleapis.com/v4/spreadsheets/'+testFileId+'/values:batchGet?'+query,{signal})).valueRanges;
-        if(!Array.isArray(vals)||vals.length!==5)throw Error('Niepełny odczyt historii.');
+        if(!Array.isArray(vals)||vals.length!==6)throw Error('Niepełny odczyt historii.');
         const [tag,stamp,parts,...chunks]=vals[0].values?.[0]||[];
         if(tag!=='QUEUE_V1'||!Number.isFinite(Date.parse(stamp))||!Number.isInteger(+parts)||+parts<1||chunks.length<+parts)throw Error('Niepełna migawka kolejki.');
         const bytes=Uint8Array.from(atob(chunks.slice(0,+parts).join('')),c=>c.charCodeAt(0));
@@ -5344,7 +5344,12 @@
         const historyIds=new Set(history.map(x=>x.id));
         const descriptions=alertMerchantIndex(vals[4].values);
         const reviews=(snapshot.bridge?.openCardReviews||[]).filter(r=>!historyIds.has(r.gmailMessageId)).map(r=>({...r,description:merchantDescription(descriptions.get(r.gmailMessageId),r.description)||'Zakup kartą'}));
-        return {history,reviews,descriptions,registry:vals[4].values||null};
+        const {byKey}=assignmentCommands(vals[5].values||[]);
+        const active=(snapshot.rows||[]).filter(r=>/^alerty24-queue\|[a-f0-9]{16}$/.test(r.key)&&r.date?.startsWith('2026-')&&r.accountLabel==='R1'&&r.currency==='PLN'&&Number.isSafeInteger(r.amountCents)&&r.amountCents>0&&!r.bridgeArchived&&!r.postedEvidence&&!r.bridgeBlocked&&!r.targetNeedsReview&&r.decision?.action!=='DEFER'&&!historyIds.has(r.key.split('|').pop())&&snapshot.existingRows?.some(t=>t.month===r.date.slice(0,7))).map(r=>{
+          const command=byKey.get(r.key),job=storedAssignment(r.key),id=r.key.split('|').pop();
+          return {key:r.key,gmailMessageId:id,date:r.date,amountCents:r.amountCents,reason:'DO PRZYPISANIA',description:merchantDescription(descriptions.get(id),r.description)||'Zakup kartą',requested:!!r.decision||!!(command&&!/^Błąd/i.test(command.result||''))||!!(job&&job.phase!=='error')};
+        });
+        return {history,reviews,active,descriptions,registry:vals[4].values||null};
       }
       async function readYearControls(signal){
         const query=new URLSearchParams({valueRenderOption:"UNFORMATTED_VALUE"});
@@ -5395,7 +5400,7 @@
             const [plan,execution,alerts,journal,ap,aa,salary,decisions]=rows.map(x=>x.values);
             const v=salary[2]?.[0];
             const previousSalary=r2Day(salary[0]?.[0]).slice(0,7)==='2026-12'&&Number.isFinite(v)&&v>0&&Math.round(v*100)===Math.round(Number(aa?.[4]?.[13])*100)?Math.round(v*100)/100:null;
-            const nextQueue=queueModel(alerts,{journal,decisions,legacyHistory:legacy?.history||legacyHistory,legacyReviews:legacy?.reviews||legacyReviews,merchantDescriptions:legacy?.descriptions||merchantDescriptions});
+            const nextQueue=queueModel(alerts,{journal,decisions,legacyHistory:legacy?.history||legacyHistory,legacyReviews:legacy?.reviews||legacyReviews,legacyActive:legacy?.active||legacyActive,legacyReady:!!legacy,merchantDescriptions:legacy?.descriptions||merchantDescriptions});
             if(!nextQueue.known)throw Error('Niepełny odczyt dziennika lub kolejki.');
             for(let m=1;m<=12;m++)monthOfPlan(plan,2027,m);
             // A real accounting discrepancy must be visible, not freeze the queue.
@@ -5404,15 +5409,43 @@
             requireSheetSession(issued);
             if(!gate.hidden||window.budgetViewerRole!==role||window.budgetYearFallback!==fallback)throw Error('Sesja zmieniła się.');
             data.values=plan;executionRows=execution;alertRows=alerts;journalRows=journal;archivePlan=ap;archiveActual=aa;priorSalary=previousSalary;decisionRows=decisions;
-            yearLegacyReady=!!legacy; if(legacy){legacyHistory=legacy.history;legacyReviews=legacy.reviews;merchantDescriptions=legacy.descriptions;}
+            yearLegacyReady=!!legacy; if(legacy){legacyHistory=legacy.history;legacyReviews=legacy.reviews;legacyActive=legacy.active;merchantDescriptions=legacy.descriptions;}
             reconciliation=null;
-            if(controls&&legacy?.registry)try{reconciliation=yearReconciliation(controls.opening,journal,legacy.registry,alerts,controls.bank,controls.cycle,controls.raw,legacy.reviews);}catch(_){}
+            if(controls&&legacy?.registry)try{reconciliation=yearReconciliation(controls.opening,journal,legacy.registry,alerts,controls.bank,controls.cycle,controls.raw,[...legacy.reviews,...legacy.active]);}catch(_){}
             yearReadAt=Date.now();fallback.priorSalary=priorSalary;
             paintYearCount(nextQueue,yearLegacyReady);
           }finally{clearTimeout(timer);controller.abort();}
         })();
         yearRefreshFlight=task;
         try{await task;}catch(error){yearLegacyReady=false;paintYearCount(null,false);throw error;}finally{if(yearRefreshFlight===task)yearRefreshFlight=null;}
+      }
+      function renderLegacyAssignment(d,e,refresh){
+        const note=document.createElement('p');note.className='y-meta';note.setAttribute('role','status');
+        const pick=document.createElement('button');pick.type='button';pick.textContent='Wybierz pozycję z grudnia 2026';pick.className='pick-open';
+        const save=document.createElement('button');save.type='button';save.textContent='Zapisz przypisanie';save.className='expense-save';save.disabled=true;
+        let prior=null,target=null,busy=false;
+        const authorized=()=>{requireSheetSession(issued);if(role!=='owner'||window.budgetViewerRole!=='owner'||window.budgetYearFallback!==fallback)throw Error('Zaloguj się jako właściciel.');};
+        const exact=(state)=>{
+          const rows=pendingExpenses(state).filter(r=>r.key===e.legacyKey&&r.date===e.date&&r.amountCents===e.cents&&r.accountLabel==='R1'&&r.currency==='PLN'&&!r.decision&&!r.postedEvidence&&!r.bridgeArchived&&!r.bridgeBlocked&&!r.targetNeedsReview&&!r.internalTransfer&&!r.tradeTransfer&&!r.ownCardTransfer);
+          if(rows.length!==1)throw Error('Operacja nie jest już dostępna do przypisania. Odśwież kolejkę.');
+          return rows[0];
+        };
+        function setBusy(v){busy=v;d.setAttribute('aria-busy',String(v));pick.disabled=v;save.disabled=v||!target;}
+        pick.onclick=async()=>{if(busy)return;setBusy(true);note.textContent='Wczytuję pozycje budżetu 2026…';try{
+          authorized();const state=await readPhoneQueue();authorized();const row=exact(state);
+          if(!d.isConnected)return;
+          const items=BudgetPicker.index(state.data.existingRows,e.date.slice(0,7)),hints=BudgetPicker.recommendations(items,state.rows,row.description);
+          if(!items.length)throw Error('Brak pozycji dla miesiąca '+e.date.slice(0,7)+'.');
+          note.textContent='';BudgetPicker.open(items,hints,item=>{target=item;prior=state.data;pick.textContent=item.label;save.disabled=false;},null);
+        }catch(error){note.textContent=error.message;}finally{setBusy(false);}};
+        save.onclick=async()=>{if(busy||!target||!prior)return;setBusy(true);note.textContent='Sprawdzam, czy operacja nie została już rozliczona…';
+          try{authorized();const req={key:e.legacyKey,date:e.date,amountCents:e.cents,sheetName:target.sheet,targetManualKey:target.key};const now=await readPhoneQueue();authorized();const row=exact(now);
+            if(!now.data.existingRows.some(t=>t.key===target.key&&t.sheet===target.sheet&&t.month===e.date.slice(0,7))||assignmentGuard(prior,req)!==assignmentGuard(now.data,req))throw Error('Zmieniły się dane. Wybierz kategorię ponownie.');
+            submitAssignment('ASSIGN_V1',req,row,now.data,null);target=null;prior=null;note.textContent='Dyspozycja przekazana do księgowania grudnia. Nie przypisuj ponownie.';pick.hidden=true;save.hidden=true;
+            setBusy(false);refresh();
+          }catch(error){note.textContent=error.message;setBusy(false);}
+        };
+        d.append(pick,save,note);
       }
       const decisionRange=encodeURIComponent("'Dyspozycje 2027'!A:K");
       async function submitYearDecision(req){
@@ -5475,7 +5508,7 @@
         archiveCategory:(month,name)=>archiveCategory(archivePlan,archiveActual,month,name),
         refresh: refreshYearSnapshot, refreshCount:refreshYearCount,
         renderQueue: host => {
-          const opts=()=>({planRows:data.values,decisions:decisionRows,journal:journalRows,legacyReviews,legacyHistory,merchantDescriptions,reconciliation,submit:role==='owner'&&yearLegacyReady?submitYearDecision:null,openTradeInterest:role==='owner'?()=>{if(issued!==token||!sessionValid()||window.budgetViewerRole!=='owner')return;openInterestForm(message=>{const note=document.createElement('p');note.setAttribute('role','status');note.textContent=message;host.prepend(note);refreshYearSnapshot().catch(()=>{});},'TRRazem');}:null});
+          const opts=()=>({planRows:data.values,decisions:decisionRows,journal:journalRows,legacyReviews,legacyHistory,legacyActive,legacyReady:yearLegacyReady,merchantDescriptions,reconciliation,renderLegacyAssignment:role==='owner'&&yearLegacyReady?renderLegacyAssignment:null,submit:role==='owner'&&yearLegacyReady?submitYearDecision:null,openTradeInterest:role==='owner'?()=>{if(issued!==token||!sessionValid()||window.budgetViewerRole!=='owner')return;openInterestForm(message=>{const note=document.createElement('p');note.setAttribute('role','status');note.textContent=message;host.prepend(note);refreshYearSnapshot().catch(()=>{});},'TRRazem');}:null});
           const retry=async()=>{await refreshYearSnapshot();return {alerts:alertRows,options:opts()};};
           const loading=document.createElement('section');loading.className='assignment-wrap';loading.textContent='Wczytuję kolejkę i historię…';host.replaceChildren(loading);
           const render=()=>{
