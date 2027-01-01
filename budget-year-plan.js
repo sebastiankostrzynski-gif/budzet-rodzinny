@@ -113,7 +113,17 @@ const CSS=`
 #budget-year-plan .y-privacy{font-size:.88em}
 #budget-year-plan.assignment-wrap{padding:0 12px 40px}
 #budget-year-plan .assignment-filters{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
-#budget-year-plan .assignment-filters button[aria-pressed=true]{background:#175942;color:white}
+#budget-year-plan .assignment-filters button[aria-pressed=true]{background:#deede3;color:#15533d;border-color:transparent;font-weight:650}
+#budget-year-plan .assignment-modes{display:flex;gap:4px;width:max-content;background:#e6ebe7;padding:4px;border-radius:16px;margin:12px 0}
+#budget-year-plan .assignment-modes button{border:0;background:transparent;font-weight:650}
+#budget-year-plan .assignment-modes button[aria-pressed=true]{background:#15523d;color:white}
+#budget-year-plan .u47-control .y-line{font-size:.92em;align-items:flex-start}
+#budget-year-plan .expense-history-search{width:100%;margin:12px 0;padding:12px;border:1px solid #cbd9ce;border-radius:12px;font:inherit}
+#budget-year-plan .expense-history-search[hidden]{display:none}
+#budget-year-plan .y-actions>button{background:#15523d;color:#fff;font-weight:650}
+#budget-year-plan .y-actions>button:disabled{opacity:.5}
+#budget-year-plan .y-category>summary{font-weight:650;color:#216b4f}
+
 #budget-year-plan .phone-expense{grid-template-columns:minmax(0,1fr) auto;gap:8px 10px}
 #budget-year-plan .phone-expense strong{min-width:0;overflow-wrap:anywhere}
 #budget-year-plan .phone-expense details{padding:9px 0}
@@ -198,6 +208,42 @@ export function yearWallet(opening,journal,registry,projection,trade=[],bank=nul
   return {readAt:new Date().toISOString(),source:'workbook',walletVerified:true,walletPartial:true,accounts,cardControl:null};
 }
 
+// Read-only evidence comparison. A zero residual is not a successful close
+// while raw controls differ, source evidence is partial or requests remain open.
+export function yearReconciliation(opening,journal,registry,projection,bank,cycle,legacyRaw,legacyReviews=[]){
+  const wallet=yearWallet(opening,journal,registry,projection,[],bank);
+  const model=new Map(opening.slice(1).filter(r=>r[0]&&Number.isSafeInteger(r[2])).map(r=>[r[0],r[2]]));
+  const names={R1:'Karta kredytowa',R2:'Konto główne',R3:'Select',R4:'Konto oszczędnościowe',R5:'Erste Multi'};
+  const partial=new Set(),seen=new Set();
+  for(const row of journal.slice(1)){
+    if(!row[0])continue;
+    if(row[11]!=='ZAKSIĘGOWANO'||row[12]!=='OK'||seen.has(row[0])){[row[8],row[9]].forEach(a=>partial.add(a));continue;}
+    seen.add(row[0]);
+    for(const [a,sign] of [[row[8],-1],[row[9],1]]){
+      if(!/^R[2345]$/.test(a))continue;
+      if(!Number.isSafeInteger(row[10])||!model.has(a)){partial.add(a);continue;}
+      model.set(a,model.get(a)+sign*Math.abs(row[10]));
+    }
+  }
+  const lines=[];
+  const balance=key=>wallet.accounts.find(r=>r.name.split(' · ')[0]===names[key]||(key==='R5'&&r.name.startsWith('Erste Multi oszczędnościowe ·')));
+  for(const a of ['R2','R3','R4','R5']){
+    const b=balance(a),observed=b?.name.includes('Saldo z maila Erste')&&Number.isFinite(b.amount)?Math.round(b.amount*100):null;
+    const expected=partial.has(a)?null:model.get(a)??null;
+    lines.push({account:a,label:names[a],expected,observed,difference:observed===null||expected===null?null:observed-expected});
+  }
+  const card=balance('R1'),available=Number.isFinite(bank?.available)?Math.round(bank.available*100):null;
+  const cardModel=Number.isFinite(card?.amount)?Math.round(card.amount*100):null;
+  const pendingMap=new Map();
+  for(const r of legacyReviews)if(isoDay(r.date)?.startsWith('2026-')&&r.reason==='POZA MIGAWKĄ'&&Number.isSafeInteger(r.amountCents)&&r.amountCents>0&&r.gmailMessageId)pendingMap.set(r.gmailMessageId,r.amountCents);
+  const pendingCard=[...pendingMap.values()].reduce((a,b)=>a+b,0);
+  const cardDifference=available===null||cardModel===null?null:available-cardModel;
+  // Do not net unconfirmed authorizations into a confirmed ledger balance.
+  lines.unshift({account:'R1',label:names.R1,expected:cardModel,observed:available,difference:cardDifference,pending:pendingCard,bankAt:bank?.at??null});
+  const raw=Number.isFinite(legacyRaw)?Math.round(legacyRaw*100):null;
+  const state=cycle?.[3]||null;
+  return {raw,lines,cycle:state,lastFull:cycle?.[2]||null,readAt:Date.now(),complete:raw!==null&&state==='OK'&&lines.every(r=>r.difference!==null)};
+}
 const manualAccounts=['Gotówka wspólna','Julka','Alior','Millennium','Erste EUR','Revolut EUR','Revolut PLN'];
 const destinations=['R1','R2','R3','R4','R5',...manualAccounts,'XTB Julka','XTB Olek','IKZE Ewa','IKZE Sebastian','Obligacje własne','Trade Republic moje','Trade Republic Ewy','Hipoteka'];
 const allocationChoices=['Nadpłata hipoteczna · dobrowolna','Inwestycje i oszczędności dzieci','Rozliczenie PIT za 2026 r.','IKZE rodziców · razem','Oszczędności ogólne'];
@@ -233,7 +279,7 @@ function picker(items,placeholder){
   items.forEach(([v,label])=>{const o=make('option',label);o.value=v;el.append(o);});return el;
 }
 function field(label,type='text'){const l=make('label',label,'y-meta'),i=make('input');i.type=type;i.style.cssText='display:block;width:100%;padding:10px;border:1px solid #cbd9ce;border-radius:10px;font:inherit';l.append(i);return [l,i];}
-function yearDecisionForm(card,e,options){
+function yearDecisionForm(card,e,options,preset={}){
   const existing=yearDecisionRows(options.decisions);if(existing===null)return;
   if(e){
     const previous=existing.filter(r=>String(r[0])===e.id||String(r[10]||'').includes('"peer":"'+e.id+'"'));
@@ -247,6 +293,8 @@ function yearDecisionForm(card,e,options){
   const kinds=(manual||e.direction==='DBIT')?[['WYDATEK','Wydatek'],['TRANSFER','Przesunięcie środków'],['ALOKACJA','Oszczędności / inwestycje']]:[['WPŁYW','Wpływ'],['ZWROT','Zwrot wydatku'],['TRANSFER','Przesunięcie środków']];
   if(manual)kinds.push(['WPŁYW','Wpływ'],['ZWROT','Zwrot wydatku']);
   const type=picker(kinds,'Rodzaj operacji'),detail=make('div'),select=picker([],'Wybierz kategorię');
+  type.value=preset.type||(manual?'WYDATEK':e.direction==='CRDT'?'WPŁYW':'WYDATEK');
+  if(manual&&preset.euro)account.value='Erste EUR';
   const label=make('label',undefined,'y-meta'),confirm=make('input');confirm.type='checkbox';label.append(confirm,document.createTextNode(' Potwierdzam rodzaj, kwotę i rachunki.'));
   const button=make('button','Zapisz przypisanie');button.type='button';button.disabled=true;const status=make('p','','y-meta');
   let busy=false,submitted=false,choices=[],target=null,peer=null,split=null,pln=null,other=null,manualId=null;
@@ -275,6 +323,7 @@ function yearDecisionForm(card,e,options){
       target.onchange=refresh;
     }
     if(cur()==='EUR'){const f=field('Rzeczywista równowartość PLN','number');pln=f[1];pln.oninput=refresh;detail.append(f[0]);}
+    if(t==='WPŁYW'&&preset.interest){const i=choices.findIndex(x=>x[1]==='Odsetki od oszczędności');if(i>=0)select.value=String(i);}
     confirm.checked=false;refresh();
   }
   type.onchange=renderDetails;account.onchange=renderDetails;[date,amount,desc].forEach(i=>i.oninput=refresh);confirm.onchange=refresh;
@@ -331,7 +380,7 @@ export function queueModel(alertRows,options={}){
     const id=String(r[1]||r[0]);
     const old=byOperation.get(id);
     const income=r[5]==='WPŁYW'||r[5]==='ZWROT';
-    const item={id,directionUI:income?'income':'expense',date:isoDay(r[3]),description:String(r[7]||r[5]),account:String(r[8]||r[9]||''),cents:r[10],currency:'PLN',status:'Zaksięgowano'};
+    const item={id,directionUI:income?'income':'expense',date:isoDay(r[3]),description:String(r[7]||r[5]),category:String(r[6]||''),account:String(r[8]||r[9]||''),cents:r[10],currency:'PLN',status:'Zaksięgowano'};
     if(old){old.cents+=item.cents;if(old.description!==item.description)old.description='Operacja podzielona';}
     else byOperation.set(id,item);
   }
@@ -346,15 +395,15 @@ export function queueModel(alertRows,options={}){
 }
 export function legacyQueueHistory(cardRows,bankRows,incomeRows){
   const out=[],seen=new Set();
-  const add=(id,date,description,account,cents,directionUI)=>{
+  const add=(id,date,description,account,cents,directionUI,category)=>{
     id=String(id||'').replace(/^alerty24-queue\||^external-mail\|/,'');
     if(!id||seen.has(id)||!isoDay(date)?.startsWith('2026-')||!Number.isSafeInteger(cents))return;
-    seen.add(id);out.push({id,date:isoDay(date),description,account,cents:Math.abs(cents),currency:'PLN',directionUI,status:'Zaksięgowano · 2026'});
+    seen.add(id);out.push({id,date:isoDay(date),description,account,cents:Math.abs(cents),currency:'PLN',directionUI,category,status:'Zaksięgowano · 2026'});
   };
   for(const [rs,account] of [[cardRows,'R1'],[bankRows,'R2']])for(const r of rs||[]){
-    if(/^POSTED_TEST(?:_|$)/.test(r[3])&&typeof r[4]==='number')add(r[0],r[1],String(r[2]||'Wydatek'),account,Math.round(r[4]*100),'expense');
+    if(/^POSTED_TEST(?:_|$)/.test(r[3])&&typeof r[4]==='number')add(r[0],r[1],String(r[2]||'Wydatek'),account,Math.round(r[4]*100),'expense',String(r[5]||'').includes('!')?String(r[5]).split('!')[0].replace(/^T\d+\s+/,''):'');
   }
-  for(const r of incomeRows||[])if(r[5]&&Number.isSafeInteger(r[3]))add(r[0],r[4],String(r[2]||r[1]||'Wpływ'),' ',r[3],'income');
+  for(const r of incomeRows||[])if(r[5]&&Number.isSafeInteger(r[3]))add(r[0],r[4],String(r[2]||r[1]||'Wpływ'),' ',r[3],'income',String(r[1]||''));
   return out;
 }
 export function showYearQueue(alertRows,onRetry,host,onBudget,options={}){
@@ -367,20 +416,45 @@ export function showYearQueue(alertRows,onRetry,host,onBudget,options={}){
   const b=make('button','Odśwież');b.type='button';top.append(b);
   const kindTabs=make('div',undefined,'assignment-filters'),expense=make('button','Wydatki'),income=make('button','Wpływy');
   const tabs=make('div',undefined,'assignment-filters'),pending=make('button'),history=make('button');
-  kindTabs.append(expense,income);tabs.append(pending,history);
-  const control=make('div',undefined,'y-note');
+  kindTabs.className='assignment-modes';kindTabs.append(expense,income);tabs.append(pending,history);
+  const search=make('input');search.type='search';search.placeholder='Szukaj sklepu, pozycji lub kwoty';search.setAttribute('aria-label',search.placeholder);search.className='expense-history-search';search.hidden=true;let query='';
+  const control=make('details',undefined,'u47-control');
   control.style.margin='0 0 12px';
-  function updateControl(){control.textContent=model.known?(model.review.length?'Do uzgodnienia · '+model.review.length+' · alerty z maili':'Kolejka odczytana · niezależnie od AI'):'Odczyt niepełny · nie można potwierdzić rozliczenia';}
-  updateControl();
-  n.append(top,refreshStatus,control,kindTabs,tabs,status,body,manual);
   let opts={...options,events:alertEvidence(alertRows)||[],submit:model.known?options.submit:null};
+  function updateControl(){
+    const r=opts.reconciliation,open=model.review.length+model.pending.length;
+    const ok=model.known&&r?.complete&&r.raw===0&&!open&&r.lines.every(x=>x.difference===0);
+    const difference=!!r&&(r.raw!==null&&r.raw!==0||r.lines.some(x=>x.difference!==null&&x.difference!==0));
+    const state=ok?'ok':difference?'difference':'pending';
+    if(control.dataset.state!==state)control.open=state==='difference';
+    control.dataset.state=state;
+    const fmt=v=>v==null?'—':hidden?'•••':money.format(v/100);
+    const head=make('summary',undefined);head.append(make('span',ok?'✓ Rozliczenie zgodne':difference?'Różnica do uzgodnienia':'Rozliczenie niepotwierdzone','u47-title'));
+    const result=make('div',undefined,'u47-result');result.append(make('strong',fmt(r?.raw)));
+    const details=make('div',undefined,'u47-explanation');
+    const line=(label,amount)=>{const a=make('div',undefined,'y-line');a.append(make('span',label),make('strong',fmt(amount)));details.append(a);};
+    line('Kontrola budżetu za 2026 (U47)',r?.raw);
+    if(r)for(const x of r.lines){
+      line(x.label+' · różnica',x.difference);
+      if(x.difference!==null&&x.difference!==0){line('Według budżetu',x.expected);line(x.account==='R1'?'Ostatnia kontrola banku':'Według maili',x.observed);}
+      if(x.pending){line('Otwarte autoryzacje z grudnia',x.pending);if(x.difference===-x.pending)details.append(make('small','Różnica odpowiada autoryzacjom. Nadal oczekują na ostateczne rozliczenie.'));}
+    }
+    details.append(make('p','Do przypisania: '+model.pending.length+' · w trakcie: '+model.review.length));
+    if(r?.cycle!=='OK')details.append(make('p','Cykl BANK: '+(r?.cycle==='PARTIAL'?'częściowy – pełne uzgodnienie niepotwierdzone':r?.cycle==='RUNNING'?'w trakcie – pełne uzgodnienie niepotwierdzone':r?.cycle||'brak potwierdzenia')));
+    if(!r||!model.known)details.append(make('p','Niepełny odczyt. Brak danych nie oznacza zera.'));
+    const footer=make('div',undefined,'u47-footer');const read=make('time',r?'Odczyt '+new Intl.DateTimeFormat('pl-PL',{dateStyle:'short',timeStyle:'short',timeZone:'Europe/Warsaw'}).format(r.readAt):'Brak odczytu');
+    const refresh=make('button','Odśwież');refresh.type='button';refresh.onclick=()=>b.onclick();footer.append(read,refresh);
+    control.replaceChildren(head,result,details,footer);
+  }
+  updateControl();
+  n.append(top,refreshStatus,control,kindTabs,tabs,search,status,body,manual);
   function renderCard(e,mode){
     const card=make('article',undefined,'y-alert phone-expense');
     const title=make('strong',e.description+' · '+e.account);
     card.append(title,make('b',e.cents===null?'—':hidden?'•••':e.currency==='PLN'?money.format(e.cents/100):(e.cents/100).toLocaleString('pl-PL')+' '+e.currency));
     const date=e.date?e.date+(e.date<'2027-01-01'?' · rozliczenie 2026':''):'Brak daty księgowania w mailu';
     card.append(make('small',date,'y-meta'));
-    if(mode==='history'){card.append(make('small',e.status,'y-meta'));return card;}
+    if(mode==='history'){if(e.category)card.append(make('small',e.category,'y-meta'));card.append(make('small',e.status,'y-meta'));return card;}
     if(mode==='pending'){
       const d=make('details');d.style.gridColumn='1/-1';d.append(make('summary','Wybierz kategorię'));
       yearDecisionForm(d,e,opts);card.append(d);
@@ -398,14 +472,19 @@ export function showYearQueue(alertRows,onRetry,host,onBudget,options={}){
     pending.setAttribute('aria-pressed',String(tab==='pending'));history.setAttribute('aria-pressed',String(tab==='history'));
     pending.textContent='Do przypisania · '+(model.known?items.length:'—');history.textContent='Historia · '+past.length;
     body.replaceChildren();manual.replaceChildren();status.textContent=tab==='history'?'Potwierdzone pozycje z odczytanych rejestrów (2026 i 2027).':'Nowe i zaległe operacje z maili.';
+    search.hidden=tab!=='history';
     if(tab==='history'){
-      if(!past.length)body.append(make('p','Brak potwierdzonych pozycji w odczytanych rejestrach.'));
-      past.forEach(e=>body.append(renderCard(e,'history')));return;
+      const filtered=past.filter(e=>[e.description,e.account,e.category,e.date,Number.isFinite(e.cents)?money.format(e.cents/100):''].join(' ').toLocaleLowerCase('pl').includes(query.toLocaleLowerCase('pl')));
+      if(!filtered.length)body.append(make('p','Brak potwierdzonych pozycji w odczytanych rejestrach.'));
+      filtered.forEach(e=>body.append(renderCard(e,'history')));return;
     }
     items.forEach(e=>body.append(renderCard(e,'pending')));
     if(checks.length){const d=make('details',undefined,'compact-pending');d.open=true;d.append(make('summary','W trakcie / do uzgodnienia · '+checks.length));checks.forEach(e=>d.append(renderCard(e,'review')));body.append(d);}
     if(!items.length&&!checks.length)body.append(make('p',model.known?'Brak kolejnych operacji do przypisania.':'Nie udało się potwierdzić listy.'));
-    if(typeof opts.submit==='function'&&yearDecisionRows(opts.decisions)!==null){const d=make('details',undefined,'y-category');d.append(make('summary',kind==='expense'?'Dodaj wydatek ręcznie · gotówka / EUR':'Dodaj wpływ ręcznie · gotówka / EUR'));yearDecisionForm(d,null,opts);manual.append(d);}
+    if(typeof opts.submit==='function'&&yearDecisionRows(opts.decisions)!==null){
+      const actions=kind==='expense'?[['Dodaj wydatek ręcznie',{type:'WYDATEK'}],['Dodaj operację w EUR',{type:'WYDATEK',euro:true}],['Przesunięcie środków / inwestycje',{type:'TRANSFER'}]]:[['Dodaj wpływ ręcznie',{type:'WPŁYW'}],['Dodaj operację w EUR',{type:'WPŁYW',euro:true}],['Odsetki od oszczędności',{type:'WPŁYW',interest:true}]];
+      for(const [label,preset] of actions){const d=make('details',undefined,'y-category');d.append(make('summary',label));yearDecisionForm(d,null,opts,preset);manual.append(d);}
+    }
   }
   b.onclick=async()=>{
     if(b.disabled)return;
@@ -427,7 +506,7 @@ export function showYearQueue(alertRows,onRetry,host,onBudget,options={}){
       if(n.isConnected)refreshStatus.textContent='Nie udało się odświeżyć. Zachowano ostatni odczyt. Spróbuj ponownie.';
     }finally{b.disabled=false;body.inert=false;manual.inert=false;b.textContent='Odśwież';}
   };
-  expense.onclick=()=>{kind='expense';toggle()};income.onclick=()=>{kind='income';toggle()};pending.onclick=()=>{tab='pending';toggle()};history.onclick=()=>{tab='history';toggle()};toggle();
+  search.oninput=()=>{query=String(search.value||'');toggle()};expense.onclick=()=>{kind='expense';toggle()};income.onclick=()=>{kind='income';toggle()};pending.onclick=()=>{tab='pending';toggle()};history.onclick=()=>{tab='history';toggle()};toggle();
   return n;
 }
 
@@ -605,18 +684,29 @@ export function yearCategory(plan,actual,journal,month,name,priorSalary=null,ale
 // Earlier 2026 periods were not exposed by the legacy PWA. Preserve the actual
 // archived workbook totals, not a reconstruction from the current journal.
 const archiveCategories=['Finansowe','Mieszkanie','Transport','Wyżywienie i chemia','Rachunki i inne opłaty','Dzieci','Taniec Julki','Zdrowie i uroda','Ubrania i prezenty','Urlop, hobby i rozrywka','Inne wydatki','Jednorazowe wydatki'];
+// Bank month and budget month are distinct. December received November payroll
+// for use in December; December payroll funds January. Never create a posting.
+export function decemberClose(execution,priorSalary){
+  if(String(execution?.[0]?.[0]).trim()!=='WYKONANIE'||execution?.[10]?.[0]!=='RAZEM WPŁYWY:'||execution?.[25]?.[0]!=='RAZEM WYDATKI STAŁE:')return null;
+  const raw=execution[10]?.[13],expense=execution[25]?.[13],incoming=execution[4]?.[12],outgoing=execution[4]?.[13],result=execution[48]?.[13];
+  if(![raw,expense,incoming,outgoing,result,priorSalary].every(Number.isFinite)||incoming<=0||outgoing<=0||diffMoney(outgoing,priorSalary)!==0)return null;
+  const income=sumCents([raw,incoming,-outgoing]);
+  return {income,bankIncome:sumCents([raw]),expense:sumCents([expense]),incoming:sumCents([incoming]),outgoing:sumCents([outgoing]),operating:diffMoney(income,expense),result:sumCents([result])};
+}
 export function archiveDashboard(plan,execution,month,priorSalary=null){
   if(plan?.[0]?.[0]!=='BUDŻET 2026'||String(execution?.[0]?.[0]).trim()!=='WYKONANIE'||month<1||month>12)throw Error('Archiwum 2026 niedostępne.');
   const col=month+1, num=(rows,i)=>{const v=rows[i]?.[col];if(v==null||v==='')return 0;if(typeof v!=='number'||!Number.isFinite(v))throw Error('Nieprawidłowa kwota archiwum.');return Math.round(v*100)/100;};
   for(const rows of [plan,execution])if(rows[10]?.[0]!=='RAZEM WPŁYWY:'||rows[25]?.[0]!=='RAZEM WYDATKI STAŁE:')throw Error('Nieprawidłowy układ archiwum.');
   const cats=archiveCategories.map((name,i)=>{const budget=num(plan,13+i),actual=num(execution,13+i);return {name,budget,execution:actual,remaining:diffMoney(budget,actual)};});
-  const income=num(execution,10),expense=num(execution,25),plannedIncome=num(plan,10),plannedExpense=num(plan,25);
+  const close=month===12?decemberClose(execution,priorSalary):null;
+  const bankIncome=num(execution,10),income=close?.income??bankIncome,expense=num(execution,25),plannedIncome=num(plan,10),plannedExpense=num(plan,25);
   // Archive totals can have sub-grosz formula rounding in individual categories.
   if(Math.abs(sumCents(cats.map(x=>x.execution))-expense)>.07)throw Error('Niezgodna suma wydatków archiwum.');
   const incomes=[['Pensja · Sebastian',4,4],['Pensja · Ewa',5,5],['Bonusy i inne wpływy',6,6],['Środki dzieci',null,7],['Zwroty i odsetki',7,8],['Przesunięcia z poprzednich miesięcy',8,9],['Dodatkowe wpływy z oszczędności i kredytów',9,null]].map(([name,p,a])=>({name,plan:p===null?0:num(plan,p),actual:a===null?0:num(execution,a)}));
+  if(close)incomes[0].actual=close.incoming;
   const financialFlows={mortgageOverpayment:num(execution,30),retirement:sumCents([num(execution,31),num(execution,32)]),childrenCapital:sumCents([num(execution,34),num(execution,35)]),personalInvestments:num(execution,33),savings:0};
   return {archiveSummary:true,year:2026,monthNumber:month,maxYear:2027,maxMonth:12,isCurrentMonth:false,isClosedMonth:true,dochody:income,wydatki:expense,financialFlows,categories:cats,
-    native:{known:true,planIncome:plannedIncome,planExpense:plannedExpense,incomes,bankIncome:income,carryOut:month===12&&Number.isFinite(priorSalary)&&priorSalary>0?[{day:"2026-12-30",amount:priorSalary}]:[],readAt:Date.now()}};
+    decemberClose:close,native:{known:true,planIncome:plannedIncome,planExpense:plannedExpense,incomes,bankIncome,carryOut:month===12&&Number.isFinite(priorSalary)&&priorSalary>0?[{day:"2026-12-30",amount:priorSalary}]:[],readAt:Date.now()}};
 }
 export function archiveCategory(plan,actual,month,name){
   const c=archiveDashboard(plan,actual,month).categories.find(x=>x.name===name);if(!c)throw Error('Brak kategorii w archiwum.');

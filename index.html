@@ -4547,13 +4547,21 @@ const bigDec = (() => {
       const outLines=(i.carriedOut||[]).map(r=>'<small>Wynagrodzenie z '+escapeHtml(r.day)+' · w budżecie następnego miesiąca: '+fmt(r.amount)+'</small>').join('');
       return '<div class="entry-row"><div><span>'+escapeHtml(i.name)+'</span><small>'+escapeHtml(status)+'</small>'+inLines+outLines+'</div><strong>'+fmt(i.usable)+'</strong></div>';
     }
-    function archivedSalaryCarry_(data){
-      const n=window.budgetYearFallback?.priorSalary;
-      return Number(data.year)===2026&&Number(data.monthNumber)===12&&Number.isFinite(n)&&n>0?n:0;
+    function decemberClose_(data){
+      if(Number(data.year)!==2026||Number(data.monthNumber)!==12)return null;
+      return window.budgetYearFallback?.decemberClose?.()||data.decemberClose||null;
     }
-    function archiveCarryHtml_(data){
-      const n=archivedSalaryCarry_(data);if(!n)return '';
-      return '<div class="entry-panel"><div class="entry-content"><div class="entry-row"><div><span>Wynagrodzenie 30.12 → budżet stycznia</span><small>W archiwum pozostaje data wpływu na konto. Kwota nie jest ponownie księgowana.</small></div><strong>'+formatPLN(n)+'</strong></div><div class="entry-row"><span>Wpływy grudnia bez przeniesionej pensji</span><strong>'+formatPLN(Number(data.dochody)-n)+'</strong></div></div></div>';
+    function decemberDetails_(close){
+      if(!close)return '';
+      const row=(l,v)=>'<div class="entry-row"><span>'+l+'</span><strong>'+formatPLN(v)+'</strong></div>';
+      return '<div class="entry-panel"><div class="entry-content"><h3>Rozliczenie grudnia</h3>'+
+        row('Wynagrodzenie z listopada (na grudzień)',close.incoming)+
+        row('Wynagrodzenie z grudnia (na styczeń)',close.outgoing)+
+        row('Wpływy przypisane do grudnia',close.income)+
+        row('Wydatki grudnia',close.expense)+
+        row('Wynik przed rozdysponowaniem',close.operating)+
+        row('Wynik budżetowy po rozdysponowaniu (N49)',close.result)+
+        '<small class="entry-muted">Według aktualnego arkusza. Ostateczne uzgodnienie sald i oczekujących operacji sprawdzisz w zakładce Przypisz.</small></div></div>';
     }
     function nativeOutlook_(d){
       const n=d.native,v=n.outlook,fmt=x=>x==null?'—':formatPLN(x);
@@ -4671,10 +4679,11 @@ const bigDec = (() => {
       // Zamknięty miesiąc pokazuje wynik operacyjny:
       // wpływy minus wydatki. Nie pokazujemy tu końcowego
       // salda po transferach z oszczędności.
-      const monthlyResult =
-        dochody - wydatki;
+      const close=decemberClose_(data);
+      const december2026=Number(data.year)===2026&&Number(data.monthNumber)===12;
+      const monthlyResult = close?.operating ?? (dochody - wydatki);
 
-      const mainCardValue = native ? (isClosedMonth?(model.known?monthlyResult:null):isCurrentMonth?model.available:model.planRemainder) :
+      const mainCardValue = close ? close.result : december2026 ? null : native ? (isClosedMonth?(model.known?monthlyResult:null):isCurrentMonth?model.available:model.planRemainder) :
         isClosedMonth
           ? monthlyResult
           : ['owner','viewer'].includes(window.budgetViewerRole) && window.budgetPlanApi
@@ -4682,13 +4691,13 @@ const bigDec = (() => {
             : wolneSrodki;
 
       const mainCardClass =
-        isClosedMonth
+        close&&close.result<0?'main-card-negative':isClosedMonth
           ? 'main-card-neutral'
           : mainCardValue < 0
             ? 'main-card-negative'
             : '';
 
-      const mainCardLabel = archivedSalaryCarry_(data)?'Wynik wg archiwum':native ? (isClosedMonth?'Wynik miesiąca':isCurrentMonth?'Pozostało w budżecie':'Planowana nadwyżka miesiąca') :
+      const mainCardLabel = december2026?'Pozostało w budżecie':native ? (isClosedMonth?'Wynik miesiąca':isCurrentMonth?'Pozostało w budżecie':'Planowana nadwyżka miesiąca') :
         isClosedMonth
           ? 'Wynik miesiąca'
           : transferMonth ? 'Pozostało w budżecie' : 'Wolne środki teraz';
@@ -4906,7 +4915,7 @@ const bigDec = (() => {
 
           <div class="main-card-description">
             ${
-              native ? (!model.known?'Wykonanie niepotwierdzone — sprawdź odczyt':isCurrentMonth?(model.provisional?'Wpływy faktyczne + plan Ewy do jej wypłaty, po wydatkach':'Wpływy faktyczne, po wydatkach i alokacjach'):isClosedMonth?'Wpływy minus wydatki · miesiąc zamknięty':'Plan po wydatkach i odkładaniu oszczędności') : isClosedMonth
+              close ? 'Po rozdysponowaniu · według arkusza' : december2026 ? 'Rozliczenie niepotwierdzone — sprawdź odczyt' : native ? (!model.known?'Wykonanie niepotwierdzone — sprawdź odczyt':isCurrentMonth?(model.provisional?'Wpływy faktyczne + plan Ewy do jej wypłaty, po wydatkach':'Wpływy faktyczne, po wydatkach i alokacjach'):isClosedMonth?'Wpływy minus wydatki · miesiąc zamknięty':'Plan po wydatkach i odkładaniu oszczędności') : isClosedMonth
                 ? (
                     monthlyResult < 0
                       ? 'Wydatki były wyższe od wpływów · miesiąc zamknięty'
@@ -4931,7 +4940,7 @@ const bigDec = (() => {
             </div>
 
             <div class="summary-value">
-              ${native&&isCurrentMonth?actualAmount(model.effectiveIncome):adapted?actualAmount(data.dochody):formatPLN(dochody)}
+              ${close?formatPLN(close.income):native&&isCurrentMonth?actualAmount(model.effectiveIncome):adapted?actualAmount(data.dochody):formatPLN(dochody)}
             </div>
             ${native&&isCurrentMonth?'<div class="summary-label">Faktyczne w budżecie: '+actualAmount(data.dochody)+'</div>'+(model.provisional?'<div class="summary-label">Plan Ewy: '+formatPLN(model.provisional)+'</div>':''):adapted?'<div class="summary-label">Plan: '+formatPLN(model.planIncome)+'</div>':''}
 
@@ -4946,14 +4955,15 @@ const bigDec = (() => {
             </div>
 
             <div class="summary-value">
-              ${adapted?actualAmount(data.wydatki):formatPLN(wydatki)}
+              ${close?formatPLN(close.expense):adapted?actualAmount(data.wydatki):formatPLN(wydatki)}
             </div>
             ${adapted?'<div class="summary-label">Plan: '+formatPLN(model.planExpense)+'</div>':''}
 
           </div>
 
         </div>
-          ${adapted?'<div class="entry-panel native-income-breakdown"><div class="entry-content"><h3>Źródła wpływów</h3>'+model.incomes.filter(i=>i.plan||i.actual).map(i=>native?nativeIncomeLine_(i):'<div class="entry-row"><div><span>'+escapeHtml(i.name)+'</span><small>Plan: '+formatPLN(i.plan)+'</small></div><strong>'+actualAmount(i.actual)+'</strong></div>').join('')+'</div></div>':''}
+          ${decemberDetails_(close)}
+          ${adapted&&!close?'<div class="entry-panel native-income-breakdown"><div class="entry-content"><h3>Źródła wpływów</h3>'+model.incomes.filter(i=>i.plan||i.actual).map(i=>native?nativeIncomeLine_(i):'<div class="entry-row"><div><span>'+escapeHtml(i.name)+'</span><small>Plan: '+formatPLN(i.plan)+'</small></div><strong>'+actualAmount(i.actual)+'</strong></div>').join('')+'</div></div>':''}
           <div class="disposition-grid">
             ${native?model.allocations.map(item=>'<div class="disposition-item"><span class="glass-mini" data-art="'+item.art+'" aria-hidden="true"></span><div class="disposition-item-label">'+escapeHtml(item.name)+'</div><div class="disposition-item-value">'+actualAmount(item.actual)+'</div><div class="summary-label">Plan: '+formatPLN(item.plan)+'</div></div>').join(''):[
               mortgageOverpayment ? {art:'hipoteka',label:'Nadpłata kredytu',value:mortgageOverpayment} : null,
@@ -5007,8 +5017,7 @@ const bigDec = (() => {
           </div>
         </details>
 
-        ${archiveCarryHtml_(data)}
-        ${native?nativeOutlook_(data)+'<button type="button" class="back-button" data-monthly-goals="savings" data-period="'+selectedYear+'-'+String(selectedMonth).padStart(2,'0')+'">Oszczędności i kredyty · plan i wykonanie</button>':archiveSummary?'<p class="entry-muted">Archiwum z arkusza 2026 · podsumowanie zapisanych miesięcy.</p>':BudgetPlan.monthSummaryHtml(data)}
+        ${close?'':native?nativeOutlook_(data)+'<button type="button" class="back-button" data-monthly-goals="savings" data-period="'+selectedYear+'-'+String(selectedMonth).padStart(2,'0')+'">Oszczędności i kredyty · plan i wykonanie</button>':archiveSummary?'<p class="entry-muted">Archiwum z arkusza 2026 · podsumowanie zapisanych miesięcy.</p>':BudgetPlan.monthSummaryHtml(data)}
         ${native?nativeBigExpenses_(data):archiveSummary?'':bigDec.html(data)}
 
         <!-- KATEGORIE -->
@@ -6604,7 +6613,7 @@ async function annualOpen_(y){
        const sum=xs=>xs.reduce((a,x)=>a+Math.round(x*100),0)/100;
        const allKnown=rows.every(d=>d.native.known);
        const line=(name,value)=>'<div class="entry-row"><span>'+escapeHtml(name)+'</span><strong>'+(value==null?'—':formatPLN(value))+'</strong></div>';
-       out.innerHTML='<div class="annual-total">'+line('Plan wpływów',sum(rows.map(d=>d.native.planIncome)))+line('Plan wydatków',sum(rows.map(d=>d.native.planExpense)))+line('Wpływy przypisane do budżetu',allKnown?sum(rows.map(d=>d.dochody-(year===2026?archivedSalaryCarry_(d):0))):null)+line('Wpływy wg dat operacji',allKnown?sum(rows.map(d=>d.native.bankIncome??d.dochody)):null)+line('Zaksięgowane wydatki',allKnown?sum(rows.map(d=>d.wydatki)):null)+'</div>'+rows.map(d=>'<details><summary>'+getMonthLabel(year,d.monthNumber)+'<b>'+formatPLN(d.native.planIncome)+'</b></summary>'+line('Wpływy – plan',d.native.planIncome)+line('Wpływy w budżecie',d.dochody==null?null:d.dochody-(year===2026?archivedSalaryCarry_(d):0))+line('Wpływy wg dat operacji',d.native.bankIncome??d.dochody)+line('Wydatki – plan',d.native.planExpense)+line('Wydatki – wykonanie',d.wydatki)+(year===2027?line('Plan do dyspozycji',d.native.planRemainder):'')+'</details>').join('');
+       out.innerHTML='<div class="annual-total">'+line('Plan wpływów',sum(rows.map(d=>d.native.planIncome)))+line('Plan wydatków',sum(rows.map(d=>d.native.planExpense)))+line('Wpływy przypisane do budżetu',allKnown?sum(rows.map(d=>d.dochody)):null)+line('Wpływy wg dat operacji',allKnown?sum(rows.map(d=>d.native.bankIncome??d.dochody)):null)+line('Zaksięgowane wydatki',allKnown?sum(rows.map(d=>d.wydatki)):null)+'</div>'+rows.map(d=>'<details><summary>'+getMonthLabel(year,d.monthNumber)+'<b>'+formatPLN(d.native.planIncome)+'</b></summary>'+line('Wpływy – plan',d.native.planIncome)+line('Wpływy w budżecie',d.dochody==null?null:d.dochody)+line('Wpływy wg dat operacji',d.native.bankIncome??d.dochody)+line('Wydatki – plan',d.native.planExpense)+line('Wydatki – wykonanie',d.wydatki)+(year===2027?line('Plan do dyspozycji',d.native.planRemainder):'')+'</details>').join('');
      }catch(error){out.textContent='Nie udało się potwierdzić danych roku.';}
    };select.onchange();return;
  }

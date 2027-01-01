@@ -5309,11 +5309,11 @@
       const response = await fetch(url,{headers:{Authorization:'Bearer '+issued},cache:'no-store',credentials:'omit',redirect:'error'});
       if (!response.ok) throw Error('Nie udało się odczytać prywatnego planu 2027.');
       const data = await response.json();
-      const {showYearPlan,showYearQueue,monthOfPlan,yearDecisionRows,yearChoices,canRequestYear,alertEvidence,validYearRequest,yearDashboard,yearCategory,archiveDashboard,archiveCategory,legacyQueueHistory,queueModel} = await import('./budget-year-plan.js');
+      const {showYearPlan,showYearQueue,monthOfPlan,yearDecisionRows,yearChoices,canRequestYear,alertEvidence,validYearRequest,yearDashboard,yearCategory,archiveDashboard,archiveCategory,decemberClose,legacyQueueHistory,queueModel,yearReconciliation} = await import('./budget-year-plan.js');
       monthOfPlan(data.values,period.year,period.month);
       // The private execution and mail-control ranges are separate from legacy 2026 accounting.
       // An unavailable or malformed range is not interpreted as zero.
-      let executionRows=null, alertRows=null, decisionRows=null, journalRows=null, archivePlan=null, archiveActual=null,priorSalary=null,legacyReviews=[],legacyHistory=[];
+      let executionRows=null, alertRows=null, decisionRows=null, journalRows=null, archivePlan=null, archiveActual=null,priorSalary=null,legacyReviews=[],legacyHistory=[],reconciliation=null;
       try {
         const query = new URLSearchParams({valueRenderOption:'UNFORMATTED_VALUE'});
         query.append('ranges',"'Wykonanie 2027'!A1:N130");
@@ -5350,7 +5350,16 @@
         const historyIds=new Set(history.map(x=>x.id));
         const notices=new Map((vals[4].values||[]).slice(1).map(r=>[String(r[0]),r]));
         const reviews=(snapshot.bridge?.openCardReviews||[]).filter(r=>!historyIds.has(r.gmailMessageId)).map(r=>({...r,description:notices.get(r.gmailMessageId)?.[11]||r.description||'Zakup kartą'}));
-        return {history,reviews};
+        return {history,reviews,registry:vals[4].values||null};
+      }
+      async function readYearControls(signal){
+        const query=new URLSearchParams({valueRenderOption:"UNFORMATTED_VALUE"});
+        for(const r of ["'Otwarcie sald 2027'!A1:D50","'Automat - status dostepu DEV'!H1:K2","'Zamknięcia rachunków'!H1:L","'Wykonanie 2026'!U47","'Kontrola ciągłości'!A1:D8"])query.append("ranges",r);
+        const rows=(await sheetRequest("https://sheets.googleapis.com/v4/spreadsheets/"+testFileId+"/values:batchGet?"+query,{signal})).valueRanges;
+        if(!Array.isArray(rows)||rows.length!==5)throw Error("Niepełna kontrola sald.");
+        const [opening,checkpoint,receipts,raw,cycle]=rows.map(x=>x.values||[]);
+        const api=WalletEvidence.checkpoint(checkpoint,Date.now()),owner=WalletEvidence.ownerReceipt(receipts,"R1",Date.now());
+        return {opening,bank:owner&&(!api||owner.at>api.at)?owner:api,raw:raw[0]?.[0],cycle:cycle.find(r=>r[0]==="BANK")||null};
       }
       let yearRefreshFlight=null, yearReadAt=Date.now();
       async function refreshYearSnapshot() {
@@ -5363,9 +5372,10 @@
             const query=new URLSearchParams({valueRenderOption:'UNFORMATTED_VALUE'});
             for(const r of ["'Plan aplikacji 2027'!A1:P100","'Wykonanie 2027'!A1:N130","'Zdarzenia 2027'!A1:S","'Dziennik 2027'!A1:O","'Budżet ogólny 2026'!A1:Q55","'Wykonanie 2026'!A1:Q55","'T1 Wynagrodzenia'!M3:M5","'Dyspozycje 2027'!A:K"])query.append('ranges',r);
             const base='https://sheets.googleapis.com/v4/spreadsheets/'+testFileId+'/values:batchGet?';
-            const [reading,legacy]=await Promise.all([
+            const [reading,legacy,controls]=await Promise.all([
               sheetRequest(base+query,{signal:controller.signal}),
-              role==='owner'?readLegacyQueue(controller.signal):Promise.resolve(null)
+              role==='owner'?readLegacyQueue(controller.signal):Promise.resolve(null),
+              role==='owner'?readYearControls(controller.signal).catch(()=>null):Promise.resolve(null)
             ]);
             const rows=reading.valueRanges;
             if(!Array.isArray(rows)||rows.length!==8||rows.some(r=>!Array.isArray(r.values)))throw Error('Niepełny odczyt danych.');
@@ -5382,6 +5392,8 @@
             if(!gate.hidden||window.budgetViewerRole!==role||window.budgetYearFallback!==fallback)throw Error('Sesja zmieniła się.');
             data.values=plan;executionRows=execution;alertRows=alerts;journalRows=journal;archivePlan=ap;archiveActual=aa;priorSalary=previousSalary;decisionRows=decisions;
             if(legacy){legacyHistory=legacy.history;legacyReviews=legacy.reviews;}
+            reconciliation=null;
+            if(controls&&legacy?.registry)try{reconciliation=yearReconciliation(controls.opening,journal,legacy.registry,alerts,controls.bank,controls.cycle,controls.raw,legacy.reviews);}catch(_){}
             yearReadAt=Date.now();fallback.priorSalary=priorSalary;
           }finally{clearTimeout(timer);controller.abort();}
         })();
@@ -5443,11 +5455,12 @@
         dashboard: month=>stamped(yearDashboard(data.values,executionRows,journalRows,month,undefined,priorSalary,alertRows)),
         category: (month,name)=>yearCategory(data.values,executionRows,journalRows,month,name,priorSalary,alertRows),
         archiveDashboard: month=>stamped(archiveDashboard(archivePlan,archiveActual,month,priorSalary)),
+        decemberClose:()=>decemberClose(archiveActual,priorSalary),
         priorSalary,
         archiveCategory:(month,name)=>archiveCategory(archivePlan,archiveActual,month,name),
         refresh: refreshYearSnapshot,
         renderQueue: host => {
-          const opts=()=>({planRows:data.values,decisions:decisionRows,journal:journalRows,legacyReviews,legacyHistory,submit:role==='owner'?submitYearDecision:null});
+          const opts=()=>({planRows:data.values,decisions:decisionRows,journal:journalRows,legacyReviews,legacyHistory,reconciliation,submit:role==='owner'?submitYearDecision:null});
           const retry=async()=>{await refreshYearSnapshot();return {alerts:alertRows,options:opts()};};
           const loading=document.createElement('section');loading.className='assignment-wrap';loading.textContent='Wczytuję kolejkę i historię…';host.replaceChildren(loading);
           const render=()=>{
