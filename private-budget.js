@@ -943,10 +943,33 @@
       const error=Error('Sesja wygasła. Zaloguj się ponownie.');error.status=401;throw error;
     }
   }
+  // The rollover guard stays closed except for the original, owner-initiated
+  // 2026 R1 assignment command. This is not permission to edit budget cells.
+  function legacyCardAssignment(job){
+    try{
+      const req=job?.request,[row,targets]=JSON.parse(job?.guard||'null');
+      return job.method==='ASSIGN_V1' && /^[a-f0-9-]{36}$/i.test(job.id) &&
+        /^alerty24-queue\|[a-f0-9]{16}$/.test(req.key) && /^2026-\d{2}-\d{2}$/.test(req.date) &&
+        Number.isSafeInteger(req.amountCents) && req.amountCents>0 &&
+        Object.keys(req).sort().join(',')==='amountCents,date,key,sheetName,targetManualKey' &&
+        row?.[0]===req.key && row[1]===req.amountCents && row[2]===req.date && row[3]==='PLN' && row[4]==='R1' &&
+        row.length===11 && !row.slice(6).some(Boolean) && targets?.length===1 &&
+        targets[0]?.[0]===req.targetManualKey && targets[0][1]===req.sheetName && targets[0][2]===req.date.slice(0,7) &&
+        typeof req.targetManualKey==='string' && !!req.targetManualKey && typeof req.sheetName==='string' && !!req.sheetName;
+    }catch{return false;}
+  }
+  function legacyAssignmentWrite(url,options,job){
+    if(!legacyCardAssignment(job)||job.phase!=='sending'||window.budgetViewerRole!=='owner'||!gate.hidden)return false;
+    const saved=storedAssignment(job.request.key);
+    return saved?.id===job.id && saved.phase==='sending' &&
+      saved.guard===job.guard && JSON.stringify(saved.request)===JSON.stringify(job.request) &&
+      url==='https://sheets.googleapis.com/v4/spreadsheets/'+testFileId+'/values/'+queueRange('A2:D')+':append?valueInputOption=RAW&insertDataOption=INSERT_ROWS' &&
+      options.method==='POST' && options.body===JSON.stringify({values:[['ASSIGN_V1',job.id,JSON.stringify(job.request)]]});
+  }
   let sheetCooldownSession='',sheetCooldownUntil=0;
-  async function sheetRequest(url,options={}){
+  async function sheetRequest(url,options={},legacyJob=null){
     const issued=token,read=!options.method||options.method==='GET';
-    if (window.budgetYearFallback && !read) throw Error('Zapis wstrzymany: wykonanie 2027 nie jest potwierdzone.');
+    if (window.budgetYearFallback && !read && !(legacyJob&&legacyAssignmentWrite(url,options,legacyJob))) throw Error('Zapis wstrzymany: wykonanie 2027 nie jest potwierdzone.');
     requireSheetSession(issued);
     for(let attempt=0;;attempt++){
       requireSheetSession(issued);
@@ -3608,10 +3631,32 @@
             job.phase='error';job.message='Zakup zmienił stan. Sprawdź historię przed przypisaniem.';recordAssignment(job);return;
           }
         }
+        const legacyRollover=!!window.budgetYearFallback;
+        if(legacyRollover){
+          if(!legacyCardAssignment(job)){
+            job.phase='error';job.message='Zapis wstrzymany – ta operacja nie należy do kolejki karty z 2026 r.';recordAssignment(job);return;
+          }
+          // Check physical receipts and the original target immediately before
+          // dispatch, also after a reconnect or a reopened app.
+          const fresh=await readPhoneQueue();
+          const receipt=fresh.byKey?.get(key);
+          const booked=fresh.rows.find(r=>r.key===key&&r.date===job.request.date&&r.amountCents===job.request.amountCents&&r.accountLabel==='R1'&&/^POSTED_TEST(?:_|$)/.test(r.postedEvidence?.status||''));
+          if(booked || (receipt?.result==='OK' && ['key','date','amountCents','sheetName','targetManualKey'].every(f=>receipt.request?.[f]===job.request[f]))){
+            job.phase='confirmed';recordAssignment(job);window.dispatchEvent(new Event('budget-assignment-saved'));return;
+          }
+          if(!fresh.pending.some(r=>r.key===key&&!r.internalTransfer&&!r.tradeTransfer&&!r.ownCardTransfer) ||
+             assignmentGuard(fresh.data,job.request)!==job.guard){
+            job.phase='error';job.message='Stan operacji się zmienił. Sprawdź historię lub wybierz kategorię ponownie.';recordAssignment(job);return;
+          }
+        }
         job.phase='sending';recordAssignment(job);
         const values=quick?[job.method,job.id,JSON.stringify(job.request)]:[job.id,job.method,JSON.stringify([job.request])];
-        const res=await queueSheets(range(quick?'A2:D':'A:C')+':append?valueInputOption=RAW&insertDataOption=INSERT_ROWS',
-          {method:'POST',body:JSON.stringify({values:[values]})});
+        const path=range(quick?'A2:D':'A:C')+':append?valueInputOption=RAW&insertDataOption=INSERT_ROWS';
+        const options={method:'POST',body:JSON.stringify({values:[values]})};
+        if(legacyRollover)invalidateReadFlights();
+        const res=legacyRollover
+          ? await diagnosticMeasure('sheets-write',()=>sheetRequest('https://sheets.googleapis.com/v4/spreadsheets/'+testFileId+'/values/'+path,options,job))
+          : await queueSheets(path,options);
         job.row=Number(res.updates?.updatedRange?.match(/!A(\d+):/)?.[1]);
         job.phase='waiting';recordAssignment(job);
       }
@@ -3684,7 +3729,7 @@
       }
     }catch(error){
       // Keep the same receipt across network errors and app restarts.
-      if(job.phase==='sending' && /HTTP (400|403|401)\b/.test(error.message)){
+      if(job.phase==='sending' && /HTTP (400|403|401)\b|Zapis wstrzymany/.test(error.message)){
         job.phase='error';job.message=error.message;recordAssignment(job);
       }
     }
@@ -3700,6 +3745,12 @@
     if(document.hidden || window.budgetViewerRole!=='owner')return;
     assignments().filter(j=>!['confirmed','error'].includes(j.phase)).forEach(j=>runAssignment(jobKey(j)));
   }
+  // The 2027 queue has its own view and counter. Forward durable outbox
+  // transitions there too, rather than waiting for the user to reopen it.
+  window.addEventListener(assignmentEvent,event=>{
+    if(/^alerty24-queue\|[a-f0-9]{16}$/.test(event.detail?.key||'')&&['confirmed','error'].includes(event.detail?.phase))
+      window.budgetYearFallback?.assignmentProgress?.();
+  });
   window.addEventListener('online',resumeAssignments);
   document.addEventListener('visibilitychange',resumeAssignments);
   setInterval(resumeAssignments,5000);
@@ -5347,7 +5398,7 @@
         const {byKey}=assignmentCommands(vals[5].values||[]);
         const active=(snapshot.rows||[]).filter(r=>/^alerty24-queue\|[a-f0-9]{16}$/.test(r.key)&&r.date?.startsWith('2026-')&&r.accountLabel==='R1'&&r.currency==='PLN'&&Number.isSafeInteger(r.amountCents)&&r.amountCents>0&&!r.bridgeArchived&&!r.postedEvidence&&!r.bridgeBlocked&&!r.targetNeedsReview&&r.decision?.action!=='DEFER'&&!historyIds.has(r.key.split('|').pop())&&snapshot.existingRows?.some(t=>t.month===r.date.slice(0,7))).map(r=>{
           const command=byKey.get(r.key),job=storedAssignment(r.key),id=r.key.split('|').pop();
-          return {key:r.key,gmailMessageId:id,date:r.date,amountCents:r.amountCents,reason:'DO PRZYPISANIA',description:merchantDescription(descriptions.get(id),r.description)||'Zakup kartą',requested:!!r.decision||!!(command&&!/^Błąd/i.test(command.result||''))||!!(job&&job.phase!=='error')};
+          return {key:r.key,gmailMessageId:id,date:r.date,amountCents:r.amountCents,reason:'DO PRZYPISANIA',description:merchantDescription(descriptions.get(id),r.description)||'Zakup kartą',requested:!!r.decision||!!(command&&!/^Błąd/i.test(command.result||''))||!!(job&&job.phase!=='error'),receiptConfirmed:command?.result==='OK'||job?.phase==='confirmed',assignmentError:job?.phase==='error'?job.message:command&&/^Błąd/i.test(command.result||'')?command.result:''};
         });
         return {history,reviews,active,descriptions,registry:vals[4].values||null};
       }
@@ -5507,6 +5558,11 @@
         priorSalary,
         archiveCategory:(month,name)=>archiveCategory(archivePlan,archiveActual,month,name),
         refresh: refreshYearSnapshot, refreshCount:refreshYearCount,
+        assignmentProgress:()=>{
+          const root=document.querySelector('#app #budget-year-plan.assignment-wrap');
+          if(root)root.dispatchEvent(new Event('budget-year-queue-refresh'));
+          else refreshYearSnapshot().catch(()=>{});
+        },
         renderQueue: host => {
           const opts=()=>({planRows:data.values,decisions:decisionRows,journal:journalRows,legacyReviews,legacyHistory,legacyActive,legacyReady:yearLegacyReady,merchantDescriptions,reconciliation,renderLegacyAssignment:role==='owner'&&yearLegacyReady?renderLegacyAssignment:null,submit:role==='owner'&&yearLegacyReady?submitYearDecision:null,openTradeInterest:role==='owner'?()=>{if(issued!==token||!sessionValid()||window.budgetViewerRole!=='owner')return;openInterestForm(message=>{const note=document.createElement('p');note.setAttribute('role','status');note.textContent=message;host.prepend(note);refreshYearSnapshot().catch(()=>{});},'TRRazem');}:null});
           const retry=async()=>{await refreshYearSnapshot();return {alerts:alertRows,options:opts()};};

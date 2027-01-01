@@ -381,7 +381,7 @@ function yearDecisionForm(card,e,options,preset={}){
     confirm.checked=false;refresh();
   }
   type.onchange=renderDetails;account.onchange=renderDetails;[date,amount,desc].forEach(i=>i.oninput=refresh);confirm.onchange=refresh;
-  button.onclick=async()=>{if(busy||submitted||button.disabled)return;const req=build();busy=true;form.setAttribute('aria-busy','true');refresh();status.textContent='Przekazuję dyspozycję…';try{status.textContent=await options.submit(req);submitted=true;}catch(error){status.textContent=String(error?.message||'Nie potwierdzono zapisu. Odśwież.');}finally{busy=false;form.removeAttribute('aria-busy');refresh();}};
+  button.onclick=async()=>{if(busy||submitted||button.disabled)return;const req=build();busy=true;form.setAttribute('aria-busy','true');refresh();status.textContent='Przekazuję dyspozycję…';try{status.textContent=await options.submit(req);submitted=true;}catch(error){status.textContent=String(error?.message||'Nie potwierdzono zapisu. Odśwież.');}finally{busy=false;form.removeAttribute('aria-busy');refresh();if(submitted)options.onSaved?.();}};
   form.append(type,detail,label,button,status);card.append(form);renderDetails();
 }
 function alertList(rows,hidden,options){
@@ -422,7 +422,7 @@ export function queueModel(alertRows,options={}){
     const id=String(r.key||'').replace(/^alerty24-queue\|/,'');
     if(!/^[a-f0-9]{16}$/.test(id)||selected.has(id)||used.has(id)||legacyIds.has(id)||!isoDay(r.date)?.startsWith('2026-')||!Number.isSafeInteger(r.amountCents)||r.amountCents<=0)continue;
     selected.add(id);
-    const item={id,legacyKey:r.key,date:isoDay(r.date),directionUI:'expense',account:'R1',currency:'PLN',cents:r.amountCents,legacy:true,legacyActive:true,description:r.description,displayDescription:merchantDescription(r.description,sourceDescriptions?.get(id)),requested:!!r.requested};
+    const item={id,legacyKey:r.key,date:isoDay(r.date),directionUI:'expense',account:'R1',currency:'PLN',cents:r.amountCents,legacy:true,legacyActive:true,description:r.description,displayDescription:merchantDescription(r.description,sourceDescriptions?.get(id)),requested:!!r.requested,receiptConfirmed:!!r.receiptConfirmed,assignmentError:r.assignmentError||''};
     if(r.requested||!options.legacyReady)review.push(item);else pending.push(item);
   }
   for(const e of live){
@@ -530,7 +530,17 @@ export function showYearQueue(alertRows,onRetry,host,onBudget,options={}){
   const search=make('input');search.type='search';search.placeholder='Szukaj sklepu, pozycji lub kwoty';search.setAttribute('aria-label',search.placeholder);search.className='expense-history-search';search.hidden=true;let query='',historyLimit=50;
   const control=make('details',undefined,'u47-control');
   control.style.margin='0 0 12px';
-  let opts={...options,events:alertEvidence(alertRows)||[],submit:model.known?options.submit:null};
+  let refreshTimer,refreshDelay=3000;
+  function scheduleRefresh(delay=refreshDelay){
+    clearTimeout(refreshTimer);
+    refreshTimer=setTimeout(()=>{
+      if(!n.isConnected)return;
+      if(document.hidden||b.disabled||n.querySelector('[aria-busy="true"]')){scheduleRefresh(Math.max(delay,3000));return;}
+      b.click();
+    },delay);
+  }
+  let opts={...options,events:alertEvidence(alertRows)||[],submit:model.known?options.submit:null,onSaved:()=>scheduleRefresh(0)};
+  n.addEventListener('budget-year-queue-refresh',()=>{refreshDelay=3000;scheduleRefresh(0);});
   // Collapsed on entry, and never force open on a refresh/status change.
   control.open=false;
   function updateControl(){
@@ -580,11 +590,12 @@ export function showYearQueue(alertRows,onRetry,host,onBudget,options={}){
     if(mode==='pending'){
       const d=make('details');d.style.gridColumn='1/-1';d.append(make('summary','Wybierz kategorię'));
       if(e.legacyActive){
-        if(typeof opts.renderLegacyAssignment==='function')opts.renderLegacyAssignment(d,e,()=>b.click());
+        if(e.assignmentError)d.append(make('p','Nie potwierdzono zapisu: '+e.assignmentError,'y-note'));
+        if(typeof opts.renderLegacyAssignment==='function')opts.renderLegacyAssignment(d,e,()=>{refreshDelay=3000;scheduleRefresh(0);});
         else d.append(make('p','Odśwież kolejkę, aby potwierdzić dostęp do grudnia.','y-meta'));
       }else yearDecisionForm(d,e,opts);card.append(d);
     }else{
-      const reason=e.conflict?'Sprzeczne kopie alertu – do kontroli':e.requested?'Przekazano dyspozycję · w trakcie księgowania':e.legacy?'Autoryzacja z 2026 – oczekuje na rozliczenie':e.date?.startsWith('2026-')?'Operacja z poprzedniego roku – nie przypisuj w 2027':!e.date?'Wymaga ustalenia daty operacji, nie daty odbioru maila':'Wymaga uzgodnienia źródła przed przypisaniem';
+      const reason=e.conflict?'Sprzeczne kopie alertu – do kontroli':e.requested?(e.receiptConfirmed?'Przypisanie zapisane · oczekuje na potwierdzenie księgowania':'Trwa zapis dyspozycji'):e.legacy?'Autoryzacja z 2026 – oczekuje na rozliczenie':e.date?.startsWith('2026-')?'Operacja z poprzedniego roku – nie przypisuj w 2027':!e.date?'Wymaga ustalenia daty operacji, nie daty odbioru maila':'Wymaga uzgodnienia źródła przed przypisaniem';
       card.append(make('small',reason,'y-meta'));
       if(e.requested&&!e.legacy)yearDecisionForm(card,e,opts);
     }
@@ -605,7 +616,11 @@ export function showYearQueue(alertRows,onRetry,host,onBudget,options={}){
       if(filtered.length>historyLimit){const more=make('button','Pokaż kolejne pozycje ('+(filtered.length-historyLimit)+')');more.type='button';more.onclick=()=>{historyLimit+=50;toggle();};body.append(more);}return;
     }
     items.forEach(e=>body.append(renderCard(e,'pending')));
-    if(checks.length){const d=make('details',undefined,'compact-pending');d.open=true;d.append(make('summary','W trakcie / do uzgodnienia · '+checks.length));checks.forEach(e=>d.append(renderCard(e,'review')));body.append(d);}
+    const processing=checks.filter(e=>e.requested),exceptions=checks.filter(e=>!e.requested);
+    // Saved categories aren't editable again; show only a collapsed posting
+    // status while awaiting the independent financial receipt.
+    if(processing.length){const d=make('details',undefined,'compact-pending');d.dataset.processing='';d.append(make('summary','W trakcie księgowania · '+processing.length));processing.forEach(e=>d.append(renderCard(e,'review')));body.append(d);}
+    if(exceptions.length){const d=make('details',undefined,'compact-pending');d.dataset.exceptions='';d.open=true;d.append(make('summary','Do uzgodnienia · '+exceptions.length));exceptions.forEach(e=>d.append(renderCard(e,'review')));body.append(d);}
     if(!items.length&&!checks.length)body.append(make('p',model.known?'Brak kolejnych operacji do przypisania.':'Nie udało się potwierdzić listy.'));
     if(typeof opts.submit==='function'&&yearDecisionRows(opts.decisions)!==null){
       const actions=kind==='expense'?[['Dodaj wydatek ręcznie',{type:'WYDATEK'}],['Dodaj operację w EUR',{type:'WYDATEK',euro:true}],['Przesunięcie środków / inwestycje',{type:'TRANSFER'}]]:[['Dodaj wpływ ręcznie',{type:'WPŁYW'}],['Dodaj operację w EUR',{type:'WPŁYW',euro:true}],['Odsetki od oszczędności',{type:'WPŁYW',interest:true}]];
@@ -623,16 +638,20 @@ export function showYearQueue(alertRows,onRetry,host,onBudget,options={}){
       const updated=queueModel(next.alerts,next.options);
       if(!updated.known)throw Error('Niepełny odczyt kolejki.');
       const unchanged=JSON.stringify([model,opts.events,opts.planRows,opts.decisions,typeof opts.submit])===JSON.stringify([updated,alertEvidence(next.alerts)||[],next.options.planRows,next.options.decisions,typeof next.options.submit]);
-      const oldY=window.scrollY,reviewOpen=body.querySelector('details.compact-pending')?.open;
-      model=updated;opts={...next.options,events:alertEvidence(next.alerts)||[],submit:next.options.submit};
+      const oldY=window.scrollY,reviewOpen=body.querySelector('details[data-exceptions]')?.open,processingOpen=body.querySelector('details[data-processing]')?.open;
+      model=updated;opts={...next.options,events:alertEvidence(next.alerts)||[],submit:next.options.submit,onSaved:()=>{refreshDelay=3000;scheduleRefresh(0);}};
       updateControl();
-      if(!unchanged){toggle();const review=body.querySelector('details.compact-pending');if(review&&reviewOpen!==undefined)review.open=reviewOpen;window.scrollTo(0,oldY);}
+      if(!unchanged){toggle();const review=body.querySelector('details[data-exceptions]'),processing=body.querySelector('details[data-processing]');if(review&&reviewOpen!==undefined)review.open=reviewOpen;if(processing&&processingOpen!==undefined)processing.open=processingOpen;window.scrollTo(0,oldY);}
       n.querySelector('[data-year-queue-warning]')?.remove();
       refreshStatus.textContent='Odświeżono · '+new Intl.DateTimeFormat('pl-PL',{hour:'2-digit',minute:'2-digit',timeZone:'Europe/Warsaw'}).format(new Date());
     }catch(error){
       if(n.isConnected)refreshStatus.textContent='Nie udało się odświeżyć. Zachowano ostatni odczyt. Spróbuj ponownie.';
-    }finally{b.disabled=false;body.inert=false;manual.inert=false;b.textContent='Odśwież';}
+    }finally{
+      b.disabled=false;body.inert=false;manual.inert=false;b.textContent='Odśwież';
+      if(model.review.some(e=>e.requested)){refreshDelay=Math.min(30000,Math.max(3000,refreshDelay*2));scheduleRefresh();}
+    }
   };
+  if(model.review.some(e=>e.requested))scheduleRefresh();
   search.oninput=()=>{query=String(search.value||'');historyLimit=50;toggle()};expense.onclick=()=>{kind='expense';toggle()};income.onclick=()=>{kind='income';toggle()};pending.onclick=()=>{tab='pending';toggle()};history.onclick=()=>{tab='history';toggle()};toggle();
   return n;
 }
