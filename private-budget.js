@@ -770,6 +770,14 @@
   async function verifiedWalletRead(){
     const session=token,now=new Date();
     if(!session||Date.now()>=expires||window.budgetViewerRole!=='owner')throw Error('Sesja wygasła.');
+    if(window.budgetYearFallback){
+      return shareRead('wallet-2027|'+session,async()=>{
+        const [opening,journal,registry,projection]=await walletRanges(["'Otwarcie sald 2027'!A1:D50","'Dziennik 2027'!A1:O5000","'Rejestr wiadomości Erste TEST'!A1:R","'Zdarzenia 2027'!A1:S"]);
+        const [{yearWallet},trade]=await Promise.all([import('./budget-year-plan.js'),walletTradeBalances("'Lokaty i obligacje kr'!").catch(()=>[])]);
+        requireSheetSession(session);
+        return yearWallet(opening,journal,registry,projection,trade);
+      });
+    }
     if(walletRetrySession===session && Date.now()<walletRetryAt)throw walletRetryError;
     return shareRead('wallet-verified|'+session,async()=>{
       const [model,evidence]=await Promise.allSettled([
@@ -5298,7 +5306,7 @@
       const response = await fetch(url,{headers:{Authorization:'Bearer '+issued},cache:'no-store',credentials:'omit',redirect:'error'});
       if (!response.ok) throw Error('Nie udało się odczytać prywatnego planu 2027.');
       const data = await response.json();
-      const {showYearPlan,showYearQueue,monthOfPlan,yearDecisionRows,yearChoices,canRequestYear,alertEvidence} = await import('./budget-year-plan.js');
+      const {showYearPlan,showYearQueue,monthOfPlan,yearDecisionRows,yearChoices,canRequestYear,alertEvidence,validYearRequest} = await import('./budget-year-plan.js');
       monthOfPlan(data.values,period.year,period.month);
       // The private execution and mail-control ranges are separate from legacy 2026 accounting.
       // An unavailable or malformed range is not interpreted as zero.
@@ -5306,7 +5314,7 @@
       try {
         const query = new URLSearchParams({valueRenderOption:'UNFORMATTED_VALUE'});
         query.append('ranges',"'Wykonanie 2027'!A1:N130");
-        query.append('ranges',"'Alerty 2027 – kontrola'!A1:R5000");
+        query.append('ranges',"'Zdarzenia 2027'!A1:S5000");
         const reading = await fetch('https://sheets.googleapis.com/v4/spreadsheets/'+testFileId+'/values:batchGet?'+query,
           {headers:{Authorization:'Bearer '+issued},cache:'no-store',credentials:'omit',redirect:'error'});
         if(reading.ok){
@@ -5318,11 +5326,10 @@
       } catch (_) { /* Plan remains available without fabricated execution. */ }
 
       // Only this narrow request writer is enabled in the 2027 fallback. No legacy write route is opened.
-      const decisionRange=encodeURIComponent("'Dyspozycje 2027'!A:J");
+      const decisionRange=encodeURIComponent("'Dyspozycje 2027'!A:K");
       async function submitYearDecision(req){
         if(role!=='owner'||window.budgetViewerRole!=='owner'||issued!==token||!sessionValid())throw Error('Zaloguj się jako właściciel.');
-        const event=alertEvidence(alertRows)?.find(e=>e.id===req[0]);
-        if(!canRequestYear(event)||req.length!==8||req[1]!==event.date||req[2]!==event.account||req[3]!==event.cents||req[4]!== (event.direction==='DBIT'?'WYDATEK':'WPŁYW')||req[7]!=='TAK'||!yearChoices(data.values,event.direction).some(c=>c[0]===req[5]&&c[1]===req[6]))throw Error('Niepoprawna dyspozycja.');
+        if(!validYearRequest(req,alertEvidence(alertRows)||[],data.values))throw Error('Niepoprawna dyspozycja.');
         const base='https://sheets.googleapis.com/v4/spreadsheets/'+testFileId;
         const read=path=>sheetRequest(base+path);
         const verify=async()=>{
@@ -5330,7 +5337,7 @@
           if(list===null)throw Error('Nieprawidłowy rejestr dyspozycji.');
           const found=list.filter(r=>String(r[0])===req[0]);
           if(!found.length)return null;
-          if(found.some(r=>req.some((v,i)=>String(v)!==String(r[i]))))throw Error('Istnieje inna dyspozycja dla tego alertu; odśwież i sprawdź.');
+          if(found.some(r=>req.some((v,i)=>(i<8||i===10)&&String(v)!==String(r[i]??''))))throw Error('Istnieje inna dyspozycja dla tego alertu; odśwież i sprawdź.');
           const last=found[found.length-1];return (last[8]||'OCZEKUJE')+(last[9]?' · '+last[9]:' · dyspozycja przekazana do cyklu BANK.');
         };
         const before=await verify();if(before)return before;
@@ -5504,6 +5511,7 @@
     if (!token || Date.now() >= expires) report(error);
   });
 })();
+
 
 
 
