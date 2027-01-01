@@ -818,16 +818,40 @@ export function yearDashboard(planRows,executionRows,journal,month,now=periodNow
     native:{state,known,planIncome:p.income,planExpense:p.expenses,planRemainder:p.remainder,plannedReserve,incomes,allocations,actualAlloc,
       bankIncome,carryIn,carryOut,actualRemainder:known?diffMoney(diffMoney(actualIncome,actualExpense),actualAlloc):null,effectiveIncome,provisional,available,outlook,forecastIncome,remainingExpense,remainingAllocation,rows:visibleRows,transfers,readAt:Date.now()}};
 }
-export function yearCategory(plan,actual,journal,month,name,priorSalary=null,alertRows=null){
-  const d=yearDashboard(plan,actual,journal,month,undefined,priorSalary,alertRows), c=d.categories.find(x=>x.name===name);
+// Same cumulative allowance and thresholds as the 2026 T7 daily counter.
+export function foodDailyBudget(year,month,execution,now=new Date()){
+  if(!Number.isFinite(execution)||!Number.isInteger(year)||!Number.isInteger(month)||month<1||month>12)return null;
+  const [currentYear,currentMonth,currentDay]=new Intl.DateTimeFormat('sv-SE',{
+    timeZone:'Europe/Warsaw',year:'numeric',month:'2-digit',day:'2-digit'
+  }).format(now).split('-').map(Number);
+  const selected=year*12+month,current=currentYear*12+currentMonth;
+  if(selected>current)return null;
+  const dailyLimit=150,daysInMonth=new Date(Date.UTC(year,month,0)).getUTCDate();
+  const dayOfMonth=selected===current?currentDay:daysInMonth;
+  const cumulativeAllowance=dayOfMonth*dailyLimit;
+  const monthExecution=Math.round(execution*100)/100;
+  const availableToday=diffMoney(cumulativeAllowance,monthExecution);
+  return {dailyLimit,dayOfMonth,daysInMonth,monthNumber:month,year,monthExecution,
+    cumulativeAllowance,availableToday,monthlyAllowance:daysInMonth*dailyLimit,
+    status:availableToday<0?'over':availableToday<dailyLimit?'warning':'ok'};
+}
+
+export function yearCategory(plan,actual,journal,month,name,priorSalary=null,alertRows=null,archivePlan=null,archiveActual=null,now=new Date()){
+  const period=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Warsaw',year:'numeric',month:'2-digit'}).format(now);
+  const d=yearDashboard(plan,actual,journal,month,period,priorSalary,alertRows),c=d.categories.find(x=>x.name===name);
   if(!c)throw Error('Nie znaleziono kategorii.');
   const history=[];
-  for(let m=1;m<=month;m++){
-    const a=m===month?d:yearDashboard(plan,actual,journal,m,undefined,priorSalary,alertRows),entry=a.categories.find(x=>x.name===name);
-    if(a.native.known)history.push({month:monthsFull[m-1],shortMonth:monthsShort[m-1],value:entry?.execution??0});
-    else return {...c,category:name,native2027:true,nativeKnown:d.native.known};
+  // History is actual execution, not plan or an artificial zero in an unverified period.
+  for(let m=1;m<=month&&monthKey(2027,m)<=period;m++){
+    const a=m===month?d:yearDashboard(plan,actual,journal,m,period,priorSalary,alertRows),entry=a.categories.find(x=>x.name===name);
+    history.push({month:monthsFull[m-1],shortMonth:monthsShort[m-1],value:a.native.known&&Number.isFinite(entry?.execution)?entry.execution:null});
   }
-  return {...c,category:name,native2027:true,nativeKnown:d.native.known,history:{year:2027,months:history}};
+  // Match only the renamed food category and categories with the same archive name.
+  // Do not infer comparable totals for reorganised categories.
+  const previous=priorCategoryHistory(archivePlan,archiveActual,name);
+  return {...c,category:name,native2027:true,nativeKnown:d.native.known,
+    ...(name==='Żywność i chemia'?{dailyBudget:foodDailyBudget(2027,month,c.execution,now),dailyFuture:monthKey(2027,month)>period}:{}),
+    history:{year:2027,months:history,...(previous?{previous}:{})}};
 }
 
 // Earlier 2026 periods were not exposed by the legacy PWA. Preserve the actual
@@ -857,7 +881,24 @@ export function archiveDashboard(plan,execution,month,priorSalary=null){
   return {archiveSummary:true,year:2026,monthNumber:month,maxYear:2027,maxMonth:12,isCurrentMonth:false,isClosedMonth:true,dochody:income,wydatki:expense,financialFlows,categories:cats,
     decemberClose:close,native:{known:true,planIncome:plannedIncome,planExpense:plannedExpense,incomes,bankIncome,carryOut:month===12&&Number.isFinite(priorSalary)&&priorSalary>0?[{day:"2026-12-30",amount:priorSalary}]:[],readAt:Date.now()}};
 }
+export function priorCategoryHistory(plan,actual,name){
+  const archiveName=name==='Żywność i chemia'?'Wyżywienie i chemia':name;
+  const index=archiveCategories.indexOf(archiveName);
+  if(index<0)return null;
+  const months=Array.from({length:12},(_,i)=>{
+    let value=null;
+    try{
+      // Require a genuine numeric cell; blanks must not look like zero spend.
+      if(Number.isFinite(actual?.[13+index]?.[i+2])){
+        value=archiveDashboard(plan,actual,i+1).categories.find(c=>c.name===archiveName).execution;
+      }
+    }catch{}
+    return {month:monthsFull[i],shortMonth:monthsShort[i],value};
+  });
+  return {year:2026,months};
+}
+
 export function archiveCategory(plan,actual,month,name){
   const c=archiveDashboard(plan,actual,month).categories.find(x=>x.name===name);if(!c)throw Error('Brak kategorii w archiwum.');
-  return {...c,category:name,archiveSummary:true,subcategories:[],history:{year:2026,months:Array.from({length:month},(_,i)=>({month:monthsFull[i],shortMonth:monthsShort[i],value:archiveDashboard(plan,actual,i+1).categories.find(x=>x.name===name).execution}))}};
+  return {...c,category:name,archiveSummary:true,subcategories:[],...(name==='Wyżywienie i chemia'?{dailyBudget:foodDailyBudget(2026,month,c.execution)}:{}),history:{year:2026,months:Array.from({length:month},(_,i)=>({month:monthsFull[i],shortMonth:monthsShort[i],value:archiveDashboard(plan,actual,i+1).categories.find(x=>x.name===name).execution}))}};
 }

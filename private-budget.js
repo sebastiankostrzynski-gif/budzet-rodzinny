@@ -5552,7 +5552,7 @@
       const stamped=d=>{d.native.readAt=yearReadAt;return d;};
       const fallback = window.budgetYearFallback = { period, selected, archive:false,
         dashboard: month=>stamped(yearDashboard(data.values,executionRows,journalRows,month,undefined,priorSalary,alertRows)),
-        category: (month,name)=>yearCategory(data.values,executionRows,journalRows,month,name,priorSalary,alertRows),
+        category: (month,name)=>yearCategory(data.values,executionRows,journalRows,month,name,priorSalary,alertRows,archivePlan,archiveActual),
         archiveDashboard: month=>stamped(archiveDashboard(archivePlan,archiveActual,month,priorSalary)),
         decemberClose:()=>decemberClose(archiveActual,priorSalary),
         priorSalary,

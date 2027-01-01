@@ -1803,6 +1803,18 @@ body.amounts-hidden .history-chart{visibility:hidden}
     linear-gradient(135deg,#d7c3e5,#f5ebfa 42%,#b99bc9 76%,#886499);
   box-shadow:inset 1px 0 1px white,1px 1px 0 #6e517a,2px 3px 3px #58326630;
 }
+
+/* Cross-year history: readable labels and horizontal swiping on narrow screens. */
+.history-legend{display:flex;gap:14px;align-items:center;margin:0 0 12px;color:#53616d;font-size:12px;font-weight:650}
+.history-legend span{display:inline-flex;align-items:center;gap:6px}
+.history-legend i{width:10px;height:10px;border-radius:3px;display:inline-block}
+.history-chart.history-comparison{overflow-x:auto;gap:4px;justify-content:flex-start;scrollbar-width:thin;padding-bottom:3px;touch-action:pan-x pan-y}
+.history-comparison .history-bar-wrap{flex:1 0 31px;min-width:31px;max-width:48px;touch-action:pan-x pan-y}
+.history-comparison .history-bar{max-width:24px}
+.history-comparison .history-month small{display:block;font-size:9px;font-weight:500;line-height:1.05;color:#697783}
+.history-unknown .history-bar{height:0!important;min-height:0;box-shadow:none}
+.history-unknown .history-month{opacity:.65}
+
 </style>
 
 <style>.form-return-status:empty{display:none}</style>
@@ -5077,12 +5089,13 @@ const bigDec = (() => {
     }
 
     const foodCategory_ = 'Wyżywienie i chemia';
+    const isFoodCategory_ = name => name === foodCategory_ || name === 'Żywność i chemia';
     const budgetDateFormat_ = new Intl.DateTimeFormat('en-GB', {
       timeZone: 'Europe/Warsaw', year: 'numeric', month: '2-digit', day: '2-digit'
     });
 
     function dailyLimitIsStale_(data, year, month, now = new Date()) {
-      if (data.category !== foodCategory_ || !data.dailyBudget) return false;
+      if (!isFoodCategory_(data.category) || !data.dailyBudget) return false;
       const [day, currentMonth, currentYear] = budgetDateFormat_.format(now).split('/').map(Number);
       if (Number(year) === currentYear && Number(month) === currentMonth) {
         return Number(data.dailyBudget.dayOfMonth) !== day;
@@ -5096,12 +5109,12 @@ const bigDec = (() => {
         return '<p class="daily-limit-note" role="status">Aktualizuję limit dla wybranego dnia…</p>';
       }
       let dailyBudgetHtml = '';
+      if (isFoodCategory_(data.category) && !data.dailyBudget && data.native2027) {
+        return '<div class="daily-limit-card"><div class="daily-limit-title">🛒 Dzienny limit · 150 zł / dzień</div><div class="daily-limit-note">' +
+          (data.dailyFuture ? 'Limit zacznie się naliczać od pierwszego dnia miesiąca.' : 'Brak potwierdzonego wykonania — dostępny limit chwilowo nieznany.') + '</div></div>';
+      }
 
-      if (
-        data.category ===
-        'Wyżywienie i chemia' &&
-        data.dailyBudget
-      ) {
+      if (isFoodCategory_(data.category) && data.dailyBudget) {
 
         const daily =
           data.dailyBudget;
@@ -5136,9 +5149,8 @@ const bigDec = (() => {
                 availableToday
               );
 
-        const isViewingCurrentMonth =
-          Number(selectedYear) === Number(maxYear) &&
-          Number(selectedMonth) === Number(maxMonth);
+        const [, currentMonth, currentYear] = budgetDateFormat_.format(new Date()).split('/').map(Number);
+        const isViewingCurrentMonth = Number(year) === currentYear && Number(month) === currentMonth;
 
         const dailyStatusLabel =
           daily.status === 'over'
@@ -5214,7 +5226,7 @@ const bigDec = (() => {
 
     function updateVisibleDailyLimit_(data, year, month) {
       const slot = document.getElementById('food-daily-limit');
-      if (!slot || activeView_ !== 'category' || activeCategory_ !== foodCategory_ ||
+      if (!slot || activeView_ !== 'category' || !isFoodCategory_(activeCategory_) ||
           Number(selectedYear) !== year || Number(selectedMonth) !== month) return;
       if (!data || dailyLimitIsStale_(data, year, month)) {
         slot.innerHTML = '<p role="status">Brak aktualnego limitu. <button type="button" onclick="refreshVisibleDailyLimit_()">Ponów odczyt</button></p>';
@@ -5226,10 +5238,17 @@ const bigDec = (() => {
     }
 
     function refreshVisibleDailyLimit_() {
-      if (activeView_ !== 'category' || activeCategory_ !== foodCategory_) return;
+      if (activeView_ !== 'category' || !isFoodCategory_(activeCategory_)) return;
       const year = Number(selectedYear), month = Number(selectedMonth);
       const slot = document.getElementById('food-daily-limit');
       if (!slot) return;
+      if (window.budgetYearFallback && (year===2027||dashboardData?.archiveSummary)) {
+        try {
+          const data=year===2027?window.budgetYearFallback.category(month,activeCategory_):window.budgetYearFallback.archiveCategory(month,activeCategory_);
+          updateVisibleDailyLimit_(data,year,month);
+        } catch { updateVisibleDailyLimit_(null,year,month); }
+        return;
+      }
       const cached = getCachedCategoryDetail(foodCategory_, year, month);
       if (cached && cached.isFresh && cached.data && categoryMatchesDashboard_(cached.data, foodCategory_, year, month) && !dailyLimitIsStale_(cached.data, year, month)) {
         if (slot.dataset.day !== String(cached.data.dailyBudget?.dayOfMonth)) {
@@ -5817,7 +5836,7 @@ tripsHtml = `
         </div>
 
 
-        ${data.category === foodCategory_ ? '<div id="food-daily-limit">' + dailyLimitHtml_(data, selectedYear, selectedMonth) + '</div>' : ''}
+        ${isFoodCategory_(data.category) ? '<div id="food-daily-limit">' + dailyLimitHtml_(data, selectedYear, selectedMonth) + '</div>' : ''}
         
 
 
@@ -5839,6 +5858,7 @@ tripsHtml = `
       `;
 
       app.querySelector('.detail-sticky-bar').categorySignature = signature;
+      revealSelectedHistory_();
       if(data.native2027){
         const panel=document.getElementById('entry-panel');
         [...panel.querySelectorAll('.subcategory-card')].forEach((card,i)=>{
@@ -5899,170 +5919,91 @@ function toggleHolidayTrips() {
   }
 }
     function renderHistoryHtml(data) {
-
       const history = data && data.history;
-
-      if (!history || !Array.isArray(history.months)) {
-        return '';
-      }
-
-      // Historia kategorii pokazuje dane od stycznia 2026
-      // tylko do miesiąca aktualnie wybranego na dashboardzie.
-      // Przykład: po cofnięciu do września widzimy Sty–Wrz,
-      // a w październiku Sty–Paź.
-      let historyEndIndex = history.months.length - 1;
-
-      if (Number(history.year) === Number(selectedYear)) {
-        historyEndIndex = Math.min(
-          history.months.length - 1,
-          Math.max(0, Number(selectedMonth) - 1)
-        );
-      } else if (Number(history.year) > Number(selectedYear)) {
-        return '';
-      }
-
-      const months = history.months.slice(0, historyEndIndex + 1);
-
-      const values = months.map(function(item) {
-        return Number(item.value) || 0;
-      });
-
-      const maxValue = Math.max(...values, 0);
-
-      const total = values.reduce(
-        function(sum, value) {
-          return sum + value;
-        },
-        0
-      );
-
-      const historyStyle =
-        categoryStyle[data.category] ||
-        { color: '#39aa6b' };
-
-      const historyScope=[data.category,selectedYear,selectedMonth].join('|');
+      if (!history || !Array.isArray(history.months)) return '';
+      const year = Number(history.year)||Number(selectedYear);
+      if(year>Number(selectedYear))return '';
+      const currentMonths=history.months.slice(0,year===Number(selectedYear)?Number(selectedMonth):history.months.length)
+        .map((item,i)=>({...item,year,monthNumber:i+1,key:year+'-'+(i+1)}));
+      const prior=history.previous;
+      const priorYear=Number(prior?.year);
+      const comparable=priorYear<year&&Array.isArray(prior?.months);
+      const priorMonths=comparable?prior.months.map((item,i)=>({...item,year:priorYear,monthNumber:i+1,key:priorYear+'-'+(i+1)})):[];
+      const months=[...priorMonths,...currentMonths];
+      if(!months.length)return '';
+      const known=item=>item.value!==null&&item.value!==undefined&&Number.isFinite(Number(item.value));
+      const maxValue=Math.max(0,...months.filter(known).map(item=>Number(item.value)));
+      const historyStyle=categoryStyle[data.category]||categoryStyle[categoryStyleAlias_[data.category]]||{color:'#39aa6b'};
+      const currentColor=historyStyle.color, priorColor='#7593ac';
+      const historyScope=[data.category,selectedYear,selectedMonth,comparable?'comparison-v2':'single-v2'].join('|');
       const rememberedHistory=(window.budgetHistorySelections_||{})[historyScope];
-      const currentHistoryIndex = rememberedHistory!==undefined && rememberedHistory<months.length ? rememberedHistory :
-        Number(selectedMonth) >= 1 && Number(selectedMonth) <= 12
-          ? Number(selectedMonth) - 1
-          : -1;
-
-      const currentMonth =
-        currentHistoryIndex >= 0 && months[currentHistoryIndex]
-          ? months[currentHistoryIndex]
-          : null;
-
-      let barsHtml = '';
-
-      months.forEach(function(item, index) {
-
-        const value = Number(item.value) || 0;
-        const isCurrent = index === currentHistoryIndex;
-        const hasVisibleValue = value >= 400;
-
-        const height =
-          maxValue > 0
-            ? Math.max(
-                (Math.max(value, 0) / maxValue) * 100,
-                value > 0 ? 1.8 : 1.2
-              )
-            : 1.2;
-
-        barsHtml += `
-
-          <div
-            role="button" tabindex="0" aria-label="${escapeHtml(item.month)}: ${formatPLN(value)}"
+      let currentHistoryIndex=months.findIndex(item=>item.key===rememberedHistory);
+      if(currentHistoryIndex<0)currentHistoryIndex=months.findIndex(item=>item.year===Number(selectedYear)&&item.monthNumber===Number(selectedMonth));
+      if(currentHistoryIndex<0)currentHistoryIndex=months.length-1;
+      const currentMonth=months[currentHistoryIndex];
+      const label=item=>item.month+' '+item.year;
+      const valueLabel=item=>known(item)?formatPLN(Number(item.value)):'Brak potwierdzonych danych';
+      const totalFor=(items,y)=>{
+        if(!items.length)return '';
+        const confirmed=items.filter(known);
+        const total=confirmed.reduce((sum,item)=>sum+Math.round(Number(item.value)*100),0)/100;
+        const caption=confirmed.length===items.length?'Łącznie od stycznia '+y:'Suma dostępnych miesięcy '+y;
+        return '<div class="history-total"><span>'+caption+'</span><strong>'+(confirmed.length?formatPLN(total):'Brak danych')+'</strong></div>';
+      };
+      const barsHtml=months.map((item,index)=>{
+        const value=known(item)?Number(item.value):null;
+        const isCurrent=index===currentHistoryIndex, isPrior=item.year===priorYear&&comparable;
+        const height=value===null?0:maxValue>0?Math.max(Math.max(value,0)/maxValue*100,value>0?1.8:1.2):1.2;
+        return `
+          <div role="button" tabindex="0" aria-label="${escapeHtml(label(item))}: ${escapeHtml(valueLabel(item))}"
             onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click()}"
-            class="history-bar-wrap${isCurrent ? ' history-current' : ''}"
-            data-month="${escapeHtml(item.month)}" data-index="${index}" aria-pressed="${isCurrent}"
-            data-value="${value}"
-            title="${escapeHtml(item.month)}: ${formatPLN(value)}"
-            onclick="showHistoryValue(this.dataset.month, this.dataset.value)"
-          >
-
-            <div class="history-bar-value">
-              ${hasVisibleValue ? formatHistoryValue(value) : ''}
-            </div>
-
-            <div
-              class="history-bar"
-              style="
-                height: ${height}%;
-                background: ${historyStyle.color};
-              "
-            ></div>
-
-            <div class="history-month${isCurrent ? ' history-month-current' : ''}">
-              ${escapeHtml(item.shortMonth)}
-            </div>
-
-          </div>
-
-        `;
-      });
-
-      const currentLabel =
-        currentMonth
-          ? currentMonth.shortMonth
-          : String(history.year || selectedYear);
-
+            class="history-bar-wrap${isCurrent?' history-current':''}${isPrior?' history-prior':''}${value===null?' history-unknown':''}"
+            data-key="${item.key}" data-month="${escapeHtml(item.month)}" data-short-month="${escapeHtml(item.shortMonth)}" data-year="${item.year}" data-index="${index}" aria-pressed="${isCurrent}"
+            data-value="${value===null?'':value}" title="${escapeHtml(label(item))}: ${escapeHtml(valueLabel(item))}" onclick="showHistoryValue(this)">
+            <div class="history-bar-value">${value!==null&&value>=400?formatHistoryValue(value):''}</div>
+            <div class="history-bar" style="height:${height}%;background:${isPrior?priorColor:currentColor}"></div>
+            <div class="history-month${isCurrent?' history-month-current':''}">${escapeHtml(item.shortMonth)}${comparable?'<small>'+String(item.year).slice(-2)+'</small>':''}</div>
+          </div>`;
+      }).join('');
       return `
-
-        <div class="history-card" data-history-scope="${escapeHtml(historyScope)}" data-history-year="${Number(history.year)||selectedYear}">
-
+        <div class="history-card" data-history-scope="${escapeHtml(historyScope)}" data-history-year="${year}">
           <div class="history-title-row">
-            <div class="history-title">
-              Historia wydatków
-            </div>
-
-            <div class="history-current-badge">
-              Wybrany: ${escapeHtml(currentLabel)}
-            </div>
+            <div class="history-title">Historia wydatków</div>
+            <div class="history-current-badge">Wybrany: ${escapeHtml(currentMonth.shortMonth)}${comparable?' '+currentMonth.year:''}</div>
           </div>
-
-          <div class="history-subtitle">
-            ${escapeHtml(data.category)} — ${Number(history.year)||selectedYear}
+          <div class="history-subtitle">${escapeHtml(data.category)} — ${comparable?priorYear+'–'+year:year}</div>
+          ${comparable?`<div class="history-legend"><span><i style="background:${priorColor}"></i>${priorYear}</span><span><i style="background:${currentColor}"></i>${year}</span></div>`:''}
+          <div class="history-chart${comparable?' history-comparison':''}">${barsHtml}</div>
+          <div id="history-selected" class="history-selected" aria-live="polite">
+            <span>${escapeHtml(label(currentMonth))}</span><strong>${escapeHtml(valueLabel(currentMonth))}</strong>
           </div>
-
-          <div class="history-chart">
-            ${barsHtml}
-          </div>
-
-          <div
-            id="history-selected"
-            class="history-selected" aria-live="polite"
-          >
-            ${currentMonth?`<span>${escapeHtml(currentMonth.month)} ${Number(history.year)||selectedYear}</span><strong>${formatPLN(currentMonth.value)}</strong>`:'Brak danych dla wybranego okresu'}
-          </div>
-
-          <div class="history-total">
-            <span>Łącznie od stycznia ${Number(history.year)||selectedYear}</span>
-            <strong>${formatPLN(total)}</strong>
-          </div>
-
-        </div>
-
-      `;
+          ${totalFor(priorMonths,priorYear)}${totalFor(currentMonths,year)}
+        </div>`;
     }
 
+    function revealSelectedHistory_(){
+      const chart=document.querySelector('.history-comparison'),bar=chart?.querySelector('.history-current');
+      if(!chart||!bar)return;
+      // The selected month stays visible without scrolling the page vertically.
+      const bounds=chart.getBoundingClientRect(), selected=bar.getBoundingClientRect();
+      if(selected.right>bounds.right)chart.scrollLeft+=selected.right-bounds.right+4;
+      else if(selected.left<bounds.left)chart.scrollLeft-=bounds.left-selected.left+4;
+    }
 
-    function showHistoryValue(month, value) {
-
-      const element =
-        document.getElementById('history-selected');
-
-      if (!element) {
-        return;
-      }
-
-      const card=element.closest('.history-card');
-      element.innerHTML='<span>'+escapeHtml(month)+' '+card.dataset.historyYear+'</span><strong>'+formatPLN(value)+'</strong>';
-      const badge=card.querySelector('.history-current-badge');if(badge)badge.textContent='Wybrany: '+month;
+    function showHistoryValue(selectedBar) {
+      const element=document.getElementById('history-selected');
+      if(!element||!selectedBar?.dataset)return;
+      const card=element.closest('.history-card'),d=selectedBar.dataset;
+      element.innerHTML='<span>'+escapeHtml(d.month)+' '+escapeHtml(d.year)+'</span><strong>'+(d.value===''?'Brak potwierdzonych danych':formatPLN(Number(d.value)))+'</strong>';
+      const badge=card.querySelector('.history-current-badge');
+      if(badge)badge.textContent='Wybrany: '+d.shortMonth+(card.querySelector('.history-comparison')?' '+d.year:'');
       card.querySelectorAll('.history-bar-wrap').forEach(bar=>{
-       const active=bar.dataset.month===month;bar.classList.toggle('history-current',active);bar.setAttribute('aria-pressed',String(active));
-       bar.querySelector('.history-month')?.classList.toggle('history-month-current',active);
-       if(active){window.budgetHistorySelections_ ||= {};window.budgetHistorySelections_[card.dataset.historyScope]=Number(bar.dataset.index);}
+        const active=bar===selectedBar;
+        bar.classList.toggle('history-current',active);bar.setAttribute('aria-pressed',String(active));
+        bar.querySelector('.history-month')?.classList.toggle('history-month-current',active);
       });
+      window.budgetHistorySelections_ ||= {};
+      window.budgetHistorySelections_[card.dataset.historyScope]=d.key;
       if(typeof applyAmountPrivacy_==='function')applyAmountPrivacy_();
     }
 
