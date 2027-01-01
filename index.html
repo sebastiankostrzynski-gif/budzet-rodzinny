@@ -1813,6 +1813,14 @@ body.amounts-hidden .history-chart{visibility:hidden}
 .history-comparison .history-bar{max-width:24px}
 .history-comparison .history-month small{display:block;font-size:9px;font-weight:500;line-height:1.05;color:#697783}
 .history-unknown .history-bar{height:0!important;min-height:0;box-shadow:none}
+.history-read-status:empty{display:none}
+.history-read-status,.history-crosswalk-note{color:#5d6e65;font-size:12px;line-height:1.45;margin:8px 0}
+.history-disclosure{min-width:0}
+.history-disclosure>.history-card,.history-disclosure [data-history-slot]>.history-card{margin:8px 0 0;padding:10px;box-shadow:none;border:1px solid #e1e6e3}
+.history-disclosure .history-title{font-size:15px}
+.history-disclosure .history-chart{height:145px}
+.history-disclosure summary{min-height:44px}
+
 .history-unknown .history-month{opacity:.65}
 
 </style>
@@ -5277,6 +5285,50 @@ const bigDec = (() => {
         () => updateVisibleDailyLimit_(null, year, month));
     }
 
+    // Historical series are cached in memory by the verified archive reader.
+    // Lazy chart disclosures do not add new Sheets calls or disturb the
+    // selected budget/month.
+    let visibleCategoryHistory_=null;
+    function historyDataAt_(path){
+      const d=visibleCategoryHistory_;
+      if(!d)return null;
+      if(path==='category')return d;
+      const [i,g]=path.split(':').map(Number),sub=d.subcategories?.[i];
+      const item=Number.isInteger(g)?sub?.detailGroups?.[g]:sub;
+      return item?.history?{category:d.category,historyLabel:item.name,historyKey:path,history:item.history}:null;
+    }
+    function fillCategoryHistorySlot_(slot){
+      const d=historyDataAt_(slot.dataset.historySlot);
+      if(!d)return;
+      slot.innerHTML=renderHistoryHtml(d);
+      revealSelectedHistory_(slot);
+      if(typeof applyAmountPrivacy_==='function')applyAmountPrivacy_();
+    }
+    function historyDisclosure_(path,title='Historia wydatków'){
+      const d=document.createElement('details');d.className='entry-subdetails history-disclosure';
+      const summary=document.createElement('summary');summary.textContent=title;
+      const slot=document.createElement('div');slot.dataset.historySlot=path;
+      d.append(summary,slot);d.addEventListener('toggle',()=>{if(d.open&&!slot.children.length)fillCategoryHistorySlot_(slot);});
+      return d;
+    }
+    function refreshVisibleCategoryHistory_(){
+      const fallback=window.budgetYearFallback,year=Number(selectedYear),month=Number(selectedMonth),name=activeCategory_;
+      if(year!==2027||activeView_!=='category'||typeof fallback?.refreshCategoryHistory!=='function')return;
+      const same=()=>window.budgetYearFallback===fallback&&activeView_==='category'&&activeCategory_===name&&Number(selectedYear)===year&&Number(selectedMonth)===month;
+      const status=document.getElementById('category-history-status');
+      if(status)status.textContent='Aktualizuję historię 2026…';
+      fallback.refreshCategoryHistory().then(()=>{
+        if(!same())return;
+        visibleCategoryHistory_=fallback.category(month,name);
+        for(const slot of document.querySelectorAll('[data-history-slot]'))if(slot.dataset.historySlot==='category'||slot.closest('details')?.open)fillCategoryHistorySlot_(slot);
+        if(status)status.textContent='';
+      }).catch(()=>{
+        if(!same()||!status)return;
+        status.replaceChildren(document.createTextNode('Nie udało się odczytać historii 2026. '));
+        const retry=document.createElement('button');retry.type='button';retry.className='back-button';retry.textContent='Ponów';retry.onclick=refreshVisibleCategoryHistory_;status.append(retry);
+      });
+    }
+
     function openCategory(categoryName, keepPosition = false) {
       if(activeView_==='dashboard')budgetReturnY_=window.scrollY;
       activeView_ = 'category';
@@ -5290,7 +5342,8 @@ const bigDec = (() => {
       const month = Number(selectedMonth);
 
       if(window.budgetYearFallback && (year===2027||year===2026)){
-        try{const d=year===2027?window.budgetYearFallback.category(month,categoryName):window.budgetYearFallback.archiveCategory(month,categoryName);renderCategoryDetails(d,keepPosition);}
+        try{const fallback=window.budgetYearFallback,d=year===2027?fallback.category(month,categoryName):fallback.archiveCategory(month,categoryName);renderCategoryDetails(d,keepPosition);
+          if(year===2027&&typeof fallback.refreshCategoryHistory==='function'&&!fallback.categoryHistoryFresh?.())refreshVisibleCategoryHistory_();}
         catch(error){showCategoryError(error.message);}
         return;
       }
@@ -5868,12 +5921,14 @@ tripsHtml = `
 
         <section id="entry-panel" class="entry-panel entry-subcategories" data-category="${escapeHtml(data.category)}" data-year="${selectedYear}" data-month="${selectedMonth}">${subcategoriesHtml}</section>
 
-        ${renderHistoryHtml(data)}
+        <div id="category-history-status" class="history-read-status" role="status"></div>
+        <div data-history-slot="category">${renderHistoryHtml(data)}</div>
 
       `;
 
       app.querySelector('.detail-sticky-bar').categorySignature = signature;
-      revealSelectedHistory_();
+      visibleCategoryHistory_=data;
+      revealSelectedHistory_(app);
       if(data.native2027){
         const panel=document.getElementById('entry-panel');
         [...panel.querySelectorAll('.subcategory-card')].forEach((card,i)=>{
@@ -5881,14 +5936,20 @@ tripsHtml = `
           const groups=sub.detailGroups||[];
           const rows=entries=>[...entries].sort((a,b)=>b.amount-a.amount).map(r=>'<div class="entry-row"><div><span>'+escapeHtml(r.description)+'</span><small>'+escapeHtml(r.day)+'</small></div><strong>'+formatPLN(r.amount)+'</strong></div>').join('');
           const detail=document.createElement('details');detail.className='entry-subdetails';
+          if(sub.history)card.append(historyDisclosure_(String(i),'Historia podkategorii'));
           if(groups.length){
-            // The outer card is the existing shared limit. Child groups show
-            // confirmed actuals; no fictional individual limits are created.
+            // Every detailed child is expandable, even with no expense this month.
             detail.open=true;
-            detail.innerHTML='<summary><span>Szczegółowe podkategorie</span><span class="entry-chevron" aria-hidden="true">⌄</span></summary><div class="entry-subcontent">'+groups.map(g=>{
+            detail.innerHTML='<summary><span>Szczegółowe podkategorie</span><span class="entry-chevron" aria-hidden="true">⌄</span></summary>';
+            const content=document.createElement('div');content.className='entry-subcontent';
+            groups.forEach((g,j)=>{
+              const group=document.createElement('details');group.className='entry-group';
               const label=escapeHtml(g.name), amount=g.execution==null?'—':formatPLN(g.execution);
-              return g.entries.length?'<details class="entry-group"><summary><span>'+label+'</span><strong>'+amount+'</strong><span class="entry-chevron" aria-hidden="true">⌄</span></summary>'+rows(g.entries)+'</details>':'<div class="entry-row"><span>'+label+'</span><strong>'+amount+'</strong></div>';
-            }).join('')+'</div>';
+              group.innerHTML='<summary><span>'+label+'</span><strong>'+amount+'</strong><span class="entry-chevron" aria-hidden="true">⌄</span></summary>'+rows(g.entries);
+              if(g.history)group.append(historyDisclosure_(i+':'+j,'Historia'));
+              content.append(group);
+            });
+            detail.append(content);
           }else if(data.nativeKnown){
             detail.innerHTML='<summary><span>Zestawienie wydatków</span><span class="entry-chevron" aria-hidden="true">⌄</span></summary><div class="entry-subcontent">'+(sub.entries.length?rows(sub.entries):'<p class="entry-muted">Brak zaksięgowanych wydatków.</p>')+'</div>';
           }else return;
@@ -5958,10 +6019,10 @@ function toggleHolidayTrips() {
       const months=[...priorMonths,...currentMonths];
       if(!months.length)return '';
       const known=item=>item.value!==null&&item.value!==undefined&&Number.isFinite(Number(item.value));
-      const maxValue=Math.max(0,...months.filter(known).map(item=>Number(item.value)));
+      const maxValue=Math.max(0,...months.filter(known).map(item=>Math.abs(Number(item.value))));
       const historyStyle=categoryStyle[data.category]||categoryStyle[categoryStyleAlias_[data.category]]||{color:'#39aa6b'};
       const currentColor=historyStyle.color, priorColor='#7593ac';
-      const historyScope=[data.category,selectedYear,selectedMonth,comparable?'comparison-v2':'single-v2'].join('|');
+      const historyScope=[data.category,data.historyKey||'category',selectedYear,selectedMonth,comparable?'comparison-v3':'single-v3'].join('|');
       const rememberedHistory=(window.budgetHistorySelections_||{})[historyScope];
       let currentHistoryIndex=months.findIndex(item=>item.key===rememberedHistory);
       if(currentHistoryIndex<0)currentHistoryIndex=months.findIndex(item=>item.year===Number(selectedYear)&&item.monthNumber===Number(selectedMonth));
@@ -5979,7 +6040,7 @@ function toggleHolidayTrips() {
       const barsHtml=months.map((item,index)=>{
         const value=known(item)?Number(item.value):null;
         const isCurrent=index===currentHistoryIndex, isPrior=item.year===priorYear&&comparable;
-        const height=value===null?0:maxValue>0?Math.max(Math.max(value,0)/maxValue*100,value>0?1.8:1.2):1.2;
+        const height=value===null?0:maxValue>0?Math.max(Math.abs(value)/maxValue*100,value!==0?1.8:1.2):1.2;
         return `
           <div role="button" tabindex="0" aria-label="${escapeHtml(label(item))}: ${escapeHtml(valueLabel(item))}"
             onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click()}"
@@ -5987,7 +6048,7 @@ function toggleHolidayTrips() {
             data-key="${item.key}" data-month="${escapeHtml(item.month)}" data-short-month="${escapeHtml(item.shortMonth)}" data-year="${item.year}" data-index="${index}" aria-pressed="${isCurrent}"
             data-value="${value===null?'':value}" title="${escapeHtml(label(item))}: ${escapeHtml(valueLabel(item))}" onclick="showHistoryValue(this)">
             <div class="history-bar-value">${value!==null&&value>=400?formatHistoryValue(value):''}</div>
-            <div class="history-bar" style="height:${height}%;background:${isPrior?priorColor:currentColor}"></div>
+            <div class="history-bar" style="height:${height}%;background:${value!==null&&value<0?'#b46c5b':isPrior?priorColor:currentColor}"></div>
             <div class="history-month${isCurrent?' history-month-current':''}">${escapeHtml(item.shortMonth)}${comparable?'<small>'+String(item.year).slice(-2)+'</small>':''}</div>
           </div>`;
       }).join('');
@@ -5997,18 +6058,19 @@ function toggleHolidayTrips() {
             <div class="history-title">Historia wydatków</div>
             <div class="history-current-badge">Wybrany: ${escapeHtml(currentMonth.shortMonth)}${comparable?' '+currentMonth.year:''}</div>
           </div>
-          <div class="history-subtitle">${escapeHtml(data.category)} — ${comparable?priorYear+'–'+year:year}</div>
+          <div class="history-subtitle">${escapeHtml(data.historyLabel||data.category)} — ${comparable?priorYear+'–'+year:year}</div>
           ${comparable?`<div class="history-legend"><span><i style="background:${priorColor}"></i>${priorYear}</span><span><i style="background:${currentColor}"></i>${year}</span></div>`:''}
           <div class="history-chart${comparable?' history-comparison':''}">${barsHtml}</div>
-          <div id="history-selected" class="history-selected" aria-live="polite">
+          <div class="history-selected" aria-live="polite">
             <span>${escapeHtml(label(currentMonth))}</span><strong>${escapeHtml(valueLabel(currentMonth))}</strong>
           </div>
           ${totalFor(priorMonths,priorYear)}${totalFor(currentMonths,year)}
+          ${comparable&&prior.note?'<p class="history-crosswalk-note">'+escapeHtml(prior.note)+'</p>':''}
         </div>`;
     }
 
-    function revealSelectedHistory_(){
-      const chart=document.querySelector('.history-comparison'),bar=chart?.querySelector('.history-current');
+    function revealSelectedHistory_(root=document){
+      const chart=root.querySelector('.history-comparison'),bar=chart?.querySelector('.history-current');
       if(!chart||!bar)return;
       // The selected month stays visible without scrolling the page vertically.
       const bounds=chart.getBoundingClientRect(), selected=bar.getBoundingClientRect();
@@ -6017,9 +6079,9 @@ function toggleHolidayTrips() {
     }
 
     function showHistoryValue(selectedBar) {
-      const element=document.getElementById('history-selected');
+      const card=selectedBar?.closest('.history-card'),element=card?.querySelector('.history-selected');
       if(!element||!selectedBar?.dataset)return;
-      const card=element.closest('.history-card'),d=selectedBar.dataset;
+      const d=selectedBar.dataset;
       element.innerHTML='<span>'+escapeHtml(d.month)+' '+escapeHtml(d.year)+'</span><strong>'+(d.value===''?'Brak potwierdzonych danych':formatPLN(Number(d.value)))+'</strong>';
       const badge=card.querySelector('.history-current-badge');
       if(badge)badge.textContent='Wybrany: '+d.shortMonth+(card.querySelector('.history-comparison')?' '+d.year:'');

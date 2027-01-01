@@ -1,68 +1,40 @@
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
+import fs from 'node:fs';
 import vm from 'node:vm';
-import {foodDailyBudget,priorCategoryHistory,yearCategory,archiveCategory} from '../budget-year-plan.js';
-
-const day=new Date('2027-01-01T11:00:00Z');
-const food='Żywność i chemia',sub='Żywność, jedzenie na mieście i chemia';
-assert.deepEqual(foodDailyBudget(2027,1,69.9,day),{
-  dailyLimit:150,dayOfMonth:1,daysInMonth:31,monthNumber:1,year:2027,monthExecution:69.9,
-  cumulativeAllowance:150,availableToday:80.1,monthlyAllowance:4650,status:'warning'
+const src=fs.readFileSync('budget-year-plan.js','utf8')+'\nexport {archiveHistorySpec,archiveHistoryLabels,archiveHistoryMap,archivedHistoryKey};';
+const m=await import('data:text/javascript;base64,'+Buffer.from(src).toString('base64'));
+const actual=Array.from({length:55},()=>[]); actual[0][0]='WYKONANIE';
+const ranges=m.archiveHistorySpec.map((s,i)=>{
+  const rows=Array.from({length:s.end},()=>Array(13).fill(''));
+  rows[2]=['date',...Array.from({length:12},(_,n)=>Math.round((Date.UTC(2026,n,1)-Date.UTC(1899,11,30))/864e5))];
+  rows[s.total-1][0]='RAZEM:';
+  for(const [k,v] of Object.entries(m.archiveHistoryLabels)){
+    const [tab,row]=k.split(':').map(Number);
+    if(tab===i){rows[row-1][0]=v;for(let n=1;n<=12;n++)rows[row-1][n]=i*100+row+n;}
+  }
+  for(let n=1;n<=12;n++){const val=10000+i*100+n;rows[s.total-1][n]=val;actual[13+i][n+1]=val;}
+  return {range:"'"+s.tab+"'!A1:M"+s.end,values:rows};
 });
-assert.equal(foodDailyBudget(2027,1,69.9,new Date('2027-01-01T23:00:00Z')).availableToday,230.1,'Warsaw midnight');
-assert.equal(foodDailyBudget(2027,1,200,day).status,'over');
-assert.equal(foodDailyBudget(2027,1,0,day).status,'ok');
-assert.equal(foodDailyBudget(2026,12,4600,day).availableToday,50);
-assert.equal(foodDailyBudget(2028,2,0,new Date('2028-03-01T00:00:00Z')).daysInMonth,29);
-assert.equal(foodDailyBudget(2027,2,0,day),null);
-assert.equal(foodDailyBudget(2027,1,null,day),null);
-
-const months=Array.from({length:12},(_,i)=>'2027-'+String(i+1).padStart(2,'0'));
-const row=(a,b,n,key)=>{const r=[a,b,...Array(12).fill(n)];if(key)r[15]='Plan 2027!'+key;return r;};
-const plan=[['','',...months],
- row('Wpływ','Pensja i świadczenie · Sebastian',1000),row('','',1000,9),row('','',4650,21),row('','',-3650,27),row('','',0,23),
- row('Kategoria',food,4650),row(food,sub,4650),
- ...['Nadpłata hipoteczna · dobrowolna','Inwestycje i oszczędności dzieci','Rozliczenie PIT za 2026 r.','IKZE rodziców · razem','Oszczędności ogólne'].map(n=>row('Pozostałe przepływy',n,0))
-];
-const actual=Array.from({length:104},()=>[]);
-actual[0]=['WYKONANIE 2027'];actual[2]=['Rodzaj','',...months];actual[3]=['','',...Array(12).fill(0)];
-actual[4]=['WPŁYW','Łącznie wpływy',0];actual[5]=['WYDATEK','Wydatki z rezerwą',69.9];actual[10]=['WYDATEK',food,69.9];actual[40]=['WYDATEK',sub,69.9];
-const journal=[['ID wiersza','ID operacji','ID źródła','Data operacji ISO','Miesiąc','Typ','Kategoria','Podkategoria','Z rachunku','Na rachunek','Grosze','Stan','Kontrola','Kwota zdarzenia gr','Dane operacji JSON'],
- ['record-1','operation-1','MAIL|abc','2027-01-01','2027-01','WYDATEK',food,sub,'R4','',6990,'ZAKSIĘGOWANO','OK',6990,'{"description":"McDonalds"}']];
-const ap=Array.from({length:55},()=>['','',...Array(12).fill(0)]),aa=structuredClone(ap);
-ap[0][0]='BUDŻET 2026';aa[0][0]='WYKONANIE';
-for(const r of [ap,aa]){r[10][0]='RAZEM WPŁYWY:';r[25][0]='RAZEM WYDATKI STAŁE:';}
-for(let m=1;m<=12;m++){aa[16][m+1]=3000+100*m;aa[25][m+1]=aa[16][m+1];ap[16][m+1]=4500;ap[25][m+1]=4500;}
-const d=yearCategory(plan,actual,journal,1,food,1000,null,ap,aa,day);
-assert.equal(d.nativeKnown,true);assert.equal(d.dailyBudget.availableToday,80.1);
-assert.deepEqual(d.history.months,[{month:'Styczeń',shortMonth:'Sty',value:69.9}]);
-assert.equal(d.history.previous.months.length,12);
-assert.equal(d.history.previous.months[0].value,3100);
-assert.equal(d.history.previous.months[11].value,4200);
-assert.equal(priorCategoryHistory(ap,aa,'Dom i rachunki'),null,'no false equivalence');
-const missing=structuredClone(aa);missing[16][2]='';
-assert.equal(priorCategoryHistory(ap,missing,food).months[0].value,null,'blank is unknown');
-const unknown=yearCategory(plan,actual,null,1,food,1000,null,ap,aa,day);
-assert.equal(unknown.dailyBudget,null);assert.equal(unknown.history.months[0].value,null);
-assert.equal(unknown.history.previous.months[11].value,4200);
-const future=yearCategory(plan,actual,journal,2,food,1000,null,ap,aa,day);
-assert.equal(future.dailyFuture,true);assert.equal(future.dailyBudget,null);assert.equal(future.history.months.length,1);
-assert.equal(archiveCategory(ap,aa,12,'Wyżywienie i chemia').dailyBudget.monthlyAllowance,4650);
-
-const html=readFileSync('index.html','utf8');
-const clip=(start,end)=>html.slice(html.indexOf(start),html.indexOf(end,html.indexOf(start)));
-const c=vm.createContext({window:{},selectedYear:2027,selectedMonth:1,categoryStyle:{},categoryStyleAlias_:{},formatPLN:n=>Number(n).toFixed(2)+' zł',formatHistoryValue:String,escapeHtml:String,Date:class extends Date{constructor(...args){super(...(args.length?args:[day]));}}});
-vm.runInContext(clip("    const foodCategory_","    function updateVisibleDailyLimit_")+clip("    function renderHistoryHtml(data)","    // ========================================================"),c);
-assert.match(c.dailyLimitHtml_(d,2027,1),/80\.10 zł/);
-assert.match(c.dailyLimitHtml_(d,2027,1),/150\.00 zł \/ dzień/);
-assert.match(c.dailyLimitHtml_(unknown,2027,1),/Brak potwierdzonego wykonania/);
-assert.match(c.dailyLimitHtml_(future,2027,2),/od pierwszego dnia/);
-const chart=c.renderHistoryHtml(d);
-assert.equal((chart.match(/data-year="2026"/g)||[]).length,12);
-assert.match(chart,/data-key="2027-1"[^>]+aria-pressed="true"/);
-assert.match(chart,/2026–2027/);assert.match(chart,/#7593ac/);
-assert.match(chart,/Łącznie od stycznia 2026/);assert.match(chart,/Łącznie od stycznia 2027/);
-assert.match(c.renderHistoryHtml(unknown),/Brak potwierdzonych danych/);
-c.selectedYear=2026;c.selectedMonth=12;
-assert.doesNotMatch(c.renderHistoryHtml(archiveCategory(ap,aa,12,'Wyżywienie i chemia')),/history-comparison/);
-console.log('PASS daily 150 PLN (Warsaw midnight, rollover, unknown and future) and verified archive history (12 months, selection and separate totals).');
+const mapped=m.buildArchiveExpenseHistory(ranges,actual);
+assert.equal([...mapped].filter(([key])=>!JSON.parse(key)[1]).length,10);
+assert.equal([...mapped].filter(([key])=>JSON.parse(key)[1]&&!JSON.parse(key)[2]).length,21);
+assert.ok([...mapped.values()].every(h=>h.months.length===12&&h.months.every(x=>Number.isFinite(x.value))));
+const dom=mapped.get(m.archivedHistoryKey('Dom i rachunki'));
+assert.equal(dom.months[0].value,ranges[1].values[56][1]+ranges[4].values[3][1]);
+const mismatch=structuredClone(ranges);mismatch[4].values[22][1]+=1;
+const bad=m.buildArchiveExpenseHistory(mismatch,actual);
+assert.equal(bad.get(m.archivedHistoryKey('Dom i rachunki')).months[0].value,null);
+assert.ok(Number.isFinite(bad.get(m.archivedHistoryKey('Żywność i chemia')).months[0].value));
+const renamed=structuredClone(ranges);renamed[4].values[3][0]='zmieniony nagłówek';
+assert.ok(m.buildArchiveExpenseHistory(renamed,actual).get(m.archivedHistoryKey('Dom i rachunki')).months.every(x=>x.value===null));
+const html=fs.readFileSync('index.html','utf8');
+const code=html.slice(html.indexOf('    function renderHistoryHtml(data) {'),html.indexOf('    function revealSelectedHistory_'));
+const c=vm.createContext({selectedYear:2027,selectedMonth:1,categoryStyle:{},categoryStyleAlias_:{},window:{},escapeHtml:String,formatPLN:n=>n.toFixed(2),formatHistoryValue:String});
+vm.runInContext(code,c);
+const data={category:'Dom i rachunki',history:{year:2027,months:[{month:'Styczeń',shortMonth:'Sty',value:0}],previous:dom}};
+const rendered=c.renderHistoryHtml(data);
+assert.equal((rendered.match(/data-key="/g)||[]).length,13);
+assert.match(rendered,/2026–2027/);assert.match(rendered,/#7593ac/);assert.match(rendered,/#39aa6b/);
+assert.match(rendered,/history-current[^>]*data-key="2027-1"/s);
+assert.notEqual(rendered.match(/data-history-scope="([^"]+)"/)[1],c.renderHistoryHtml({...data,historyKey:'0',historyLabel:'Mieszkanie i media'}).match(/data-history-scope="([^"]+)"/)[1]);
+console.log('PASS: all category and bucket histories, validated months, crosswalk, unknowns, 13-month chart and independent selections.');

@@ -5492,7 +5492,7 @@
       const request=async target=>{const response=await fetch(target,{headers:{Authorization:'Bearer '+issued},cache:'no-store',credentials:'omit',redirect:'error'});if(!response.ok)throw Error('Nie udało się odczytać prywatnego budżetu.');return response.json();};
       const moduleFlight=import('./budget-year-plan.js');
       const initial=await request('https://sheets.googleapis.com/v4/spreadsheets/'+testFileId+'/values:batchGet?'+query).catch(()=>null);
-      const {showYearPlan,showYearQueue,monthOfPlan,yearDecisionRows,yearChoices,canRequestYear,alertEvidence,validYearRequest,yearDashboard,yearCategory,archiveDashboard,archiveCategory,decemberClose,legacyQueueHistory,queueModel,yearReconciliation,yearQueueBadge,merchantDescription,alertMerchantIndex}=await moduleFlight;
+      const {showYearPlan,showYearQueue,monthOfPlan,yearDecisionRows,yearChoices,canRequestYear,alertEvidence,validYearRequest,yearDashboard,yearCategory,archiveDashboard,archiveCategory,decemberClose,archiveExpenseHistoryRanges,buildArchiveExpenseHistory,legacyQueueHistory,queueModel,yearReconciliation,yearQueueBadge,merchantDescription,alertMerchantIndex}=await moduleFlight;
       const batch=Array.isArray(initial?.valueRanges)&&initial.valueRanges.length===8?initial.valueRanges:null;
       const data=batch?.[0]?.values?{values:batch[0].values}:await request(url);
       monthOfPlan(data.values,period.year,period.month);
@@ -5533,6 +5533,29 @@
       }
       let yearRefreshFlight=null, yearReadAt=Date.now(), yearLegacyReady=false;
       let archiveReadAt=archivePlan&&archiveActual?yearReadAt:0,archiveRefreshFlight=null;
+      // Fetch all 2026 category crosswalk rows in one lazy batch. Do not slow
+      // launch, transaction assignment or bank reconciliation with this read.
+      let archivedExpenseHistory=null,expenseHistoryAt=0,expenseHistoryFlight=null;
+      async function refreshCategoryHistory(){
+        requireSheetSession(issued);
+        if(!gate.hidden||window.budgetViewerRole!==role||window.budgetYearFallback!==fallback)throw Error('Sesja zmieniła się.');
+        if(expenseHistoryAt&&Date.now()-expenseHistoryAt<120000&&archivedExpenseHistory)return;
+        if(expenseHistoryFlight)return expenseHistoryFlight;
+        const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),15000);
+        const task=(async()=>{
+          const query=new URLSearchParams({valueRenderOption:'UNFORMATTED_VALUE'});
+          const ranges=archiveExpenseHistoryRanges();
+          for(const r of [...ranges,"'Wykonanie 2026'!A1:Q55"])query.append('ranges',r);
+          const values=(await sheetRequest('https://sheets.googleapis.com/v4/spreadsheets/'+testFileId+'/values:batchGet?'+query,{signal:controller.signal})).valueRanges;
+          if(!Array.isArray(values)||values.length!==ranges.length+1)throw Error('Niepełny odczyt historii.');
+          const history=buildArchiveExpenseHistory(values.slice(0,-1),values.at(-1)?.values);
+          requireSheetSession(issued);
+          if(!gate.hidden||window.budgetViewerRole!==role||window.budgetYearFallback!==fallback)throw Error('Sesja zmieniła się.');
+          archivedExpenseHistory=history;expenseHistoryAt=Date.now();
+        })();
+        expenseHistoryFlight=task;
+        try{await task;}finally{clearTimeout(timer);controller.abort();if(expenseHistoryFlight===task)expenseHistoryFlight=null;}
+      }
       const verifiedYearReceipts=new Map();
       function mergeVerifiedYearReceipts(rows){
         if(!yearDecisionRows(rows))return rows;
@@ -5710,7 +5733,8 @@
       const stamped=d=>{d.native.readAt=yearReadAt;return d;};
       const fallback = window.budgetYearFallback = { period, selected, archive:false,
         dashboard: month=>stamped(yearDashboard(data.values,executionRows,journalRows,month,undefined,priorSalary,alertRows)),
-        category: (month,name)=>yearCategory(data.values,executionRows,journalRows,month,name,priorSalary,alertRows,archivePlan,archiveActual),
+        category: (month,name)=>yearCategory(data.values,executionRows,journalRows,month,name,priorSalary,alertRows,archivePlan,archiveActual,new Date(),archivedExpenseHistory),
+        refreshCategoryHistory,categoryHistoryFresh:()=>!!archivedExpenseHistory&&Date.now()-expenseHistoryAt<120000,
         archiveDashboard: month=>{const d=archiveDashboard(archivePlan,archiveActual,month,priorSalary);d.native.readAt=archiveReadAt;return d;},
         decemberClose:()=>decemberClose(archiveActual,priorSalary),
         priorSalary,
