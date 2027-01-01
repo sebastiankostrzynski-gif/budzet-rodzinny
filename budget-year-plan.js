@@ -70,9 +70,9 @@ export function alertEvidence(rows){
     const event={id,received:String(row[1]||''),inferred:isoDay(row[2]),date:isoDay(row[17]),
       account:String(row[5]||'Nieustalone konto'),kind:String(row[3]||''),direction:String(row[4]||''),
       cents:Number.isSafeInteger(row[6])&&row[6]>=0?row[6]:null,currency:String(row[7]||''),
-      description:String(row[11]||'Alert bankowy'),status:String(row[13]||'Brak statusu'),conflict:false};
+      balanceCents:Number.isSafeInteger(row[12])?row[12]:null,description:String(row[11]||'Alert bankowy'),status:String(row[13]||'Brak statusu'),conflict:false};
     const old=map.get(id);
-    if(old){if(JSON.stringify(old)!==JSON.stringify(event))old.conflict=true;}
+    if(old){old.conflict=true;}
     else map.set(id,event);
   }
   return [...map.values()].sort((a,b)=>b.received.localeCompare(a.received)||a.id.localeCompare(b.id));
@@ -118,7 +118,54 @@ function shell(host){
   document.getElementById(n.id)?.remove();if(host)host.replaceChildren(n);else{document.body.append(n);n.showModal();}
   return n;
 }
-function alertList(rows,hidden){
+
+const DECISION_HEADER=['ID Gmail','Data ISO','Rachunek','Grosze','Typ','Kategoria','Podkategoria','Zatwierdź TAK','Stan','Wynik'];
+export function yearDecisionRows(rows){
+  if(!Array.isArray(rows)||!DECISION_HEADER.every((h,i)=>rows[0]?.[i]===h))return null;
+  return rows.slice(1).filter(r=>r[0]);
+}
+export function yearChoices(planRows,direction){
+  const body=(planRows||[]).slice(1,56),parents=new Set(body.filter(r=>r[0]==='Kategoria').map(r=>r[1]));
+  return body.filter(r=>direction==='CRDT'?r[0]==='Wpływ':direction==='DBIT'&&parents.has(r[0])).map(r=>[r[0],r[1]]);
+}
+export function canRequestYear(e){
+  return !!e&&!e.conflict&&/^[a-f0-9]{12,32}$/.test(e.id)&&e.date?.startsWith('2027-')&&e.kind==='RACHUNEK'&&/^R[2345]$/.test(e.account)&&e.currency==='PLN'&&Number.isSafeInteger(e.cents)&&e.cents>0&&Number.isSafeInteger(e.balanceCents)&&['DBIT','CRDT'].includes(e.direction);
+}
+function yearDecisionForm(card,e,options){
+  const existing=yearDecisionRows(options.decisions);
+  if(existing===null)return;
+  const previous=existing.filter(r=>String(r[0])===e.id);
+  if(previous.length){
+    const unique=new Set(previous.map(r=>JSON.stringify(r.slice(0,8))));
+    const row=previous[previous.length-1];
+    card.append(make('p',unique.size!==1?'Sprzeczne dyspozycje – do kontroli':(row[8]||'OCZEKUJE')+(row[9]?' · '+row[9]:''),'y-meta'));
+    return;
+  }
+  if(!canRequestYear(e)||typeof options.submit!=='function')return;
+  const choices=yearChoices(options.planRows,e.direction);
+  if(!choices.length)return;
+  const select=make('select');select.setAttribute('aria-label','Kategoria operacji');select.style.width='100%';
+  const empty=make('option','Wybierz kategorię');empty.value='';select.append(empty);
+  choices.forEach((v,i)=>{const o=make('option',v.join(' · '));o.value=String(i);select.append(o);});
+  const label=make('label',undefined,'y-meta'),confirm=make('input');confirm.type='checkbox';label.append(confirm,document.createTextNode(' Potwierdzam: '+(e.direction==='DBIT'?'wydatek':'wpływ')+', nie przelew własny, zwrot kapitału ani wypłata gotówki.'));
+  const button=make('button','Zapisz przypisanie');button.type='button';button.disabled=true;
+  const status=make('p','','y-meta');let busy=false,submitted=false;
+  const refresh=()=>{button.disabled=busy||submitted||!confirm.checked||select.value==='';};
+  confirm.onchange=refresh;select.onchange=refresh;
+  button.onclick=async()=>{
+    if(busy||submitted||!confirm.checked||select.value==='')return;
+    const choice=choices[Number(select.value)];if(!choice)return;
+    busy=true;refresh();status.textContent='Przekazuję dyspozycję…';
+    try{
+      const answer=await options.submit([e.id,e.date,e.account,e.cents,e.direction==='DBIT'?'WYDATEK':'WPŁYW',...choice,'TAK']);
+      submitted=true;select.disabled=true;confirm.disabled=true;status.textContent=answer||'Dyspozycja oczekuje na cykl BANK.';
+    }catch(error){status.textContent=String(error?.message||'Nie udało się potwierdzić dyspozycji. Odśwież.');}
+    finally{busy=false;refresh();}
+  };
+  const form=make('div',undefined,'y-actions');form.style.flexDirection='column';form.append(select,label,button,status);card.append(form);
+}
+
+function alertList(rows,hidden,options){
   const host=make('section');const alerts=alertEvidence(rows);
   if(alerts===null){host.append(make('p','Nie udało się potwierdzić odczytu rejestru alertów.','y-note'));return host;}
   if(!alerts.length){host.append(make('p','Brak wiadomości w tym odczycie rejestru. Nie oznacza to braku operacji.','y-meta'));return host;}
@@ -130,19 +177,20 @@ function alertList(rows,hidden){
       e.date?('Data z maila: '+e.date+(e.date<'2027-01-01'?' · rozliczenie 2026':'')):
       'Brak daty księgowania w mailu – do wyjaśnienia';
     card.append(make('div',msg,'y-meta'),make('div','Otrzymano: '+(e.received.slice(0,10)||'—')+' · '+e.status,'y-meta'));
+    if(options)yearDecisionForm(card,e,options);
     host.append(card);
   }
   return host;
 }
 
-export function showYearQueue(alertRows,onRetry,host,onBudget){
+export function showYearQueue(alertRows,onRetry,host,onBudget,options={}){
   const n=shell(host);let hidden=readPrivacy();const body=make('section');
   const top=make('div',undefined,'y-top');top.append(make('h1','Przypisz transakcje'));
   const b=make('button','Odśwież');b.type='button';b.onclick=onRetry;top.append(b);
-  const note=make('p','Odczyt z rejestru mailowego 2027. Zapis kategorii jest wstrzymany do zakończenia migracji. Żaden alert z tej listy nie zostaje ponownie zaksięgowany.','y-note');
+  const note=make('p','Alerty z maili. Zapis zwykłych wydatków i wpływów PLN uruchamia cykl BANK. Przelewy, karta, gotówka, EUR i niepewne daty wymagają osobnego rozliczenia.','y-note');
   const back=make('button','Wróć do budżetu');back.type='button';back.onclick=onBudget;
   n.append(top,note,body,back);
-  body.append(alertList(alertRows,hidden));
+  body.append(alertList(alertRows,hidden,options));
   return n;
 }
 
