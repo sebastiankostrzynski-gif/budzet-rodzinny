@@ -5309,21 +5309,25 @@
       const response = await fetch(url,{headers:{Authorization:'Bearer '+issued},cache:'no-store',credentials:'omit',redirect:'error'});
       if (!response.ok) throw Error('Nie udało się odczytać prywatnego planu 2027.');
       const data = await response.json();
-      const {showYearPlan,showYearQueue,monthOfPlan,yearDecisionRows,yearChoices,canRequestYear,alertEvidence,validYearRequest} = await import('./budget-year-plan.js');
+      const {showYearPlan,showYearQueue,monthOfPlan,yearDecisionRows,yearChoices,canRequestYear,alertEvidence,validYearRequest,yearDashboard,yearCategory,archiveDashboard,archiveCategory} = await import('./budget-year-plan.js');
       monthOfPlan(data.values,period.year,period.month);
       // The private execution and mail-control ranges are separate from legacy 2026 accounting.
       // An unavailable or malformed range is not interpreted as zero.
-      let executionRows=null, alertRows=null, decisionRows=null;
+      let executionRows=null, alertRows=null, decisionRows=null, journalRows=null, archivePlan=null, archiveActual=null;
       try {
         const query = new URLSearchParams({valueRenderOption:'UNFORMATTED_VALUE'});
         query.append('ranges',"'Wykonanie 2027'!A1:N130");
         query.append('ranges',"'Zdarzenia 2027'!A1:S");
+        query.append('ranges',"'Dziennik 2027'!A1:O");
+        query.append('ranges',"'Budżet ogólny 2026'!A1:Q55");
+        query.append('ranges',"'Wykonanie 2026'!A1:Q55");
         const reading = await fetch('https://sheets.googleapis.com/v4/spreadsheets/'+testFileId+'/values:batchGet?'+query,
           {headers:{Authorization:'Bearer '+issued},cache:'no-store',credentials:'omit',redirect:'error'});
         if(reading.ok){
           const values=(await reading.json()).valueRanges;
-          if(Array.isArray(values)&&values.length===2){
+          if(Array.isArray(values)&&values.length===5){
             executionRows=values[0].values||null; alertRows=values[1].values||null;
+            journalRows=values[2].values||null;archivePlan=values[3].values||null;archiveActual=values[4].values||null;
           }
         }
       } catch (_) { /* Plan remains available without fabricated execution. */ }
@@ -5372,8 +5376,15 @@
       window.budgetViewerRole = role;
       rememberAccountHint();
       // Do not seed the live dashboard with fabricated zero values or December actuals.
-      window.budgetYearFallback = { period, archive:false,
-        render: (host, archive) => showYearPlan(data.values, period, archive, ()=>location.reload(), host, executionRows, alertRows),
+      let selected=period;
+      try{const saved=JSON.parse(sessionStorage.getItem('budget-period-v73'));if((saved?.year===2026||saved?.year===2027)&&Number.isInteger(saved.month)&&saved.month>=1&&saved.month<=12)selected=saved;sessionStorage.removeItem('budget-period-v73');}catch(_){}
+      window.budgetYearFallback = { period, selected, archive:false,
+        dashboard: month=>yearDashboard(data.values,executionRows,journalRows,month),
+        category: (month,name)=>yearCategory(data.values,executionRows,journalRows,month,name),
+        archiveDashboard: month=>archiveDashboard(archivePlan,archiveActual,month),
+        archiveCategory:(month,name)=>archiveCategory(archivePlan,archiveActual,month,name),
+        refresh: (year,month)=>{try{sessionStorage.setItem('budget-period-v73',JSON.stringify({year,month}));}catch(_){}location.reload();},
+        render: (host, archive, month=period.month) => showYearPlan(data.values,{year:2027,month},archive,()=>location.reload(),host,executionRows,alertRows),
         renderQueue: host => showYearQueue(alertRows,()=>location.reload(),host,()=>window.showMainDashboard(),{planRows:data.values,decisions:decisionRows,submit:role==='owner'?submitYearDecision:null}) };
       status.textContent='Budżet 2027';
       const alreadyStarted=started;

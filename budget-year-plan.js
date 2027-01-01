@@ -339,3 +339,96 @@ export function showYearPlan(rows,current,onArchive,onRetry,host,executionRows,a
   select.onchange=render;render();return n;
 }
 
+
+// Read-only adapter for the established monthly dashboard. The native journal
+// remains the sole source of 2027 actuals; no writes or migration take place here.
+const sumCents=xs=>xs.reduce((s,n)=>s+Math.round(n*100),0)/100;
+const diffMoney=(a,b)=>Math.round((a-b)*100)/100;
+const monthKey=(year,month)=>year+'-'+String(month).padStart(2,'0');
+const periodNow=()=>new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Warsaw',year:'numeric',month:'2-digit'}).format(new Date());
+const readJournalHeader=['ID wiersza','ID operacji','ID źródła','Data operacji ISO','Miesiąc','Typ','Kategoria','Podkategoria','Z rachunku','Na rachunek','Grosze','Stan','Kontrola','Kwota zdarzenia gr','Dane operacji JSON'];
+const monthsShort=['Sty','Lut','Mar','Kwi','Maj','Cze','Lip','Sie','Wrz','Paź','Lis','Gru'];
+const monthsFull=['Styczeń','Luty','Marzec','Kwiecień','Maj','Czerwiec','Lipiec','Sierpień','Wrzesień','Październik','Listopad','Grudzień'];
+const allocationArt=['hipoteka','children','cash','retirement','cash'];
+
+export function yearDashboard(planRows,executionRows,journal,month,now=periodNow()){
+  const key=monthKey(2027,month), p=monthOfPlan(planRows,2027,month), e=monthOfExecution(executionRows,2027,month,p);
+  const col=planRows[0].indexOf(key);
+  const planAmount=r=>{if(typeof r[col]!=='number'||!Number.isFinite(r[col]))throw Error('Brak kwoty planu.');return r[col];};
+  const incomes=planRows.filter(r=>r[0]==='Wpływ').map(r=>({name:r[1],plan:planAmount(r),actual:null}));
+  if(sumCents(incomes.map(x=>x.plan))!==p.income)throw Error('Niezgodny plan wpływów.');
+  const allocations=allocationChoices.map((name,i)=>{
+    const row=planRows.find(r=>r[0]==='Pozostałe przepływy'&&r[1]===name);
+    if(!row)throw Error('Brak planu alokacji.');
+    return {name,art:allocationArt[i],plan:planAmount(row),actual:null};
+  });
+  const plannedReserve=planAmount(planRows.find(r=>r[15]==='Plan 2027!23'));
+  let state=e.state, rows=[], transfers=[];
+  const verified=Array.isArray(journal)&&readJournalHeader.every((h,i)=>journal[0]?.[i]===h);
+  if(!verified)state='unavailable';
+  else if(state==='partial'||state==='empty'){
+    const selected=journal.slice(1).filter(r=>r[0]&&(r[4]===key||String(r[3]).startsWith(key)));
+    const ids=new Set();
+    if(selected.some(r=>{const invalid=r[4]!==key||!isoDay(r[3])||r[3].slice(0,7)!==key||r[12]!=='OK'||r[11]!=='ZAKSIĘGOWANO'||!Number.isSafeInteger(r[10])||ids.has(r[0]);ids.add(r[0]);return invalid;}))state='error';
+    else {
+      rows=selected.map(r=>{let m={};try{m=JSON.parse(r[14])||{};}catch{}return {id:r[0],day:r[3],type:r[5],category:r[6],sub:r[7],from:r[8],to:r[9],amount:r[10]/100,description:String(m.description||r[7]||r[5])};});
+      const sum=(type,filter=()=>true)=>sumCents(rows.filter(r=>r.type===type&&filter(r)).map(r=>r.amount));
+      if((state==='empty'&&selected.length)||(state==='partial'&&(!selected.length||sum('WPŁYW')!==e.income||sum('WYDATEK')!==e.expenses||sum('ALOKACJA')!==e.allocations||
+          e.categories.some(c=>sum('WYDATEK',r=>r.category===c.name)!==c.actual||c.limits.some(l=>sum('WYDATEK',r=>r.category===c.name&&r.sub===l.name)!==l.actual)))))state='error';
+      else {
+        for(const i of incomes)i.actual=sum('WPŁYW',r=>r.sub===i.name);
+        const other=diffMoney(sum('WPŁYW'),sumCents(incomes.map(x=>x.actual)));
+        if(other)incomes.push({name:'Pozostałe wpływy',plan:0,actual:other});
+        for(const a of allocations)a.actual=sum('ALOKACJA',r=>r.sub===a.name);
+        if(sumCents(allocations.map(x=>x.actual))!==sum('ALOKACJA'))state='error';
+        transfers=rows.filter(r=>r.type==='TRANSFER');
+      }
+    }
+  }
+  const known=state==='partial'||state==='empty';
+  if(!known){for(const i of [...incomes,...allocations])i.actual=null;rows=[];transfers=[];}
+  const actualIncome=known?(e.income??0):null,actualExpense=known?(e.expenses??0):null,actualAlloc=known?(e.allocations??0):null;
+  const categories=p.categories.map(c=>{
+    const a=known?e.categories.find(x=>x.name===c.name):null, execution=known?(a?.actual??0):null;
+    return {name:c.name,budget:c.value,execution,remaining:known?diffMoney(c.value,execution):null,subcategories:c.limits.map(l=>{
+      const x=known?(a?.limits.find(v=>v.name===l.name)?.actual??0):null;
+      return {name:l.name,budget:l.value,execution:x,remaining:known?diffMoney(l.value,x):null,entries:known?rows.filter(r=>r.type==='WYDATEK'&&r.category===c.name&&r.sub===l.name):[]};
+    })};
+  });
+  return {native2027:true,year:2027,monthNumber:month,maxYear:2027,maxMonth:12,isCurrentMonth:key===now,isClosedMonth:key<now,
+    dochody:actualIncome,wydatki:actualExpense,financialFlows:{},categories,
+    native:{state,known,planIncome:p.income,planExpense:p.expenses,planRemainder:p.remainder,plannedReserve,incomes,allocations,actualAlloc,
+      actualRemainder:known?diffMoney(diffMoney(actualIncome,actualExpense),actualAlloc):null,rows,transfers,readAt:Date.now()}};
+}
+export function yearCategory(plan,actual,journal,month,name){
+  const d=yearDashboard(plan,actual,journal,month), c=d.categories.find(x=>x.name===name);
+  if(!c)throw Error('Nie znaleziono kategorii.');
+  const history=[];
+  for(let m=1;m<=month;m++){
+    const a=yearDashboard(plan,actual,journal,m),entry=a.categories.find(x=>x.name===name);
+    if(a.native.known)history.push({month:monthsFull[m-1],shortMonth:monthsShort[m-1],value:entry?.execution??0});
+    else return {...c,category:name,native2027:true,nativeKnown:d.native.known};
+  }
+  return {...c,category:name,native2027:true,nativeKnown:d.native.known,history:{year:2027,months:history}};
+}
+
+// Earlier 2026 periods were not exposed by the legacy PWA. Preserve the actual
+// archived workbook totals, not a reconstruction from the current journal.
+const archiveCategories=['Finansowe','Mieszkanie','Transport','Wyżywienie i chemia','Rachunki i inne opłaty','Dzieci','Taniec Julki','Zdrowie i uroda','Ubrania i prezenty','Urlop, hobby i rozrywka','Inne wydatki','Jednorazowe wydatki'];
+export function archiveDashboard(plan,execution,month){
+  if(plan?.[0]?.[0]!=='BUDŻET 2026'||String(execution?.[0]?.[0]).trim()!=='WYKONANIE'||month<1||month>12)throw Error('Archiwum 2026 niedostępne.');
+  const col=month+1, num=(rows,i)=>{const v=rows[i]?.[col];if(v==null||v==='')return 0;if(typeof v!=='number'||!Number.isFinite(v))throw Error('Nieprawidłowa kwota archiwum.');return Math.round(v*100)/100;};
+  for(const rows of [plan,execution])if(rows[10]?.[0]!=='RAZEM WPŁYWY:'||rows[25]?.[0]!=='RAZEM WYDATKI STAŁE:')throw Error('Nieprawidłowy układ archiwum.');
+  const cats=archiveCategories.map((name,i)=>{const budget=num(plan,13+i),actual=num(execution,13+i);return {name,budget,execution:actual,remaining:diffMoney(budget,actual)};});
+  const income=num(execution,10),expense=num(execution,25),plannedIncome=num(plan,10),plannedExpense=num(plan,25);
+  // Archive totals can have sub-grosz formula rounding in individual categories.
+  if(Math.abs(sumCents(cats.map(x=>x.execution))-expense)>.07)throw Error('Niezgodna suma wydatków archiwum.');
+  const incomes=[['Pensja · Sebastian',4,4],['Pensja · Ewa',5,5],['Bonusy i inne wpływy',6,6],['Środki dzieci',null,7],['Zwroty i odsetki',7,8],['Przesunięcia z poprzednich miesięcy',8,9],['Dodatkowe wpływy z oszczędności i kredytów',9,null]].map(([name,p,a])=>({name,plan:p===null?0:num(plan,p),actual:a===null?0:num(execution,a)}));
+  const financialFlows={mortgageOverpayment:num(execution,30),retirement:sumCents([num(execution,31),num(execution,32)]),childrenCapital:sumCents([num(execution,34),num(execution,35)]),personalInvestments:num(execution,33),savings:0};
+  return {archiveSummary:true,year:2026,monthNumber:month,maxYear:2027,maxMonth:12,isCurrentMonth:false,isClosedMonth:true,dochody:income,wydatki:expense,financialFlows,categories:cats,
+    native:{known:true,planIncome:plannedIncome,planExpense:plannedExpense,incomes,readAt:Date.now()}};
+}
+export function archiveCategory(plan,actual,month,name){
+  const c=archiveDashboard(plan,actual,month).categories.find(x=>x.name===name);if(!c)throw Error('Brak kategorii w archiwum.');
+  return {...c,category:name,archiveSummary:true,subcategories:[],history:{year:2026,months:Array.from({length:month},(_,i)=>({month:monthsFull[i],shortMonth:monthsShort[i],value:archiveDashboard(plan,actual,i+1).categories.find(x=>x.name===name).execution}))}};
+}
