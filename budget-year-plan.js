@@ -464,7 +464,40 @@ const monthsShort=['Sty','Lut','Mar','Kwi','Maj','Cze','Lip','Sie','Wrz','Paź',
 const monthsFull=['Styczeń','Luty','Marzec','Kwiecień','Maj','Czerwiec','Lipiec','Sierpień','Wrzesień','Październik','Listopad','Grudzień'];
 const allocationArt=['hipoteka','children','cash','retirement','cash'];
 
-export function yearDashboard(planRows,executionRows,journal,month,now=periodNow(),priorSalary=null){
+const sebastianSalary='Pensja i świadczenie · Sebastian';
+const ewaSalary='Pensja i świadczenie · Ewa';
+// Bank operation date and budget period are independent. Only clearly identified
+// Sebastian payroll in the last seven calendar days is available next month.
+// No new journal row or balance adjustment is ever created by this projection.
+function confirmedMonth(planRows,executionRows,journal,month){
+  const key=monthKey(2027,month),p=monthOfPlan(planRows,2027,month),e=monthOfExecution(executionRows,2027,month,p);
+  let state=e.state,rows=[];
+  if(!Array.isArray(journal)||!readJournalHeader.every((h,i)=>journal[0]?.[i]===h))state='unavailable';
+  else if(state==='partial'||state==='empty'){
+    const selected=journal.slice(1).filter(r=>r[0]&&(r[4]===key||String(r[3]).startsWith(key)));
+    const counts=new Map();
+    for(const r of journal.slice(1))if(r[0])counts.set(r[0],(counts.get(r[0])||0)+1);
+    if(selected.some(r=>r[4]!==key||!isoDay(r[3])||r[3].slice(0,7)!==key||r[12]!=='OK'||r[11]!=='ZAKSIĘGOWANO'||!Number.isSafeInteger(r[10])||counts.get(r[0])!==1))state='error';
+    else {
+      rows=selected.map(r=>{let m={};try{m=JSON.parse(r[14])||{};}catch{}return {id:r[0],source:String(r[2]||'').replace(/^MAIL\|/,''),day:r[3],type:r[5],category:r[6],sub:r[7],from:r[8],to:r[9],amount:r[10]/100,description:String(m.description||r[7]||r[5]),originalDescription:String(m.description||'')};});
+      const sum=(type,filter=()=>true)=>sumCents(rows.filter(r=>r.type===type&&filter(r)).map(r=>r.amount));
+      if((state==='empty'&&selected.length)||(state==='partial'&&(!selected.length||sum('WPŁYW')!==e.income||sum('WYDATEK')!==e.expenses||sum('ALOKACJA')!==e.allocations||
+          e.categories.some(c=>sum('WYDATEK',r=>r.category===c.name)!==c.actual||c.limits.some(l=>sum('WYDATEK',r=>r.category===c.name&&r.sub===l.name)!==l.actual)))))state='error';
+    }
+  }
+  return {e,state,rows:state==='partial'||state==='empty'?rows:[]};
+}
+function monthEndSalary(row,evidence){
+  if(row.type!=='WPŁYW'||row.sub!==sebastianSalary||row.amount<=0)return false;
+  const [y,m,d]=row.day.split('-').map(Number);
+  if(d<new Date(Date.UTC(y,m,0)).getUTCDate()-6)return false;
+  const event=evidence.get(row.source);
+  const title=(row.originalDescription+' '+(event&&!event.conflict?event.description:'')).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
+  // Benefits, bonuses, investments and refunds must never be inferred to be salary.
+  if(/swiadczeni|zasilek|premi|bonus|zwrot|dywidend|odsetk|wyplata[ -]+srodk/.test(title))return false;
+  return /wynagrodzeni|pensj|\bxtb\b/.test(title);
+}
+export function yearDashboard(planRows,executionRows,journal,month,now=periodNow(),priorSalary=null,alertRows=null){
   const key=monthKey(2027,month), p=monthOfPlan(planRows,2027,month), e=monthOfExecution(executionRows,2027,month,p);
   const col=planRows[0].indexOf(key);
   const planAmount=r=>{if(typeof r[col]!=='number'||!Number.isFinite(r[col]))throw Error('Brak kwoty planu.');return r[col];};
@@ -476,42 +509,45 @@ export function yearDashboard(planRows,executionRows,journal,month,now=periodNow
     return {name,art:allocationArt[i],plan:planAmount(row),actual:null};
   });
   const plannedReserve=planAmount(planRows.find(r=>r[15]==='Plan 2027!23'));
-  let state=e.state, rows=[], transfers=[];
-  const verified=Array.isArray(journal)&&readJournalHeader.every((h,i)=>journal[0]?.[i]===h);
-  if(!verified)state='unavailable';
-  else if(state==='partial'||state==='empty'){
-    const selected=journal.slice(1).filter(r=>r[0]&&(r[4]===key||String(r[3]).startsWith(key)));
-    const ids=new Set();
-    if(selected.some(r=>{const invalid=r[4]!==key||!isoDay(r[3])||r[3].slice(0,7)!==key||r[12]!=='OK'||r[11]!=='ZAKSIĘGOWANO'||!Number.isSafeInteger(r[10])||ids.has(r[0]);ids.add(r[0]);return invalid;}))state='error';
-    else {
-      rows=selected.map(r=>{let m={};try{m=JSON.parse(r[14])||{};}catch{}return {id:r[0],day:r[3],type:r[5],category:r[6],sub:r[7],from:r[8],to:r[9],amount:r[10]/100,description:String(m.description||r[7]||r[5])};});
-      const sum=(type,filter=()=>true)=>sumCents(rows.filter(r=>r.type===type&&filter(r)).map(r=>r.amount));
-      if((state==='empty'&&selected.length)||(state==='partial'&&(!selected.length||sum('WPŁYW')!==e.income||sum('WYDATEK')!==e.expenses||sum('ALOKACJA')!==e.allocations||
-          e.categories.some(c=>sum('WYDATEK',r=>r.category===c.name)!==c.actual||c.limits.some(l=>sum('WYDATEK',r=>r.category===c.name&&r.sub===l.name)!==l.actual)))))state='error';
-      else {
-        for(const i of incomes)i.actual=sum('WPŁYW',r=>r.sub===i.name);
-        const other=diffMoney(sum('WPŁYW'),sumCents(incomes.map(x=>x.actual)));
-        if(other)incomes.push({name:'Pozostałe wpływy',plan:0,actual:other});
-        for(const a of allocations)a.actual=sum('ALOKACJA',r=>r.sub===a.name);
-        if(sumCents(allocations.map(x=>x.actual))!==sum('ALOKACJA'))state='error';
-        transfers=rows.filter(r=>r.type==='TRANSFER');
-      }
+  const selected=confirmedMonth(planRows,executionRows,journal,month);
+  let {state,rows}=selected,transfers=[],carryIn=[],carryOut=[];
+  const evidence=new Map((alertEvidence(alertRows)||[]).map(x=>[x.id,x]));
+  if(state==='partial'||state==='empty'){
+    const sum=(type,filter=()=>true)=>sumCents(rows.filter(r=>r.type===type&&filter(r)).map(r=>r.amount));
+    for(const i of incomes)i.actual=sum('WPŁYW',r=>r.sub===i.name);
+    const other=diffMoney(sum('WPŁYW'),sumCents(incomes.map(x=>x.actual)));
+    if(other)incomes.push({name:'Pozostałe wpływy',plan:0,actual:other});
+    for(const a of allocations)a.actual=sum('ALOKACJA',r=>r.sub===a.name);
+    if(sumCents(allocations.map(x=>x.actual))!==sum('ALOKACJA'))state='error';
+    transfers=rows.filter(r=>r.type==='TRANSFER');
+    carryOut=rows.filter(r=>monthEndSalary(r,evidence));
+    if(month===1){
+      // Cross-year bridge is verified against the archived salary in the caller.
+      // It is already present in December bank balances and is NOT imported again.
+      if(Number.isFinite(priorSalary)&&priorSalary>0)carryIn=[{id:'salary-opening-2026-12',day:'2026-12-30',amount:priorSalary}];
+      else state='unavailable';
+    }else{
+      const previous=confirmedMonth(planRows,executionRows,journal,month-1);
+      if(previous.state!=='partial'&&previous.state!=='empty')state='unavailable';
+      else carryIn=previous.rows.filter(r=>monthEndSalary(r,evidence));
     }
+    const salary=incomes.find(i=>i.name===sebastianSalary);
+    if(!salary)throw Error('Brak źródła wynagrodzenia Sebastiana.');
+    salary.actual=sumCents([salary.actual,...carryIn.map(r=>r.amount),...carryOut.map(r=>-r.amount)]);
+    salary.carriedIn=carryIn;salary.carriedOut=carryOut;
   }
   const known=state==='partial'||state==='empty';
-  // Match the legacy budget: only the unpaid Ewa plan is provisionally included
-  // in usable monthly funds. Receipts replace that plan, never supplement it.
-  // The last actual salary from the closed year is context, NOT a new receipt.
   const current=key===now,future=key>now;
   for(const i of incomes){
-    const paid=rows.some(r=>r.type==='WPŁYW'&&r.sub===i.name);
-    i.basis=!known?'unknown':future?'plan':current&&!paid&&i.name==='Pensja i świadczenie · Ewa'?'plan':paid?'actual':'waiting';
+    const paid=rows.some(r=>r.type==='WPŁYW'&&r.sub===i.name&&!carryOut.some(x=>x.id===r.id))||i.carriedIn?.length>0;
+    i.basis=!known?'unknown':future?'plan':current&&!paid&&i.name===ewaSalary?'plan':paid?'actual':'waiting';
     i.usable=i.basis==='plan'?i.plan:known?i.actual:null;
-    if(current&&month===1&&i.name==='Pensja i świadczenie · Sebastian'&&Number.isFinite(priorSalary))i.previousSalary=priorSalary;
   }
   const provisional=current&&known?sumCents(incomes.filter(i=>i.basis==='plan').map(i=>i.usable)):0;
-  if(!known){for(const i of [...incomes,...allocations])i.actual=null;rows=[];transfers=[];}
-  const actualIncome=known?(e.income??0):null,actualExpense=known?(e.expenses??0):null,actualAlloc=known?(e.allocations??0):null;
+  if(!known){for(const i of [...incomes,...allocations]){i.actual=null;i.carriedIn=[];i.carriedOut=[];}rows=[];transfers=[];carryIn=[];carryOut=[];}
+  const bankIncome=known?(e.income??0):null;
+  const actualIncome=known?sumCents([bankIncome,...carryIn.map(r=>r.amount),...carryOut.map(r=>-r.amount)]):null;
+  const actualExpense=known?(e.expenses??0):null,actualAlloc=known?(e.allocations??0):null;
   const effectiveIncome=known?sumCents([actualIncome,provisional]):null;
   const available=known?diffMoney(diffMoney(effectiveIncome,actualExpense),actualAlloc):null;
   const remainingExpense=known?sumCents(e.categories.map(c=>Math.max(0,diffMoney(p.categories.find(x=>x.name===c.name).value,c.actual??0)))):null;
@@ -529,14 +565,14 @@ export function yearDashboard(planRows,executionRows,journal,month,now=periodNow
   return {native2027:true,year:2027,monthNumber:month,maxYear:2027,maxMonth:12,isCurrentMonth:key===now,isClosedMonth:key<now,
     dochody:actualIncome,wydatki:actualExpense,financialFlows:{},categories,
     native:{state,known,planIncome:p.income,planExpense:p.expenses,planRemainder:p.remainder,plannedReserve,incomes,allocations,actualAlloc,
-      actualRemainder:known?diffMoney(diffMoney(actualIncome,actualExpense),actualAlloc):null,effectiveIncome,provisional,available,outlook,forecastIncome,remainingExpense,remainingAllocation,rows,transfers,readAt:Date.now()}};
+      bankIncome,carryIn,carryOut,actualRemainder:known?diffMoney(diffMoney(actualIncome,actualExpense),actualAlloc):null,effectiveIncome,provisional,available,outlook,forecastIncome,remainingExpense,remainingAllocation,rows,transfers,readAt:Date.now()}};
 }
-export function yearCategory(plan,actual,journal,month,name){
-  const d=yearDashboard(plan,actual,journal,month), c=d.categories.find(x=>x.name===name);
+export function yearCategory(plan,actual,journal,month,name,priorSalary=null,alertRows=null){
+  const d=yearDashboard(plan,actual,journal,month,undefined,priorSalary,alertRows), c=d.categories.find(x=>x.name===name);
   if(!c)throw Error('Nie znaleziono kategorii.');
   const history=[];
   for(let m=1;m<=month;m++){
-    const a=yearDashboard(plan,actual,journal,m),entry=a.categories.find(x=>x.name===name);
+    const a=yearDashboard(plan,actual,journal,m,undefined,priorSalary,alertRows),entry=a.categories.find(x=>x.name===name);
     if(a.native.known)history.push({month:monthsFull[m-1],shortMonth:monthsShort[m-1],value:entry?.execution??0});
     else return {...c,category:name,native2027:true,nativeKnown:d.native.known};
   }
@@ -546,7 +582,7 @@ export function yearCategory(plan,actual,journal,month,name){
 // Earlier 2026 periods were not exposed by the legacy PWA. Preserve the actual
 // archived workbook totals, not a reconstruction from the current journal.
 const archiveCategories=['Finansowe','Mieszkanie','Transport','Wyżywienie i chemia','Rachunki i inne opłaty','Dzieci','Taniec Julki','Zdrowie i uroda','Ubrania i prezenty','Urlop, hobby i rozrywka','Inne wydatki','Jednorazowe wydatki'];
-export function archiveDashboard(plan,execution,month){
+export function archiveDashboard(plan,execution,month,priorSalary=null){
   if(plan?.[0]?.[0]!=='BUDŻET 2026'||String(execution?.[0]?.[0]).trim()!=='WYKONANIE'||month<1||month>12)throw Error('Archiwum 2026 niedostępne.');
   const col=month+1, num=(rows,i)=>{const v=rows[i]?.[col];if(v==null||v==='')return 0;if(typeof v!=='number'||!Number.isFinite(v))throw Error('Nieprawidłowa kwota archiwum.');return Math.round(v*100)/100;};
   for(const rows of [plan,execution])if(rows[10]?.[0]!=='RAZEM WPŁYWY:'||rows[25]?.[0]!=='RAZEM WYDATKI STAŁE:')throw Error('Nieprawidłowy układ archiwum.');
@@ -557,7 +593,7 @@ export function archiveDashboard(plan,execution,month){
   const incomes=[['Pensja · Sebastian',4,4],['Pensja · Ewa',5,5],['Bonusy i inne wpływy',6,6],['Środki dzieci',null,7],['Zwroty i odsetki',7,8],['Przesunięcia z poprzednich miesięcy',8,9],['Dodatkowe wpływy z oszczędności i kredytów',9,null]].map(([name,p,a])=>({name,plan:p===null?0:num(plan,p),actual:a===null?0:num(execution,a)}));
   const financialFlows={mortgageOverpayment:num(execution,30),retirement:sumCents([num(execution,31),num(execution,32)]),childrenCapital:sumCents([num(execution,34),num(execution,35)]),personalInvestments:num(execution,33),savings:0};
   return {archiveSummary:true,year:2026,monthNumber:month,maxYear:2027,maxMonth:12,isCurrentMonth:false,isClosedMonth:true,dochody:income,wydatki:expense,financialFlows,categories:cats,
-    native:{known:true,planIncome:plannedIncome,planExpense:plannedExpense,incomes,readAt:Date.now()}};
+    native:{known:true,planIncome:plannedIncome,planExpense:plannedExpense,incomes,bankIncome:income,carryOut:month===12&&Number.isFinite(priorSalary)&&priorSalary>0?[{day:"2026-12-30",amount:priorSalary}]:[],readAt:Date.now()}};
 }
 export function archiveCategory(plan,actual,month,name){
   const c=archiveDashboard(plan,actual,month).categories.find(x=>x.name===name);if(!c)throw Error('Brak kategorii w archiwum.');

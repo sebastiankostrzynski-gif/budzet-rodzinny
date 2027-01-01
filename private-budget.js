@@ -5330,7 +5330,7 @@
             executionRows=values[0].values||null; alertRows=values[1].values||null;
             journalRows=values[2].values||null;archivePlan=values[3].values||null;archiveActual=values[4].values||null;
             const salary=values[5].values||[],v=salary[2]?.[0];
-            if(r2Day(salary[0]?.[0]).slice(0,7)==='2026-12'&&Number.isFinite(v))priorSalary=v;
+            if(r2Day(salary[0]?.[0]).slice(0,7)==='2026-12'&&Number.isFinite(v)&&v>0&&Math.round(v*100)===Math.round(Number(archiveActual?.[4]?.[13])*100))priorSalary=Math.round(v*100)/100;
           }
         }
       } catch (_) { /* Plan remains available without fabricated execution. */ }
@@ -5404,9 +5404,10 @@
       let selected=period;
       try{const saved=JSON.parse(sessionStorage.getItem('budget-period-v73'));if((saved?.year===2026||saved?.year===2027)&&Number.isInteger(saved.month)&&saved.month>=1&&saved.month<=12)selected=saved;sessionStorage.removeItem('budget-period-v73');}catch(_){}
       window.budgetYearFallback = { period, selected, archive:false,
-        dashboard: month=>yearDashboard(data.values,executionRows,journalRows,month,undefined,priorSalary),
-        category: (month,name)=>yearCategory(data.values,executionRows,journalRows,month,name),
-        archiveDashboard: month=>archiveDashboard(archivePlan,archiveActual,month),
+        dashboard: month=>yearDashboard(data.values,executionRows,journalRows,month,undefined,priorSalary,alertRows),
+        category: (month,name)=>yearCategory(data.values,executionRows,journalRows,month,name,priorSalary,alertRows),
+        archiveDashboard: month=>archiveDashboard(archivePlan,archiveActual,month,priorSalary),
+        priorSalary,
         archiveCategory:(month,name)=>archiveCategory(archivePlan,archiveActual,month,name),
         refresh: (year,month)=>{try{sessionStorage.setItem('budget-period-v73',JSON.stringify({year,month}));}catch(_){}location.reload();},
         render: (host, archive, month=period.month) => showYearPlan(data.values,{year:2027,month},archive,()=>location.reload(),host,executionRows,alertRows),
