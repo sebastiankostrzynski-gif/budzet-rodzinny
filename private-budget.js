@@ -1382,6 +1382,7 @@
 .budget-tabs button{position:relative;flex:1 1 0;min-width:0}
 .budget-tabs button[data-tab="balances"].selected{background:#287c54;color:white}
 #pending-count{position:absolute;top:2px;left:calc(50% + 5px);border-radius:14px;padding:1px 4px;min-width:16px;font:700 10px/14px system-ui;background:#943c25;color:white;box-shadow:0 0 0 2px #f4f6f8}
+#pending-count[data-stale=true]{background:#946720}
 @media(max-width:480px){.budget-tabs{gap:2px;padding-inline:4px}.budget-tabs button{font-size:clamp(9px,2.7vw,12px);padding-inline:0;gap:4px;letter-spacing:-.15px}}
 `;
     style.textContent += '.phone-expense{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:8px 12px;margin:10px 0;padding:16px;background:white;border:1px solid #dfdfd4;border-radius:16px}.phone-expense small,.phone-expense select,.phone-expense button,.phone-expense p{grid-column:1/-1}.phone-expense select{max-width:100%;font-size:16px;padding:8px}.phone-expense b{white-space:nowrap}.assignment-wrap button{min-height:42px}.assignment-wrap button[aria-pressed=true]{background:#175a48;color:white}';
@@ -5100,20 +5101,26 @@
     const fromView = Array.isArray(publishedSnapshot?.pending);
     if (!badge || window.budgetViewerRole !== 'owner' || !gate.hidden ||
         document.hidden || (!fromView && (countBusy || Date.now() - lastCountRead < 4000))) return;
+    // New-year queue includes prior-year reviews. Never let the old snapshot
+    // overwrite its count, even if a stale legacy read completes later.
+    if(window.budgetYearFallback){
+      if(!fromView)await window.budgetYearFallback.refreshCount?.();
+      return;
+    }
     if(!fromView)clientView.opened();
     const generation = ++countGeneration;
     if (!fromView) countBusy = true;
     lastCountRead = Date.now();
     try {
       const snapshot = fromView ? publishedSnapshot : await phoneQueue();
-      if (generation !== countGeneration) return;
+      if (generation !== countGeneration || window.budgetYearFallback) return;
       if(countSession!==token){countSession=token;lastCountSnapshot=null;}
       if(olderQueue(snapshot,lastCountSnapshot))return;
       lastCountSnapshot={stamp:snapshot.stamp,readNumber:snapshot.readNumber};
       showExpenseCount(snapshot);
       window.dispatchEvent(new CustomEvent('budget-queue-read',{detail:snapshot}));
     } catch (_) {
-      if (generation !== countGeneration) return;
+      if (generation !== countGeneration || window.budgetYearFallback) return;
       window.dispatchEvent(new Event('dec-history-error'));
       badge.hidden = true;
       badge.textContent = '';
@@ -5311,7 +5318,7 @@
       const request=async target=>{const response=await fetch(target,{headers:{Authorization:'Bearer '+issued},cache:'no-store',credentials:'omit',redirect:'error'});if(!response.ok)throw Error('Nie udało się odczytać prywatnego budżetu.');return response.json();};
       const moduleFlight=import('./budget-year-plan.js');
       const initial=await request('https://sheets.googleapis.com/v4/spreadsheets/'+testFileId+'/values:batchGet?'+query).catch(()=>null);
-      const {showYearPlan,showYearQueue,monthOfPlan,yearDecisionRows,yearChoices,canRequestYear,alertEvidence,validYearRequest,yearDashboard,yearCategory,archiveDashboard,archiveCategory,decemberClose,legacyQueueHistory,queueModel,yearReconciliation}=await moduleFlight;
+      const {showYearPlan,showYearQueue,monthOfPlan,yearDecisionRows,yearChoices,canRequestYear,alertEvidence,validYearRequest,yearDashboard,yearCategory,archiveDashboard,archiveCategory,decemberClose,legacyQueueHistory,queueModel,yearReconciliation,yearQueueBadge}=await moduleFlight;
       const batch=Array.isArray(initial?.valueRanges)&&initial.valueRanges.length===8?initial.valueRanges:null;
       const data=batch?.[0]?.values?{values:batch[0].values}:await request(url);
       monthOfPlan(data.values,period.year,period.month);
@@ -5346,9 +5353,28 @@
         return {opening,bank:owner&&(!api||owner.at>api.at)?owner:api,raw:raw[0]?.[0],cycle:cycle.find(r=>r[0]==="BANK")||null};
       }
       let yearRefreshFlight=null, yearReadAt=Date.now(), yearLegacyReady=false;
+      let yearCountAttempt=0,lastGoodYearCount=null,lastGoodYearCountAt=0;
+      function paintYearCount(model,complete){
+        if(role!=='owner'||window.budgetViewerRole!=='owner'||!gate.hidden||issued!==token||!sessionValid()||window.budgetYearFallback!==fallback)return;
+        const badge=document.getElementById('pending-count');if(!badge)return;
+        const next=yearQueueBadge(model,complete,lastGoodYearCount);
+        if(!next.stale){lastGoodYearCount=next;lastGoodYearCountAt=Date.now();}
+        badge.hidden=!next.text;badge.textContent=next.text;
+        if(next.stale)badge.dataset.stale='true';else delete badge.dataset.stale;
+        const tab=badge.closest('button');
+        const stamp=lastGoodYearCountAt?' · '+new Date(lastGoodYearCountAt).toLocaleString('pl-PL'):'';
+        tab.title=next.label+stamp;tab.setAttribute('aria-label','Przypisz. '+tab.title);
+      }
+      async function refreshYearCount(){
+        if(role!=='owner'||issued!==token||!sessionValid())return;
+        if(yearRefreshFlight){try{await yearRefreshFlight;}catch{}return;}
+        if(Date.now()-yearCountAttempt<15000)return;
+        try{await refreshYearSnapshot();}catch{}
+      }
       async function refreshYearSnapshot() {
         requireSheetSession(issued);
         if(yearRefreshFlight)return yearRefreshFlight;
+        yearCountAttempt=Date.now();
         const task=(async()=>{
           const controller=new AbortController();
           const timer=setTimeout(()=>controller.abort(),25000);
@@ -5379,10 +5405,11 @@
             reconciliation=null;
             if(controls&&legacy?.registry)try{reconciliation=yearReconciliation(controls.opening,journal,legacy.registry,alerts,controls.bank,controls.cycle,controls.raw,legacy.reviews);}catch(_){}
             yearReadAt=Date.now();fallback.priorSalary=priorSalary;
+            paintYearCount(nextQueue,yearLegacyReady);
           }finally{clearTimeout(timer);controller.abort();}
         })();
         yearRefreshFlight=task;
-        try{await task;}catch(error){yearLegacyReady=false;throw error;}finally{if(yearRefreshFlight===task)yearRefreshFlight=null;}
+        try{await task;}catch(error){yearLegacyReady=false;paintYearCount(null,false);throw error;}finally{if(yearRefreshFlight===task)yearRefreshFlight=null;}
       }
       const decisionRange=encodeURIComponent("'Dyspozycje 2027'!A:K");
       async function submitYearDecision(req){
@@ -5443,7 +5470,7 @@
         decemberClose:()=>decemberClose(archiveActual,priorSalary),
         priorSalary,
         archiveCategory:(month,name)=>archiveCategory(archivePlan,archiveActual,month,name),
-        refresh: refreshYearSnapshot,
+        refresh: refreshYearSnapshot, refreshCount:refreshYearCount,
         renderQueue: host => {
           const opts=()=>({planRows:data.values,decisions:decisionRows,journal:journalRows,legacyReviews,legacyHistory,reconciliation,submit:role==='owner'&&yearLegacyReady?submitYearDecision:null});
           const retry=async()=>{await refreshYearSnapshot();return {alerts:alertRows,options:opts()};};
@@ -5458,6 +5485,7 @@
       status.textContent='Budżet 2027';
       const alreadyStarted=started;
       startBudgetApp();
+      if(role==='owner'){paintYearCount(null,false);scheduleExpenseCountWarmup();}
       if (alreadyStarted && typeof window.showMainDashboard === 'function') window.showMainDashboard();
       try{if(sessionStorage.getItem('budget-open-queue-v74')==='1'){sessionStorage.removeItem('budget-open-queue-v74');if(role==='owner')setTimeout(()=>window.openAssignments_(),0);}}catch(_){}
       return;

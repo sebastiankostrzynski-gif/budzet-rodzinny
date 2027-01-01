@@ -1,7 +1,7 @@
 'use strict';
 
 const BudgetPhoneClient = (() => {
-  const build='fast-v80';
+  const build='fast-v81';
   const calendar = new Intl.DateTimeFormat('en-GB', {timeZone:'Europe/Warsaw', year:'numeric', month:'numeric'});
   function budgetPeriod(date = new Date()) {
     const parts = calendar.formatToParts(date);

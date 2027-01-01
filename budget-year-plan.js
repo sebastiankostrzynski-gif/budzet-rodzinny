@@ -389,7 +389,7 @@ export function queueModel(alertRows,options={}){
   }
   for(const r of options.legacyReviews||[]){
     const id=String(r.gmailMessageId||r.key||'').split('|').pop();
-    if(!id||selected.has(id)||used.has(id))continue;
+    if(!id||selected.has(id)||used.has(id)||legacyIds.has(id))continue;
     selected.add(id);
     review.push({id,date:isoDay(r.date),directionUI:'expense',account:'R1',currency:'PLN',cents:r.amountCents,
       description:r.description||'Zakup kartą',status:'Autoryzacja karty z 2026 · do rozliczenia',legacy:true});
@@ -415,6 +415,19 @@ export function queueModel(alertRows,options={}){
   }
   history.sort((a,b)=>String(b.date||'').localeCompare(String(a.date||'')));
   return {pending,review,history,known:events!==null&&decisions!==null&&knownJournal};
+}
+// One counter for both directions and both open states. Unknown reads never
+// masquerade as an empty queue, and booked IDs have already been excluded.
+export function yearQueueBadge(model,complete,previous=null){
+  if(complete&&model?.known){
+    const pending=new Set(model.pending.map(e=>e.id)),review=new Set(model.review.map(e=>e.id).filter(id=>!pending.has(id)));
+    const count=pending.size+review.size;
+    return {text:count?String(count):'',count,pending:pending.size,review:review.size,stale:false,
+      label:'Do przypisania: '+pending.size+' · w trakcie / do uzgodnienia: '+review.size};
+  }
+  const last=previous&&!previous.stale?previous:null;
+  return {text:last?.count?String(last.count):'!',count:last?.count??null,pending:last?.pending??null,review:last?.review??null,stale:true,
+    label:(last?'Ostatni potwierdzony stan: '+last.label+' · ':'')+'Niepełny odczyt kolejki – sprawdź po odświeżeniu'};
 }
 export function legacyQueueHistory(cardRows,bankRows,incomeRows){
   const out=[],seen=new Set();
