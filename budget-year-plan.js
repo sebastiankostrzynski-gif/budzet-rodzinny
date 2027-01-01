@@ -154,6 +154,11 @@ const CSS=`
 #budget-year-plan .u47-compact-details time{font-size:.78em;opacity:.8;display:block;margin-top:8px}
 #budget-year-plan .expense-history-search{width:100%;margin:12px 0;padding:12px;border:1px solid #cbd9ce;border-radius:12px;font:inherit}
 #budget-year-plan .expense-history-search[hidden]{display:none}
+#budget-year-plan .y-choice-fields{display:grid;gap:8px;min-width:0;width:100%;margin:0 0 8px}
+#budget-year-plan .y-choice-fields[hidden]{display:none}
+#budget-year-plan .y-choice-fields label{display:grid;gap:4px;min-width:0}
+#budget-year-plan .y-choice-fields select{box-sizing:border-box;min-width:0;max-width:100%;font-size:16px;min-height:44px}
+#budget-year-plan .y-choice-fields select:disabled{opacity:.62}
 #budget-year-plan .y-actions>button{background:#15523d;color:#fff;font-weight:650}
 #budget-year-plan .y-actions>button:disabled{opacity:.5}
 #budget-year-plan .y-category>summary{font-weight:650;color:#216b4f}
@@ -323,6 +328,38 @@ function picker(items,placeholder){
   const empty=make('option',placeholder);empty.value='';el.append(empty);
   items.forEach(([v,label])=>{const o=make('option',label);o.value=v;el.append(o);});return el;
 }
+// Keep the stored [category, subcategory] pair identical to the plan. Only
+// the presentation changes: selecting a parent filters the second native select.
+function yearCategoryPicker(choices,onChange,{grouped=true,categoryLabel='Kategoria',subLabel='Podkategoria',flatLabel='Wybierz kategorię'}={}){
+  const root=make('div',undefined,'y-choice-fields');
+  if(!grouped){
+    const select=picker(choices.map((x,i)=>[String(i),x.join(' · ')]),flatLabel);
+    select.onchange=onChange;root.append(select);
+    return {root,read:()=>select.value===''?null:choices[Number(select.value)]||null,set(pair){
+      const i=choices.findIndex(x=>x[0]===pair?.[0]&&x[1]===pair?.[1]);select.value=i>=0?String(i):'';
+    }};
+  }
+  const parents=[...new Set(choices.map(x=>x[0]))],category=picker(parents.map(x=>[x,x]),'Wybierz kategorię'),
+    sub=picker([],'Wybierz podkategorię');
+  category.setAttribute('aria-label',categoryLabel);sub.setAttribute('aria-label',subLabel);
+  const a=make('label',categoryLabel,'y-meta'),b=make('label',subLabel,'y-meta');a.append(category);b.append(sub);root.append(a,b);
+  function populate(preferred){
+    const children=choices.filter(x=>x[0]===category.value);
+    sub.replaceChildren();
+    const empty=make('option',category.value?'Wybierz podkategorię':'Najpierw wybierz kategorię');empty.value='';sub.append(empty);
+    for(const name of new Set(children.map(x=>x[1]))){const o=make('option',name);o.value=name;sub.append(o);}
+    sub.disabled=children.length===0;
+    // A one-item category needs only one tap; switching parent always removes
+    // the old selection and never retains an unrelated subcategory.
+    sub.value=(preferred&&children.some(x=>x[1]===preferred))?preferred:children.length===1?children[0][1]:'';
+  }
+  category.onchange=()=>{populate();onChange();};sub.onchange=onChange;
+  populate();
+  return {root,read:()=>category.value&&sub.value?choices.find(x=>x[0]===category.value&&x[1]===sub.value)||null:null,set(pair){
+    const valid=choices.some(x=>x[0]===pair?.[0]&&x[1]===pair?.[1]);
+    category.value=valid?pair[0]:'';populate(valid?pair[1]:undefined);
+  }};
+}
 function field(label,type='text'){const l=make('label',label,'y-meta'),i=make('input');i.type=type;i.style.cssText='display:block;width:100%;padding:10px;border:1px solid #cbd9ce;border-radius:10px;font:inherit';l.append(i);return [l,i];}
 function yearDecisionForm(card,e,options,preset={}){
   const existing=yearDecisionRows(options.decisions);if(existing===null)return;
@@ -338,7 +375,7 @@ function yearDecisionForm(card,e,options,preset={}){
   if(manual){date.value=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Warsaw',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());form.append(account,dateL,amountL,descL);}
   const kinds=(manual||e.direction==='DBIT')?[['WYDATEK','Wydatek'],['TRANSFER','Przesunięcie środków'],['ALOKACJA','Oszczędności / inwestycje']]:[['WPŁYW','Wpływ'],['ZWROT','Zwrot wydatku'],['TRANSFER','Przesunięcie środków']];
   if(manual)kinds.push(['WPŁYW','Wpływ'],['ZWROT','Zwrot wydatku']);
-  const type=picker(kinds,'Rodzaj operacji'),detail=make('div'),select=picker([],'Wybierz kategorię');
+  const type=picker(kinds,'Rodzaj operacji'),detail=make('div');let selection=null;
   type.value=preset.type||(manual?'WYDATEK':e.direction==='CRDT'?'WPŁYW':'WYDATEK');
   if(manual&&preset.euro)account.value='Erste EUR';
   const label=make('label',undefined,'y-meta'),confirm=make('input');confirm.type='checkbox';label.append(confirm,document.createTextNode(' Potwierdzam rodzaj, kwotę i rachunki.'));
@@ -346,27 +383,28 @@ function yearDecisionForm(card,e,options,preset={}){
   let busy=false,submitted=false,choices=[],target=null,peer=null,split=null,pln=null,other=null,manualId=null,partsUI=[],partToggle=null;
   const ac=()=>manual?account.value:e.account,cur=()=>manual?(ac().endsWith(' EUR')?'EUR':'PLN'):e.currency;
   function build(){
-    const t=type.value,choice=select.value===''?null:choices[Number(select.value)],native=manual?readCents(amount.value):e.cents;
+    const t=type.value,choice=selection?.read(),native=manual?readCents(amount.value):e.cents;
     let m={currency:cur(),nativeCents:native,description:desc.value},n=cur()==='PLN'?native:readCents(pln?.value||'');
     if(t==='TRANSFER'){m.to=target?.value||'';m.peer=peer?.value||'';if(other?.value)m.otherNativeCents=readCents(other.value);}
     if(t==='ALOKACJA'){m.to=target?.value||'';if(split?.checked){m.split='dzieci';m.to='';}}
     let cat=choice?.[0]||'',sub=choice?.[1]||'';
-    if(t==='WYDATEK'&&partToggle?.checked){m.parts=partsUI.map(p=>{const pick=p.sel.value===''?null:choices[Number(p.sel.value)];return {category:pick?.[0]||'',sub:pick?.[1]||'',cents:readCents(p.amount.value),description:p.desc.value.trim()};});cat=m.parts[0]?.category||'';sub=m.parts[0]?.sub||'';}
+    if(t==='WYDATEK'&&partToggle?.checked){m.parts=partsUI.map(p=>{const pick=p.selection.read();return {category:pick?.[0]||'',sub:pick?.[1]||'',cents:readCents(p.amount.value),description:p.desc.value.trim()};});cat=m.parts[0]?.category||'';sub=m.parts[0]?.sub||'';}
     if(!manualId&&manual)manualId='manual_'+crypto.randomUUID().replaceAll('-','');
     return [manual?manualId:e.id,manual?date.value:e.date,ac(),n,t,cat,sub,'TAK','','',JSON.stringify(m)];
   }
   const refresh=()=>{try{button.disabled=busy||submitted||!confirm.checked||!validYearRequest(build(),options.events,options.planRows);}catch{button.disabled=true;}};
   function renderDetails(){
-    detail.replaceChildren();choices=[];partsUI=[];partToggle=null;target=peer=split=pln=other=null;select.replaceChildren();const t=type.value;
+    detail.replaceChildren();choices=[];partsUI=[];partToggle=null;selection=null;target=peer=split=pln=other=null;const t=type.value;
     if(['WYDATEK','ZWROT','WPŁYW','ALOKACJA'].includes(t)){
       choices=t==='ALOKACJA'?allocationChoices.map(x=>['Alokacja',x]):yearChoices(options.planRows,t==='WPŁYW'?'CRDT':'DBIT');
-      const o=make('option','Wybierz kategorię');o.value='';select.append(o);choices.forEach((v,i)=>{const o=make('option',v.join(' · '));o.value=String(i);select.append(o);});select.value='';select.onchange=refresh;detail.append(select);
+      selection=yearCategoryPicker(choices,()=>{confirm.checked=false;refresh();},{grouped:t==='WYDATEK'||t==='ZWROT',flatLabel:t==='WPŁYW'?'Wybierz rodzaj wpływu':t==='ALOKACJA'?'Wybierz rodzaj alokacji':'Wybierz kategorię'});
+      detail.append(selection.root);
     }
     if(t==='WYDATEK'&&cur()==='PLN'){
       const l=make('label',' Podziel kwotę na kilka kategorii','y-meta'),partsHost=make('div'),sumLabel=make('small','','y-meta'),add=make('button','Dodaj część');add.type='button';partToggle=make('input');partToggle.type='checkbox';l.append(partToggle);detail.append(l,partsHost,sumLabel,add);partsHost.hidden=sumLabel.hidden=add.hidden=true;
       const recalc=()=>{const total=manual?readCents(amount.value):e.cents,used=partsUI.reduce((x,p)=>x+readCents(p.amount.value),0);sumLabel.textContent='Podzielono '+money.format(used/100)+' z '+money.format(total/100);refresh();};
-      const addPart=()=>{if(partsUI.length>=12)return;const box=make('div',undefined,'y-category'),sel=picker(choices.map((x,i)=>[String(i),x.join(' · ')]),'Kategoria części'),[al,am]=field('Kwota części','number'),[dl,de]=field('Opis części');de.maxLength=200;const remove=make('button','Usuń część');remove.type='button';const item={sel,amount:am,desc:de};partsUI.push(item);sel.onchange=am.oninput=de.oninput=recalc;remove.onclick=()=>{if(partsUI.length<=2)return;partsUI=partsUI.filter(x=>x!==item);box.remove();add.disabled=partsUI.length>=12;recalc();};box.append(sel,al,dl,remove);partsHost.append(box);add.disabled=partsUI.length>=12;recalc();};
-      partToggle.onchange=()=>{select.hidden=partToggle.checked;partsHost.hidden=sumLabel.hidden=add.hidden=!partToggle.checked;if(partToggle.checked&&!partsUI.length){addPart();addPart();}confirm.checked=false;recalc();};add.onclick=addPart;
+      const addPart=()=>{if(partsUI.length>=12)return;const box=make('div',undefined,'y-category'),partSelection=yearCategoryPicker(choices,()=>{confirm.checked=false;recalc();},{categoryLabel:'Kategoria części',subLabel:'Podkategoria części'}),[al,am]=field('Kwota części','number'),[dl,de]=field('Opis części');de.maxLength=200;const remove=make('button','Usuń część');remove.type='button';const item={selection:partSelection,amount:am,desc:de};partsUI.push(item);am.oninput=de.oninput=recalc;remove.onclick=()=>{if(partsUI.length<=2)return;partsUI=partsUI.filter(x=>x!==item);box.remove();add.disabled=partsUI.length>=12;confirm.checked=false;recalc();};box.append(partSelection.root,al,dl,remove);partsHost.append(box);add.disabled=partsUI.length>=12;recalc();};
+      partToggle.onchange=()=>{selection.root.hidden=partToggle.checked;partsHost.hidden=sumLabel.hidden=add.hidden=!partToggle.checked;if(partToggle.checked&&!partsUI.length){addPart();addPart();}confirm.checked=false;recalc();};add.onclick=addPart;
     }
     if(t==='TRANSFER'||t==='ALOKACJA'){
       let list=t==='TRANSFER'?destinations.filter(x=>x!==ac()&&(!manual||!/^R[2345]$/.test(x))):['','XTB Julka','XTB Olek','IKZE Ewa','IKZE Sebastian','Obligacje własne','Trade Republic moje','Trade Republic Ewy','Hipoteka'];
@@ -377,7 +415,7 @@ function yearDecisionForm(card,e,options,preset={}){
       target.onchange=refresh;
     }
     if(cur()==='EUR'){const f=field('Rzeczywista równowartość PLN','number');pln=f[1];pln.oninput=refresh;detail.append(f[0]);}
-    if(t==='WPŁYW'&&preset.interest){const i=choices.findIndex(x=>x[1]==='Odsetki od oszczędności');if(i>=0)select.value=String(i);}
+    if(t==='WPŁYW'&&preset.interest){selection?.set(choices.find(x=>x[1]==='Odsetki od oszczędności'));}
     confirm.checked=false;refresh();
   }
   type.onchange=renderDetails;account.onchange=renderDetails;[date,amount,desc].forEach(i=>i.oninput=refresh);confirm.onchange=refresh;
@@ -492,14 +530,14 @@ export function legacyQueueHistory(cardRows,bankRows,incomeRows){
 }
 function historyCorrectionForm(card,e,opts){
   const d=make('details');d.style.gridColumn='1/-1';d.append(make('summary','Popraw kategorię lub opis'));
-  const choices=yearChoices(opts.planRows,'DBIT'),sel=picker(choices.map((x,i)=>[String(i),x.join(' · ')]),'Nowa kategoria'),[dl,desc]=field('Nowy opis');desc.value=e.originalDescription;desc.maxLength=200;
-  const idx=choices.findIndex(x=>x[0]===e.category&&x[1]===e.sub);if(idx>=0)sel.value=String(idx);
+  const choices=yearChoices(opts.planRows,'DBIT'),[dl,desc]=field('Nowy opis');desc.value=e.originalDescription;desc.maxLength=200;
+  const selection=yearCategoryPicker(choices,()=>{confirm.checked=false;check();});selection.set([e.category,e.sub]);
   const confirm=make('input');confirm.type='checkbox';const label=make('label',' Potwierdzam korektę bez zmiany salda','y-meta');label.append(confirm);
   const button=make('button','Zapisz korektę');button.type='button';button.disabled=true;const status=make('p','','y-meta');let id=null,busy=false,done=false;
-  const build=()=>{if(!id)id='correction_'+crypto.randomUUID().replaceAll('-','');const c=sel.value===''?null:choices[Number(sel.value)];return [id,e.date,e.account,e.cents,'KOREKTA',c?.[0]||'',c?.[1]||'','TAK','','',JSON.stringify({original:e.original,currency:'PLN',nativeCents:e.cents,description:desc.value.trim()})];};
-  const check=()=>{try{button.disabled=busy||done||!confirm.checked||!validYearRequest(build(),opts.events,opts.planRows,opts.journal);}catch{button.disabled=true;}};sel.onchange=desc.oninput=confirm.onchange=check;
+  const build=()=>{if(!id)id='correction_'+crypto.randomUUID().replaceAll('-','');const c=selection.read();return [id,e.date,e.account,e.cents,'KOREKTA',c?.[0]||'',c?.[1]||'','TAK','','',JSON.stringify({original:e.original,currency:'PLN',nativeCents:e.cents,description:desc.value.trim()})];};
+  const check=()=>{try{button.disabled=busy||done||!confirm.checked||!validYearRequest(build(),opts.events,opts.planRows,opts.journal);}catch{button.disabled=true;}};desc.oninput=confirm.onchange=check;
   button.onclick=async()=>{if(button.disabled)return;busy=true;d.setAttribute('aria-busy','true');check();try{status.textContent=await opts.submit(build());done=true;}catch(err){status.textContent=String(err?.message||err);}finally{busy=false;d.removeAttribute('aria-busy');check();}};
-  d.append(sel,dl,label,button,status);card.append(d);
+  d.append(selection.root,dl,label,button,status);card.append(d);
 }
 // Keep the task list first. A card authorization matching the bank difference is
 // explained, not a confirmed final settlement. Unknown evidence is never zero.

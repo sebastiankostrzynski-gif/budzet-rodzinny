@@ -1,0 +1,83 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+const source=readFileSync('budget-year-plan.js','utf8')+'\nexport {yearCategoryPicker,yearDecisionForm,historyCorrectionForm};';
+const {yearCategoryPicker,yearDecisionForm,historyCorrectionForm,yearChoices,validYearRequest}=await import('data:text/javascript;base64,'+Buffer.from(source).toString('base64'));
+// Native select semantics in a lightweight DOM, without bank data or writes.
+class Element {
+  constructor(tag,text=''){this.tagName=tag;this.children=[];this.style={};this.attributes={};this._text=text;this._value='';this.checked=false;this.disabled=false;this.hidden=false;}
+  set textContent(t){this._text=String(t);this.children=[];}
+  get textContent(){return this._text+this.children.map(n=>n.textContent).join('');}
+  get firstChild(){return this.children[0]||null;}
+  set value(v){this._value=String(v);if(this.tagName==='select'&&!this.children.some(n=>n.value===this._value))this._value='';}
+  get value(){return this._value;}
+  append(...nodes){for(const node of nodes){node.parent=this;this.children.push(node);}}
+  replaceChildren(...nodes){this.children=[];if(this.tagName==='select')this._value='';this.append(...nodes);}
+  setAttribute(n,v){this.attributes[n]=String(v);}
+  removeAttribute(n){delete this.attributes[n];}
+  remove(){if(this.parent)this.parent.children=this.parent.children.filter(x=>x!==this);}
+  all(fn){return this.children.flatMap(n=>[...(fn(n)?[n]:[]),...n.all(fn)]);}
+}
+globalThis.document={createElement:t=>new Element(t),createTextNode:t=>new Element('#text',t)};
+const plan=[['Rodzaj / kategoria','Pozycja'],['Wpływ','Pensja'],['Kategoria','Dom i rachunki'],['Kategoria','Transport'],['Kategoria','Taniec Julki'],['Dom i rachunki','Mieszkanie i media'],['Dom i rachunki','Subskrypcje'],['Transport','Transport i samochody'],['Taniec Julki','Turnieje'],['Taniec Julki','Stroje'],['Taniec Julki','Obóz']];
+const choices=yearChoices(plan,'DBIT');
+const key='aaaaaaaaaaaaaaaa';
+const evt={id:key,kind:'KARTA',account:'R1',currency:'PLN',direction:'DBIT',date:'2027-01-01',basis:'AUTORYZACJA',cents:1849,conflict:false};
+const decisions=[['ID Gmail','Data ISO','Rachunek','Grosze','Typ','Kategoria','Podkategoria','Zatwierdź TAK','Stan','Wynik']];
+const change=(el,v)=>{el.value=v;el.onchange?.();};
+const check=(el,v=true)=>{el.checked=v;el.onchange?.();};
+const input=(el,v)=>{el.value=v;el.oninput?.();};
+const selects=(root,label)=>root.all(x=>x.tagName==='select'&&x.attributes['aria-label']===label);
+const select=(root,label)=>{const a=selects(root,label);assert.equal(a.length,1,label);return a[0];};
+const options=el=>el.children.map(o=>o.value);
+const button=(root,txt='Zapisz przypisanie')=>root.all(x=>x.tagName==='button'&&x.textContent===txt)[0];
+const confirms=root=>root.all(x=>x.tagName==='input'&&x.type==='checkbox');
+const root=()=>new Element('article');
+let changes=0,submitted=[];
+const context=(events=[evt],extra={})=>({decisions,planRows:plan,events,submit:async req=>{submitted.push(req);return 'OK'},...extra});
+const create=(e=evt,extra={},preset={})=>{const el=root();yearDecisionForm(el,e,context(e?[e]:[],extra),preset);return el};
+const pair=(node,c,s)=>{change(select(node,'Kategoria'),c);if(s)change(select(node,'Podkategoria'),s);};
+const send=async node=>{const b=button(node);assert(b&&!b.disabled);await b.onclick();return submitted.at(-1);};
+// No stale/incorrect subcategory even when changing category or re-opening.
+const p=yearCategoryPicker(choices,()=>changes++);
+const cat=select(p.root,'Kategoria'),sub=select(p.root,'Podkategoria');
+assert.deepEqual(options(cat),['','Dom i rachunki','Transport','Taniec Julki']);
+assert(sub.disabled);assert.equal(p.read(),null);
+change(cat,'Taniec Julki');assert.deepEqual(options(sub),['','Turnieje','Stroje','Obóz']);assert.equal(p.read(),null);
+change(sub,'Stroje');assert.deepEqual(p.read(),['Taniec Julki','Stroje']);
+change(cat,'Dom i rachunki');assert.equal(sub.value,'');assert.equal(p.read(),null);assert(!options(sub).includes('Stroje'));
+change(cat,'Transport');assert.equal(sub.value,'Transport i samochody');assert.deepEqual(p.read(),['Transport','Transport i samochody']);
+p.set(['Dom i rachunki','Subskrypcje']);assert.deepEqual(p.read(),['Dom i rachunki','Subskrypcje']);
+p.set(['Transport','Stroje']);assert.equal(p.read(),null);assert(sub.disabled);assert(changes>=4);
+// Existing card operation: category selected, multi-item subcategory required;
+// confirmation is cleared when the user changes the assignment.
+let form=create();assert(button(form).disabled);
+change(select(form,'Kategoria'),'Taniec Julki');check(confirms(form).at(-1));assert(button(form).disabled);
+change(select(form,'Podkategoria'),'Turnieje');assert(!confirms(form).at(-1).checked);check(confirms(form).at(-1));
+let req=await send(form);assert.deepEqual(req.slice(0,7),[key,'2027-01-01','R1',1849,'WYDATEK','Taniec Julki','Turnieje']);assert(validYearRequest(req,[evt],plan));
+// Split: two independent pairs, unchanged cents and original order.
+form=create();const [split,confirm]=confirms(form);check(split);
+const parents=selects(form,'Kategoria części'),subs=selects(form,'Podkategoria części');
+assert.equal(parents.length,2);
+change(parents[0],'Taniec Julki');change(subs[0],'Stroje');
+change(parents[1],'Transport');assert.equal(subs[1].value,'Transport i samochody');
+const nums=form.all(x=>x.tagName==='input'&&x.type==='number');input(nums[0],'10');input(nums[1],'8,49');check(confirm);
+req=await send(form);assert(validYearRequest(req,[evt],plan));
+assert.deepEqual(JSON.parse(req[10]).parts.map(p=>[p.category,p.sub,p.cents]),[['Taniec Julki','Stroje',1000],['Transport','Transport i samochody',849]]);
+// Manual entry uses the same two-stage picker.
+form=create(null);change(select(form,'Wybierz rachunek'),'Gotówka wspólna');
+input(form.all(x=>x.tagName==='input'&&x.type==='date')[0],'2027-01-01');
+input(form.all(x=>x.tagName==='input'&&x.type==='number')[0],'20');input(form.all(x=>x.tagName==='input'&&x.type==='text')[0],'Test');
+pair(form,'Transport');check(confirms(form).at(-1));req=await send(form);assert(validYearRequest(req,[],plan));assert.equal(req[6],'Transport i samochody');
+// Refunds retain expense categories, ordinary income retains its simple
+// single dropdown and the monthly-interest preset continues to work.
+form=create({...evt,direction:'CRDT'});change(select(form,'Rodzaj operacji'),'ZWROT');pair(form,'Dom i rachunki','Subskrypcje');check(confirms(form).at(-1));req=await send(form);assert.equal(req[4],'ZWROT');assert.equal(req[6],'Subskrypcje');
+form=create({...evt,direction:'CRDT'});assert.equal(selects(form,'Kategoria').length,0);const income=select(form,'Wybierz rodzaj wpływu');change(income,'0');check(confirms(form).at(-1));req=await send(form);assert.deepEqual(req.slice(4,7),['WPŁYW','Wpływ','Pensja']);
+form=create(null,{}, {type:'WPŁYW',interest:true});assert.equal(select(form,'Wybierz rodzaj wpływu').children.find(x=>x.value===select(form,'Wybierz rodzaj wpływu').value).textContent,'Wpływ · Odsetki od oszczędności');
+// Correction begins with the existing exact pair; new pair is validated using
+// the same journal before submitting, never changes original amount.
+const journal=[[],['row1','op1','MAIL|'+key,evt.date,'2027-01','WYDATEK','Taniec Julki','Stroje','R1','',1849,'ZAKSIĘGOWANO','OK',1849,JSON.stringify({currency:'PLN',description:'Original'})]];
+const edit={...evt,original:'row1',category:'Taniec Julki',sub:'Stroje',originalDescription:'Original'};
+form=root();historyCorrectionForm(form,edit,context([evt],{journal}));
+assert.equal(select(form,'Kategoria').value,'Taniec Julki');assert.equal(select(form,'Podkategoria').value,'Stroje');check(confirms(form)[0]);assert(button(form,'Zapisz korektę').disabled);
+pair(form,'Transport');check(confirms(form)[0]);assert(!button(form,'Zapisz korektę').disabled);await button(form,'Zapisz korektę').onclick();req=submitted.at(-1);assert(validYearRequest(req,[evt],plan,journal));assert.deepEqual(req.slice(3,7),[1849,'KOREKTA','Transport','Transport i samochody']);
+console.log('PASS dependent category picker: filtered choices, one-option shortcut, reset, exact normal/split/manual/refund/income/correction payloads.');
