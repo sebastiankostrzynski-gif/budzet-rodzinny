@@ -4288,7 +4288,7 @@
         if (typeof window.budgetYearFallback.renderQueue==='function') window.budgetYearFallback.renderQueue(root);
         else {
           root.innerHTML='<section class="assignment-wrap"><h1>Przypisz transakcje</h1><p>Ręczne przypisywanie wstrzymane do potwierdzenia wykonania 2027. Nie dodawaj ponownie operacji z banku.</p><button class="back-button" type="button">Sprawdź dostęp do wykonania</button></section>';
-          root.querySelector('button').onclick=()=>location.reload();
+          root.querySelector('button').onclick=()=>window.showMainDashboard();
         }
         window.scrollTo(0,0);
         return;
@@ -5336,22 +5336,57 @@
       } catch (_) { /* Plan remains available without fabricated execution. */ }
 
       // Only this narrow request writer is enabled in the 2027 fallback. No legacy write route is opened.
-      async function loadLegacyQueue(){
+      async function readLegacyQueue(signal){
         const query=new URLSearchParams({valueRenderOption:'UNFORMATTED_VALUE'});
         for(const r of ["'Kolejka iPhone TEST'!1:1","'Automat karty DEV'!A9:F","'Automat konta R2 DEV'!A2:F","'Księgowania wpływów TEST V4'!A2:F","'Rejestr wiadomości Erste TEST'!A1:R"])query.append('ranges',r);
-        const reading=await fetch('https://sheets.googleapis.com/v4/spreadsheets/'+testFileId+'/values:batchGet?'+query,{headers:{Authorization:'Bearer '+issued},cache:'no-store',credentials:'omit',redirect:'error'});
-        if(!reading.ok)throw Error('Nie udało się odczytać historii 2026.');
-        const vals=(await reading.json()).valueRanges;
+        const vals=(await sheetRequest('https://sheets.googleapis.com/v4/spreadsheets/'+testFileId+'/values:batchGet?'+query,{signal})).valueRanges;
         if(!Array.isArray(vals)||vals.length!==5)throw Error('Niepełny odczyt historii.');
         const [tag,stamp,parts,...chunks]=vals[0].values?.[0]||[];
         if(tag!=='QUEUE_V1'||!Number.isFinite(Date.parse(stamp))||!Number.isInteger(+parts)||+parts<1||chunks.length<+parts)throw Error('Niepełna migawka kolejki.');
         const bytes=Uint8Array.from(atob(chunks.slice(0,+parts).join('')),c=>c.charCodeAt(0));
         const snapshot=await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).json();
         requireSheetSession(issued);
-        legacyHistory=legacyQueueHistory(vals[1].values,vals[2].values,vals[3].values);
-        const historyIds=new Set(legacyHistory.map(x=>x.id));
+        const history=legacyQueueHistory(vals[1].values,vals[2].values,vals[3].values);
+        const historyIds=new Set(history.map(x=>x.id));
         const notices=new Map((vals[4].values||[]).slice(1).map(r=>[String(r[0]),r]));
-        legacyReviews=(snapshot.bridge?.openCardReviews||[]).filter(r=>!historyIds.has(r.gmailMessageId)).map(r=>({...r,description:notices.get(r.gmailMessageId)?.[11]||r.description||'Zakup kartą'}));
+        const reviews=(snapshot.bridge?.openCardReviews||[]).filter(r=>!historyIds.has(r.gmailMessageId)).map(r=>({...r,description:notices.get(r.gmailMessageId)?.[11]||r.description||'Zakup kartą'}));
+        return {history,reviews};
+      }
+      let yearRefreshFlight=null, yearReadAt=Date.now();
+      async function refreshYearSnapshot() {
+        requireSheetSession(issued);
+        if(yearRefreshFlight)return yearRefreshFlight;
+        const task=(async()=>{
+          const controller=new AbortController();
+          const timer=setTimeout(()=>controller.abort(),25000);
+          try{
+            const query=new URLSearchParams({valueRenderOption:'UNFORMATTED_VALUE'});
+            for(const r of ["'Plan aplikacji 2027'!A1:P100","'Wykonanie 2027'!A1:N130","'Zdarzenia 2027'!A1:S","'Dziennik 2027'!A1:O","'Budżet ogólny 2026'!A1:Q55","'Wykonanie 2026'!A1:Q55","'T1 Wynagrodzenia'!M3:M5","'Dyspozycje 2027'!A:K"])query.append('ranges',r);
+            const base='https://sheets.googleapis.com/v4/spreadsheets/'+testFileId+'/values:batchGet?';
+            const [reading,legacy]=await Promise.all([
+              sheetRequest(base+query,{signal:controller.signal}),
+              role==='owner'?readLegacyQueue(controller.signal):Promise.resolve(null)
+            ]);
+            const rows=reading.valueRanges;
+            if(!Array.isArray(rows)||rows.length!==8||rows.some(r=>!Array.isArray(r.values)))throw Error('Niepełny odczyt danych.');
+            const [plan,execution,alerts,journal,ap,aa,salary,decisions]=rows.map(x=>x.values);
+            const v=salary[2]?.[0];
+            const previousSalary=r2Day(salary[0]?.[0]).slice(0,7)==='2026-12'&&Number.isFinite(v)&&v>0&&Math.round(v*100)===Math.round(Number(aa?.[4]?.[13])*100)?Math.round(v*100)/100:null;
+            const nextQueue=queueModel(alerts,{journal,decisions,legacyHistory:legacy?.history||legacyHistory,legacyReviews:legacy?.reviews||legacyReviews});
+            if(!nextQueue.known)throw Error('Niepełny odczyt dziennika lub kolejki.');
+            for(let m=1;m<=12;m++)monthOfPlan(plan,2027,m);
+            // A real accounting discrepancy must be visible, not freeze the queue.
+            // Dashboard adapters present unconfirmed execution as unknown, never zero.
+            yearDashboard(plan,execution,journal,1,undefined,previousSalary,alerts);
+            requireSheetSession(issued);
+            if(!gate.hidden||window.budgetViewerRole!==role||window.budgetYearFallback!==fallback)throw Error('Sesja zmieniła się.');
+            data.values=plan;executionRows=execution;alertRows=alerts;journalRows=journal;archivePlan=ap;archiveActual=aa;priorSalary=previousSalary;decisionRows=decisions;
+            if(legacy){legacyHistory=legacy.history;legacyReviews=legacy.reviews;}
+            yearReadAt=Date.now();fallback.priorSalary=priorSalary;
+          }finally{clearTimeout(timer);controller.abort();}
+        })();
+        yearRefreshFlight=task;
+        try{await task;}finally{if(yearRefreshFlight===task)yearRefreshFlight=null;}
       }
       const decisionRange=encodeURIComponent("'Dyspozycje 2027'!A:K");
       async function submitYearDecision(req){
@@ -5403,24 +5438,24 @@
       // Do not seed the live dashboard with fabricated zero values or December actuals.
       let selected=period;
       try{const saved=JSON.parse(sessionStorage.getItem('budget-period-v73'));if((saved?.year===2026||saved?.year===2027)&&Number.isInteger(saved.month)&&saved.month>=1&&saved.month<=12)selected=saved;sessionStorage.removeItem('budget-period-v73');}catch(_){}
-      window.budgetYearFallback = { period, selected, archive:false,
-        dashboard: month=>yearDashboard(data.values,executionRows,journalRows,month,undefined,priorSalary,alertRows),
+      const stamped=d=>{d.native.readAt=yearReadAt;return d;};
+      const fallback = window.budgetYearFallback = { period, selected, archive:false,
+        dashboard: month=>stamped(yearDashboard(data.values,executionRows,journalRows,month,undefined,priorSalary,alertRows)),
         category: (month,name)=>yearCategory(data.values,executionRows,journalRows,month,name,priorSalary,alertRows),
-        archiveDashboard: month=>archiveDashboard(archivePlan,archiveActual,month,priorSalary),
+        archiveDashboard: month=>stamped(archiveDashboard(archivePlan,archiveActual,month,priorSalary)),
         priorSalary,
         archiveCategory:(month,name)=>archiveCategory(archivePlan,archiveActual,month,name),
-        refresh: (year,month)=>{try{sessionStorage.setItem('budget-period-v73',JSON.stringify({year,month}));}catch(_){}location.reload();},
-        render: (host, archive, month=period.month) => showYearPlan(data.values,{year:2027,month},archive,()=>location.reload(),host,executionRows,alertRows),
+        refresh: refreshYearSnapshot,
         renderQueue: host => {
           const opts=()=>({planRows:data.values,decisions:decisionRows,journal:journalRows,legacyReviews,legacyHistory,submit:role==='owner'?submitYearDecision:null});
-          const retry=()=>{try{sessionStorage.setItem('budget-open-queue-v74','1');}catch(_){}location.reload();};
+          const retry=async()=>{await refreshYearSnapshot();return {alerts:alertRows,options:opts()};};
           const loading=document.createElement('section');loading.className='assignment-wrap';loading.textContent='Wczytuję kolejkę i historię…';host.replaceChildren(loading);
           const render=()=>{
             if(!loading.isConnected)return null;
             return showYearQueue(alertRows,retry,host,()=>window.showMainDashboard(),opts());
           };
-          if(role==='owner')loadLegacyQueue().then(render).catch(()=>{const root=render();if(root){const p=document.createElement('p');p.className='y-note';p.textContent='Historia 2026 nie została odświeżona. Spróbuj ponownie.';root.append(p);}});
-          else render();
+          // Read the latest journal and both histories on entry as well as manual refresh.
+          refreshYearSnapshot().then(render).catch(()=>{const root=render();if(root){const p=document.createElement('p');p.className='y-note';p.dataset.yearQueueWarning='';p.textContent='Nie udało się odświeżyć kolejki. Zachowano ostatni odczyt. Spróbuj ponownie.';root.append(p);}});
         } };
       status.textContent='Budżet 2027';
       const alreadyStarted=started;
