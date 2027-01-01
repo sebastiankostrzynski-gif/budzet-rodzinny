@@ -28,7 +28,7 @@ export {monthOfPlan};
 
 // Used only when the accounting service explicitly rejects this year.
 // The private plan is provided by an authenticated Sheets read, never by the static shell.
-export function showYearPlan(rows, current, onArchive, onRetry) {
+export function showYearPlan(rows, current, onArchive, onRetry, host) {
   const money = new Intl.NumberFormat('pl-PL', {style:'currency', currency:'PLN'});
   const months = new Intl.DateTimeFormat('pl-PL', {month:'long', year:'numeric', timeZone:'UTC'});
   const make = (tag, text) => {
@@ -36,12 +36,13 @@ export function showYearPlan(rows, current, onArchive, onRetry) {
     if (text !== undefined) node.textContent = text;
     return node;
   };
-  const dialog = make('dialog');
+  const dialog = make(host ? 'section' : 'dialog');
   dialog.id = 'budget-year-plan';
+  if (host) dialog.className = 'budget-year-inline';
   dialog.setAttribute('aria-labelledby', 'year-plan-title');
   const style = make('style');
-  style.textContent = '#budget-year-plan{box-sizing:border-box;width:min(36rem,100%);max-width:100%;max-height:95dvh;padding:1.2rem;border:1px solid #d5ded6;border-radius:1rem;background:#fffefa;color:#19392d;font:inherit}#budget-year-plan::backdrop{background:#f7f7f1}#budget-year-plan h1{font-size:1.6rem;margin:0 0 .7rem}#budget-year-plan select,#budget-year-plan button{font:inherit;padding:.6rem;border:1px solid #cbd9ce;border-radius:.5rem;background:white;color:inherit}#budget-year-plan summary,#budget-year-plan .plan-line{display:flex;justify-content:space-between;align-items:baseline;gap:12px;padding:.65rem 0}#budget-year-plan details{border-top:1px solid #dbe3da}#budget-year-plan details .plan-line{font-size:.92em;padding-left:.8rem}#budget-year-plan strong{white-space:nowrap}#budget-year-plan footer{display:flex;gap:.5rem;flex-wrap:wrap;margin-top:1em}';
-  const title = make('h1', 'Plan budżetu 2027');
+  style.textContent = '#budget-year-plan{box-sizing:border-box;width:min(36rem,100%);max-width:100%;max-height:95dvh;padding:1.2rem;border:1px solid #d5ded6;border-radius:1rem;background:#fffefa;color:#19392d;font:inherit}#budget-year-plan.budget-year-inline{width:100%;max-width:760px;margin:0 auto;max-height:none;overflow:visible}#budget-year-plan::backdrop{background:#f7f7f1}#budget-year-plan h1{font-size:1.6rem;margin:0 0 .7rem}#budget-year-plan select,#budget-year-plan button{font:inherit;padding:.6rem;border:1px solid #cbd9ce;border-radius:.5rem;background:white;color:inherit}#budget-year-plan summary,#budget-year-plan .plan-line{display:flex;justify-content:space-between;align-items:baseline;gap:12px;padding:.65rem 0}#budget-year-plan details{border-top:1px solid #dbe3da}#budget-year-plan details .plan-line{font-size:.92em;padding-left:.8rem}#budget-year-plan strong{white-space:nowrap}#budget-year-plan footer{display:flex;gap:.5rem;flex-wrap:wrap;margin-top:1em}';
+  const title = make('h1', 'Budżet 2027');
   title.id = 'year-plan-title';
   const select = make('select');
   select.setAttribute('aria-label', 'Miesiąc planu');
@@ -66,7 +67,7 @@ export function showYearPlan(rows, current, onArchive, onRetry) {
   for (const [label, action] of [['Grudzień 2026',onArchive],['Odśwież wykonanie',onRetry]]) {
     const b = make('button', label);
     b.type = 'button';
-    b.onclick = () => { dialog.close(); dialog.remove(); action(); };
+    b.onclick = () => { if (!host) { dialog.close(); dialog.remove(); } action(); };
     actions.append(b);
   }
   const line = (tag,label,value) => {
@@ -94,10 +95,10 @@ export function showYearPlan(rows, current, onArchive, onRetry) {
   }
   render();
   select.onchange = render;
-  dialog.append(style,title,select,privacy,make('p','Kwoty planowane. Wykonanie za ten miesiąc jest chwilowo niedostępne.'),content,actions);
+  dialog.append(style,title,select,privacy,make('p','Widok planu. Wykonanie 2027 nie jest jeszcze dostępne; nie pokazujemy niepotwierdzonych sald miesiąca.'),actions,content);
   dialog.addEventListener('cancel',e => e.preventDefault());
   document.getElementById(dialog.id)?.remove();
-  document.body.append(dialog);
-  dialog.showModal();
+  if (host) host.replaceChildren(dialog);
+  else { document.body.append(dialog); dialog.showModal(); }
   return dialog;
 }
