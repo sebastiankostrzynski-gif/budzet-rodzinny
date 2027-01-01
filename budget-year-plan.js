@@ -272,7 +272,7 @@ export function canRequestYear(e){
 // for deposit accounts; journal rows change only accounts without mail balances.
 export function yearWallet(opening,journal,registry,projection,trade=[],bank=null,cardEstimate=null){
   if(opening?.[0]?.[0]!=='Rachunek'||journal?.[0]?.[0]!=='ID wiersza'||registry?.[0]?.[0]!=='ID Gmail')throw Error('Niekompletny odczyt sald 2027.');
-  const names={R1:'Karta kredytowa',R2:'Konto główne',R3:'Select',R4:'Konto oszczędnościowe',R5:'Erste Multi oszczędnościowe','Trade Republic Ewy':'Trade Republic · Ewa','Trade Republic moje':'Trade Republic · moje środki'};
+  const names={R1:'Karta kredytowa',R2:'Konto główne',R3:'Select',R4:'Konto oszczędnościowe',R5:'Erste Multi oszczędnościowe','Trade Republic Ewy':'Trade Republic · Ewa','Trade Republic moje':'Trade Republic · moje środki','Trade Republic taty':'Trade Republic · środki taty'};
   const amounts=new Map(),notes=new Map(),curr=new Map();
   for(const [a,c,n,source] of opening.slice(1)){if(!a||!Number.isSafeInteger(n)||amounts.has(a))throw Error('Błąd salda otwarcia.');amounts.set(a,n);curr.set(a,c);notes.set(a,'Według budżetu · '+source);}
   const events=alertEvidence(projection);if(events===null)throw Error('Brak odczytu alertów.');
@@ -329,7 +329,18 @@ export function yearWallet(opening,journal,registry,projection,trade=[],bank=nul
   }
   notes.set('R1',cardNote);
   const accounts=[...amounts].map(([a,n])=>({name:(names[a]||a)+' · '+(unknown.has(a)?'Do uzgodnienia':notes.get(a)),amount:unknown.has(a)?null:n/100,currency:curr.get(a)}));
-  if(trade.length>=3){for(const [i,name] of [[0,'Trade Republic · moje środki'],[1,'Trade Republic · środki taty'],[2,'Trade Republic · razem']])accounts.push({name:name+' · Według budżetu · ostatnia wycena arkusza',amount:Number.isFinite(trade[i])?trade[i]:null,currency:'PLN'});}
+  // The two private-account components now carry forward the actual Dec
+  // closing. Apply only 2027 journal movements above, and do not append
+  // the old portfolio snapshot a second time.
+  const own='Trade Republic moje',father='Trade Republic taty';
+  if(amounts.has(own)&&amounts.has(father)){
+    const total=unknown.has(own)||unknown.has(father)?null:(amounts.get(own)+amounts.get(father))/100;
+    accounts.push({name:'Trade Republic · razem · Konto Sebastiana (w tym środki taty)',amount:total,currency:'PLN'});
+  }else if(trade.length>=3){
+    for(const [i,name,key] of [[0,'Trade Republic · moje środki',own],[1,'Trade Republic · środki taty',father],[2,'Trade Republic · razem','']]){
+      if(!amounts.has(key)&&!(i===2&&(amounts.has(own)||amounts.has(father))))accounts.push({name:name+' · Według budżetu · ostatnia wycena arkusza',amount:Number.isFinite(trade[i])?trade[i]:null,currency:'PLN'});
+    }
+  }
   return {readAt:new Date().toISOString(),source:'workbook',walletVerified:true,walletPartial:true,accounts,cardControl:{modelCents:cardModelCents,mailCents:cardEstimate?.cents??null,bankAt:cardEstimate?.bankAt??null}};
 }
 
@@ -803,7 +814,12 @@ export function showYearQueue(alertRows,onRetry,host,onBudget,options={}){
     if(typeof opts.submit==='function'&&yearDecisionRows(opts.decisions)!==null){
       const actions=kind==='expense'?[['Dodaj wydatek ręcznie',{type:'WYDATEK'}],['Dodaj operację w EUR',{type:'WYDATEK',euro:true}],['Przesunięcie środków / inwestycje',{type:'TRANSFER'}]]:[['Dodaj wpływ ręcznie',{type:'WPŁYW'}],['Dodaj operację w EUR',{type:'WPŁYW',euro:true}],['Odsetki od oszczędności',{type:'WPŁYW',interest:true}]];
       for(const [label,preset] of actions){const d=make('details',undefined,'y-category');d.setAttribute('data-assignment-edit','');d.append(make('summary',label));yearDecisionForm(d,null,opts,preset);manual.append(d);}
-      if(kind==='income'&&typeof opts.openTradeInterest==='function'){const tr=make('button','Odsetki Trade Republic','phone-expense');tr.type='button';tr.style.width='100%';tr.onclick=()=>opts.openTradeInterest();manual.append(tr);}
+    }
+    if(kind==='income'&&typeof opts.openTradeInterest==='function'){
+      for(const [account,label] of [['TRRazem','Odsetki TR – Sebastian i tata'],['TREwa','Odsetki TR – Ewa']]){
+        const tr=make('button',label,'phone-expense');tr.type='button';tr.style.width='100%';
+        tr.onclick=()=>opts.openTradeInterest(account);manual.append(tr);
+      }
     }
   }
   async function refreshQueue(background=false){
