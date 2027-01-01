@@ -5288,10 +5288,11 @@
     if(!await verifyBudgetFile())return;
     gate.querySelector('[data-file]').hidden=true;
     const args = [period.year, period.month];
-    const cached = savedOpeningDashboard(...args);
+    const cached = period.year===2027 ? null : savedOpeningDashboard(...args);
     status.textContent = cached ? 'Sprawdzanie dostępu…' : 'Otwieranie bieżącego miesiąca…';
     let result;
     try {
+      if(period.year===2027)throw Error('Brak wykonania dla wybranego okresu 2027.');
       result = cached ? {role: await rpc('getViewerRole', [])} : await rpc('getBudgetStartup', args);
       if (!cached && period.year === 2027 && ['owner','viewer'].includes(result?.role) &&
           (Number(result.dashboard?.year) !== period.year || Number(result.dashboard?.monthNumber) !== period.month)) {
@@ -5314,7 +5315,7 @@
       try {
         const query = new URLSearchParams({valueRenderOption:'UNFORMATTED_VALUE'});
         query.append('ranges',"'Wykonanie 2027'!A1:N130");
-        query.append('ranges',"'Zdarzenia 2027'!A1:S5000");
+        query.append('ranges',"'Zdarzenia 2027'!A1:S");
         const reading = await fetch('https://sheets.googleapis.com/v4/spreadsheets/'+testFileId+'/values:batchGet?'+query,
           {headers:{Authorization:'Bearer '+issued},cache:'no-store',credentials:'omit',redirect:'error'});
         if(reading.ok){
