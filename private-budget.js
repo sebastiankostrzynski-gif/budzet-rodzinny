@@ -773,9 +773,11 @@
     if(window.budgetYearFallback){
       return shareRead('wallet-2027|'+session,async()=>{
         const [opening,journal,registry,projection]=await walletRanges(["'Otwarcie sald 2027'!A1:D50","'Dziennik 2027'!A1:O5000","'Rejestr wiadomości Erste TEST'!A1:R","'Zdarzenia 2027'!A1:S"]);
-        const [{yearWallet},trade]=await Promise.all([import('./budget-year-plan.js'),walletTradeBalances("'Lokaty i obligacje kr'!").catch(()=>[])]);
+        const [{yearWallet},trade,controls]=await Promise.all([import('./budget-year-plan.js'),walletTradeBalances("'Lokaty i obligacje kr'!").catch(()=>[]),walletRanges(["'Automat - status dostepu DEV'!H1:K2","'Zamknięcia rachunków'!H1:L"]).catch(()=>[])]);
+        const api=WalletEvidence.checkpoint(controls[0],Date.now()),owner=WalletEvidence.ownerReceipt(controls[1],'R1',Date.now());
+        const bank=owner&&(!api||owner.at>api.at)?owner:api;
         requireSheetSession(session);
-        return yearWallet(opening,journal,registry,projection,trade);
+        return yearWallet(opening,journal,registry,projection,trade,bank);
       });
     }
     if(walletRetrySession===session && Date.now()<walletRetryAt)throw walletRetryError;
