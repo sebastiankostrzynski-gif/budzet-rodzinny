@@ -4517,6 +4517,24 @@ const bigDec = (() => {
  return {html};
 })();
 
+    function nativeIncomeLine_(i){
+      const fmt=v=>v==null?'—':formatPLN(v);
+      const actual=i.basis==='actual',planned=i.basis==='plan';
+      const status=actual?'Zaksięgowano · plan '+fmt(i.plan):planned?'Planowane · do wpływu':i.basis==='unknown'?'Odczyt niepotwierdzony':'Oczekuje na wpływ · plan '+fmt(i.plan);
+      return '<div class="entry-row"><div><span>'+escapeHtml(i.name)+'</span><small>'+escapeHtml(status)+'</small>'+(Number.isFinite(i.previousSalary)?'<small>Ostatnie wynagrodzenie (grudzień): '+fmt(i.previousSalary)+' · rozliczone w 2026</small>':'')+'</div><strong>'+fmt(i.usable)+'</strong></div>';
+    }
+    function nativeOutlook_(d){
+      const n=d.native,v=n.outlook,fmt=x=>x==null?'—':formatPLN(x);
+      const state=v===null?'unknown':v>0?'positive':v<0?'negative':'neutral';
+      const dir=v===null?'Odczyt niepotwierdzony':v<0?'Niedobór':v>0?'Nadwyżka':'Budżet się bilansuje';
+      const label=d.isClosedMonth?'Wynik po rozdysponowaniu':d.isCurrentMonth?'Prognoza na koniec miesiąca':'Plan miesiąca';
+      const row=(l,x)=>'<div><dt>'+l+'</dt><dd>'+fmt(x)+'</dd></div>';
+      return '<details class="month-outlook is-'+state+'" id="month-outlook"><summary><span class="outlook-heading"><small>'+label+'</small><span class="outlook-result"><span>'+dir+'</span><strong>'+fmt(v)+'</strong></span></span><span class="outlook-chevron">⌄</span></summary><div class="outlook-body"><dl>'+row('Wpływy prognozowane',d.isClosedMonth?d.dochody:d.isCurrentMonth?n.forecastIncome:n.planIncome)+row('Wydatki zaksięgowane',d.wydatki)+row('Pozostałe planowane wydatki',d.isClosedMonth?0:n.remainingExpense)+row('Rozdysponowano',n.actualAlloc)+row('Pozostałe planowane alokacje',d.isClosedMonth?0:n.remainingAllocation)+row('Planowana rezerwa',d.isClosedMonth?0:n.plannedReserve)+row('Pierwotna planowana nadwyżka',n.planRemainder)+'</dl></div></details>';
+    }
+    function nativeBigExpenses_(d){
+      const items=d.native.rows.filter(r=>r.type==='WYDATEK').sort((a,b)=>b.amount-a.amount).slice(0,10);
+      return '<details class="month-outlook" id="big-dec"><summary><span class="outlook-heading"><strong>Większe wydatki</strong></span><span class="outlook-chevron">⌄</span></summary><div class="entry-content">'+(items.length?items.map(r=>'<div class="entry-row"><div><span>'+escapeHtml(r.description)+'</span><small>'+escapeHtml(r.day)+'</small></div><strong>'+formatPLN(r.amount)+'</strong></div>').join(''):'<p class="entry-muted">'+(d.native.known?'Brak zaksięgowanych wydatków.':'Nie udało się potwierdzić wykonania.')+'</p>')+'</div></details>';
+    }
     function renderDashboard(data) {
       if (activeView_ !== 'dashboard') return;
       if (window.budgetYearFallback && (window.budgetYearFallback.archive ? Number(data?.year)!==2026 : !data?.native2027 || Number(data?.year)!==2027)) return;
@@ -4624,7 +4642,7 @@ const bigDec = (() => {
       const monthlyResult =
         dochody - wydatki;
 
-      const mainCardValue = native ? (model.state==='partial'?model.actualRemainder:model.planRemainder) :
+      const mainCardValue = native ? (isClosedMonth?(model.known?monthlyResult:null):isCurrentMonth?model.available:model.planRemainder) :
         isClosedMonth
           ? monthlyResult
           : ['owner','viewer'].includes(window.budgetViewerRole) && window.budgetPlanApi
@@ -4638,12 +4656,12 @@ const bigDec = (() => {
             ? 'main-card-negative'
             : '';
 
-      const mainCardLabel = native ? (model.state==='partial'?'Pozostało w budżecie':'Planowana nadwyżka miesiąca') :
+      const mainCardLabel = native ? (isClosedMonth?'Wynik miesiąca':isCurrentMonth?'Pozostało w budżecie':'Planowana nadwyżka miesiąca') :
         isClosedMonth
           ? 'Wynik miesiąca'
           : transferMonth ? 'Pozostało w budżecie' : 'Wolne środki teraz';
 
-      const mainCardStatus = native ? (model.state==='partial'?'Wykonanie':model.state==='empty'?'Plan miesiąca':'Wykonanie niepotwierdzone') :
+      const mainCardStatus = native ? (!model.known?'Wykonanie niepotwierdzone':isClosedMonth?'':isCurrentMonth?(model.provisional?'Z planem wpływu Ewy':'Po zaksięgowaniu'):'Plan miesiąca') :
         isClosedMonth
           ? ''
           : mainCardValue === null ? 'Obliczanie…' : mainCardValue < 0
@@ -4856,7 +4874,7 @@ const bigDec = (() => {
 
           <div class="main-card-description">
             ${
-              native ? (model.state==='partial'?'Plan nadwyżki: '+formatPLN(model.planRemainder):model.state==='empty'?'Brak zaksięgowanych operacji · wykonanie 0,00 zł':'Wykonanie niepotwierdzone — sprawdź odczyt') : isClosedMonth
+              native ? (!model.known?'Wykonanie niepotwierdzone — sprawdź odczyt':isCurrentMonth?(model.provisional?'Wpływy faktyczne + plan Ewy do jej wypłaty, po wydatkach':'Wpływy faktyczne, po wydatkach i alokacjach'):isClosedMonth?'Wpływy minus wydatki · miesiąc zamknięty':'Plan po wydatkach i odkładaniu oszczędności') : isClosedMonth
                 ? (
                     monthlyResult < 0
                       ? 'Wydatki były wyższe od wpływów · miesiąc zamknięty'
@@ -4881,9 +4899,9 @@ const bigDec = (() => {
             </div>
 
             <div class="summary-value">
-              ${adapted?actualAmount(data.dochody):formatPLN(dochody)}
+              ${native&&isCurrentMonth?actualAmount(model.effectiveIncome):adapted?actualAmount(data.dochody):formatPLN(dochody)}
             </div>
-            ${adapted?'<div class="summary-label">Plan: '+formatPLN(model.planIncome)+'</div>':''}
+            ${native&&isCurrentMonth?'<div class="summary-label">Zaksięgowano: '+actualAmount(data.dochody)+'</div>'+(model.provisional?'<div class="summary-label">Plan Ewy: '+formatPLN(model.provisional)+'</div>':''):adapted?'<div class="summary-label">Plan: '+formatPLN(model.planIncome)+'</div>':''}
 
           <span class="income-entry-hint">Zobacz źródła <span aria-hidden="true">›</span></span></button>
 
@@ -4903,7 +4921,7 @@ const bigDec = (() => {
           </div>
 
         </div>
-          ${adapted?'<div class="entry-panel native-income-breakdown"><div class="entry-content"><h3>Źródła wpływów</h3>'+model.incomes.filter(i=>i.plan||i.actual).map(i=>'<div class="entry-row"><div><span>'+escapeHtml(i.name)+'</span><small>Wykonanie: '+actualAmount(i.actual)+'</small></div><strong>'+formatPLN(i.plan)+'</strong></div>').join('')+'<p class="entry-muted">Kwoty po prawej: plan miesiąca.</p></div></div>':''}
+          ${adapted?'<div class="entry-panel native-income-breakdown"><div class="entry-content"><h3>Źródła wpływów</h3>'+model.incomes.filter(i=>i.plan||i.actual).map(i=>native?nativeIncomeLine_(i):'<div class="entry-row"><div><span>'+escapeHtml(i.name)+'</span><small>Plan: '+formatPLN(i.plan)+'</small></div><strong>'+actualAmount(i.actual)+'</strong></div>').join('')+'</div></div>':''}
           <div class="disposition-grid">
             ${native?model.allocations.map(item=>'<div class="disposition-item"><span class="glass-mini" data-art="'+item.art+'" aria-hidden="true"></span><div class="disposition-item-label">'+escapeHtml(item.name)+'</div><div class="disposition-item-value">'+actualAmount(item.actual)+'</div><div class="summary-label">Plan: '+formatPLN(item.plan)+'</div></div>').join(''):[
               mortgageOverpayment ? {art:'hipoteka',label:'Nadpłata kredytu',value:mortgageOverpayment} : null,
@@ -4957,8 +4975,8 @@ const bigDec = (() => {
           </div>
         </details>
 
-        ${native?'<button type="button" class="back-button" data-monthly-goals="savings" data-period="'+selectedYear+'-'+String(selectedMonth).padStart(2,'0')+'">Oszczędności i kredyty · plan i wykonanie</button>':archiveSummary?'<p class="entry-muted">Archiwum z arkusza 2026 · podsumowanie zapisanych miesięcy.</p>':BudgetPlan.monthSummaryHtml(data)}
-        ${adapted?'':bigDec.html(data)}
+        ${native?nativeOutlook_(data)+'<button type="button" class="back-button" data-monthly-goals="savings" data-period="'+selectedYear+'-'+String(selectedMonth).padStart(2,'0')+'">Oszczędności i kredyty · plan i wykonanie</button>':archiveSummary?'<p class="entry-muted">Archiwum z arkusza 2026 · podsumowanie zapisanych miesięcy.</p>':BudgetPlan.monthSummaryHtml(data)}
+        ${native?nativeBigExpenses_(data):archiveSummary?'':bigDec.html(data)}
 
         <!-- KATEGORIE -->
 
@@ -4978,7 +4996,7 @@ const bigDec = (() => {
       if(!window.budgetYearFallback&&window.budgetPlanApi)BudgetPlan.mount(app.querySelector('#surplus-plan'),data,window.budgetPlanApi);
       const transfersNode=app.querySelector('[data-own-transfers]');if(transfersNode)transfersNode.open=transfersWereOpen;
       const surplusNode=app.querySelector('details.surplus-disclosure:not([data-own-transfers])');if(surplusNode)surplusNode.open=surplusWasOpen;
-      const dispositionNode=app.querySelector('details.disposition-card');if(dispositionNode)dispositionNode.open=adapted||dispositionWasOpen;
+      const dispositionNode=app.querySelector('details.disposition-card');if(dispositionNode)dispositionNode.open=dispositionWasOpen;
       const pinsNode=app.querySelector('details.category-pins');if(pinsNode)pinsNode.open=pinsWasOpen;
       if(dashboardWasVisible){if(savedDashboardFocus){const el=document.getElementById(savedDashboardFocus);if(el)el.focus({preventScroll:true});}window.scrollTo(0,savedDashboardY);}
       // Current card alerts are handled by the bank cycle, not a dashboard request.
@@ -7255,7 +7273,7 @@ function openIncomeEntriesV22_(){
  const el=document.getElementById('entry-panel');el.open=true;
  if(dashboardData?.native2027||dashboardData?.archiveSummary){
   const d=dashboardData,n=d.native,fmt=v=>v==null?'—':formatPLN(v);
-  el.querySelector('.entry-content').innerHTML='<div class="entry-total"><span>Plan wpływów</span><strong>'+formatPLN(n.planIncome)+'</strong></div><div class="entry-total"><span>Wykonanie</span><strong>'+fmt(d.dochody)+'</strong></div>'+n.incomes.map(i=>'<div class="entry-group"><div class="entry-row"><div><span>'+escapeHtml(i.name)+'</span><small>Plan: '+formatPLN(i.plan)+'</small></div><strong>'+fmt(i.actual)+'</strong></div></div>').join('');
+  el.querySelector('.entry-content').innerHTML=(d.native2027&&d.isCurrentMonth?'<div class="entry-total"><span>Wpływy w budżecie</span><strong>'+fmt(n.effectiveIncome)+'</strong></div>':'')+'<div class="entry-total"><span>Plan wpływów</span><strong>'+formatPLN(n.planIncome)+'</strong></div><div class="entry-total"><span>Zaksięgowano</span><strong>'+fmt(d.dochody)+'</strong></div>'+n.incomes.map(i=>d.native2027?nativeIncomeLine_(i):'<div class="entry-group"><div class="entry-row"><div><span>'+escapeHtml(i.name)+'</span><small>Plan: '+formatPLN(i.plan)+'</small></div><strong>'+fmt(i.actual)+'</strong></div></div>').join('');
   if(d.native2027&&n.rows.length)el.querySelector('.entry-content').insertAdjacentHTML('beforeend','<h3>Zaksięgowane wpływy</h3>'+n.rows.filter(r=>r.type==='WPŁYW').map(r=>'<div class="entry-row"><div><span>'+escapeHtml(r.description)+'</span><small>'+escapeHtml(r.day)+'</small></div><strong>'+formatPLN(r.amount)+'</strong></div>').join(''));
   forceScrollToTop_();return;
  }

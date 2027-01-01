@@ -5309,11 +5309,11 @@
       const response = await fetch(url,{headers:{Authorization:'Bearer '+issued},cache:'no-store',credentials:'omit',redirect:'error'});
       if (!response.ok) throw Error('Nie udało się odczytać prywatnego planu 2027.');
       const data = await response.json();
-      const {showYearPlan,showYearQueue,monthOfPlan,yearDecisionRows,yearChoices,canRequestYear,alertEvidence,validYearRequest,yearDashboard,yearCategory,archiveDashboard,archiveCategory} = await import('./budget-year-plan.js');
+      const {showYearPlan,showYearQueue,monthOfPlan,yearDecisionRows,yearChoices,canRequestYear,alertEvidence,validYearRequest,yearDashboard,yearCategory,archiveDashboard,archiveCategory,legacyQueueHistory,queueModel} = await import('./budget-year-plan.js');
       monthOfPlan(data.values,period.year,period.month);
       // The private execution and mail-control ranges are separate from legacy 2026 accounting.
       // An unavailable or malformed range is not interpreted as zero.
-      let executionRows=null, alertRows=null, decisionRows=null, journalRows=null, archivePlan=null, archiveActual=null;
+      let executionRows=null, alertRows=null, decisionRows=null, journalRows=null, archivePlan=null, archiveActual=null,priorSalary=null,legacyReviews=[],legacyHistory=[];
       try {
         const query = new URLSearchParams({valueRenderOption:'UNFORMATTED_VALUE'});
         query.append('ranges',"'Wykonanie 2027'!A1:N130");
@@ -5321,18 +5321,38 @@
         query.append('ranges',"'Dziennik 2027'!A1:O");
         query.append('ranges',"'Budżet ogólny 2026'!A1:Q55");
         query.append('ranges',"'Wykonanie 2026'!A1:Q55");
+        query.append('ranges',"'T1 Wynagrodzenia'!M3:M5");
         const reading = await fetch('https://sheets.googleapis.com/v4/spreadsheets/'+testFileId+'/values:batchGet?'+query,
           {headers:{Authorization:'Bearer '+issued},cache:'no-store',credentials:'omit',redirect:'error'});
         if(reading.ok){
           const values=(await reading.json()).valueRanges;
-          if(Array.isArray(values)&&values.length===5){
+          if(Array.isArray(values)&&values.length===6){
             executionRows=values[0].values||null; alertRows=values[1].values||null;
             journalRows=values[2].values||null;archivePlan=values[3].values||null;archiveActual=values[4].values||null;
+            const salary=values[5].values||[],v=salary[2]?.[0];
+            if(r2Day(salary[0]?.[0]).slice(0,7)==='2026-12'&&Number.isFinite(v))priorSalary=v;
           }
         }
       } catch (_) { /* Plan remains available without fabricated execution. */ }
 
       // Only this narrow request writer is enabled in the 2027 fallback. No legacy write route is opened.
+      async function loadLegacyQueue(){
+        const query=new URLSearchParams({valueRenderOption:'UNFORMATTED_VALUE'});
+        for(const r of ["'Kolejka iPhone TEST'!1:1","'Automat karty DEV'!A9:F","'Automat konta R2 DEV'!A2:F","'Księgowania wpływów TEST V4'!A2:F","'Rejestr wiadomości Erste TEST'!A1:R"])query.append('ranges',r);
+        const reading=await fetch('https://sheets.googleapis.com/v4/spreadsheets/'+testFileId+'/values:batchGet?'+query,{headers:{Authorization:'Bearer '+issued},cache:'no-store',credentials:'omit',redirect:'error'});
+        if(!reading.ok)throw Error('Nie udało się odczytać historii 2026.');
+        const vals=(await reading.json()).valueRanges;
+        if(!Array.isArray(vals)||vals.length!==5)throw Error('Niepełny odczyt historii.');
+        const [tag,stamp,parts,...chunks]=vals[0].values?.[0]||[];
+        if(tag!=='QUEUE_V1'||!Number.isFinite(Date.parse(stamp))||!Number.isInteger(+parts)||+parts<1||chunks.length<+parts)throw Error('Niepełna migawka kolejki.');
+        const bytes=Uint8Array.from(atob(chunks.slice(0,+parts).join('')),c=>c.charCodeAt(0));
+        const snapshot=await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).json();
+        requireSheetSession(issued);
+        legacyHistory=legacyQueueHistory(vals[1].values,vals[2].values,vals[3].values);
+        const historyIds=new Set(legacyHistory.map(x=>x.id));
+        const notices=new Map((vals[4].values||[]).slice(1).map(r=>[String(r[0]),r]));
+        legacyReviews=(snapshot.bridge?.openCardReviews||[]).filter(r=>!historyIds.has(r.gmailMessageId)).map(r=>({...r,description:notices.get(r.gmailMessageId)?.[11]||r.description||'Zakup kartą'}));
+      }
       const decisionRange=encodeURIComponent("'Dyspozycje 2027'!A:K");
       async function submitYearDecision(req){
         if(role!=='owner'||window.budgetViewerRole!=='owner'||issued!==token||!sessionValid())throw Error('Zaloguj się jako właściciel.');
@@ -5348,6 +5368,11 @@
           const last=found[found.length-1];return (last[8]||'OCZEKUJE')+(last[9]?' · '+last[9]:' · dyspozycja przekazana do cyklu BANK.');
         };
         const before=await verify();if(before)return before;
+        const latestJournal=(await read('/values/'+encodeURIComponent("'Dziennik 2027'!A1:O")+'?valueRenderOption=UNFORMATTED_VALUE')).values;
+        const latestDecisions=(await read('/values/'+decisionRange+'?valueRenderOption=UNFORMATTED_VALUE')).values;
+        const check=queueModel(alertRows,{journal:latestJournal,decisions:latestDecisions,legacyHistory});
+        const peer=JSON.parse(req[10]).peer;
+        if(!check.known||(!req[0].startsWith('manual_')&&!check.pending.some(e=>e.id===req[0]))||(peer&&!check.pending.some(e=>e.id===peer)))throw Error('Stan źródła się zmienił. Odśwież kolejkę przed przypisaniem.');
         const meta=await read('?fields=sheets(properties(sheetId,title))');
         const id=meta.sheets?.find(x=>x.properties?.title==='Dyspozycje 2027')?.properties?.sheetId;
         if(!Number.isInteger(id))throw Error('Brak rejestru dyspozycji.');
@@ -5379,17 +5404,28 @@
       let selected=period;
       try{const saved=JSON.parse(sessionStorage.getItem('budget-period-v73'));if((saved?.year===2026||saved?.year===2027)&&Number.isInteger(saved.month)&&saved.month>=1&&saved.month<=12)selected=saved;sessionStorage.removeItem('budget-period-v73');}catch(_){}
       window.budgetYearFallback = { period, selected, archive:false,
-        dashboard: month=>yearDashboard(data.values,executionRows,journalRows,month),
+        dashboard: month=>yearDashboard(data.values,executionRows,journalRows,month,undefined,priorSalary),
         category: (month,name)=>yearCategory(data.values,executionRows,journalRows,month,name),
         archiveDashboard: month=>archiveDashboard(archivePlan,archiveActual,month),
         archiveCategory:(month,name)=>archiveCategory(archivePlan,archiveActual,month,name),
         refresh: (year,month)=>{try{sessionStorage.setItem('budget-period-v73',JSON.stringify({year,month}));}catch(_){}location.reload();},
         render: (host, archive, month=period.month) => showYearPlan(data.values,{year:2027,month},archive,()=>location.reload(),host,executionRows,alertRows),
-        renderQueue: host => showYearQueue(alertRows,()=>location.reload(),host,()=>window.showMainDashboard(),{planRows:data.values,decisions:decisionRows,submit:role==='owner'?submitYearDecision:null}) };
+        renderQueue: host => {
+          const opts=()=>({planRows:data.values,decisions:decisionRows,journal:journalRows,legacyReviews,legacyHistory,submit:role==='owner'?submitYearDecision:null});
+          const retry=()=>{try{sessionStorage.setItem('budget-open-queue-v74','1');}catch(_){}location.reload();};
+          const loading=document.createElement('section');loading.className='assignment-wrap';loading.textContent='Wczytuję kolejkę i historię…';host.replaceChildren(loading);
+          const render=()=>{
+            if(!loading.isConnected)return null;
+            return showYearQueue(alertRows,retry,host,()=>window.showMainDashboard(),opts());
+          };
+          if(role==='owner')loadLegacyQueue().then(render).catch(()=>{const root=render();if(root){const p=document.createElement('p');p.className='y-note';p.textContent='Historia 2026 nie została odświeżona. Spróbuj ponownie.';root.append(p);}});
+          else render();
+        } };
       status.textContent='Budżet 2027';
       const alreadyStarted=started;
       startBudgetApp();
       if (alreadyStarted && typeof window.showMainDashboard === 'function') window.showMainDashboard();
+      try{if(sessionStorage.getItem('budget-open-queue-v74')==='1'){sessionStorage.removeItem('budget-open-queue-v74');if(role==='owner')setTimeout(()=>window.openAssignments_(),0);}}catch(_){}
       return;
     }
     if (token !== issued || !sessionValid()) throw Error('Sesja zmieniła się. Otwórz budżet ponownie.');
