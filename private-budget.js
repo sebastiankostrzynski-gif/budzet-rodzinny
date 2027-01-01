@@ -4,7 +4,7 @@
   const clientId = '346154367588-kd2si4cjh6hgelh9jhujbiph73e67l5m.apps.googleusercontent.com';
   const testFileId = '1ZgQJZ6_7BzwhBtRZMAP5UdVuPi0ynDYPmkDZNU3PWMo';
   const clientView=BudgetPhoneClient.start({
-    isOwner:()=>window.budgetViewerRole==='owner' && gate.hidden && Boolean(token) && Date.now()<expires,
+    isOwner:()=>!window.budgetYearFallback && window.budgetViewerRole==='owner' && gate.hidden && Boolean(token) && Date.now()<expires,
     canReload:()=>Boolean(document.querySelector('#app #budget-refresh')) && !document.querySelector('dialog[open]') &&
       !Array.from(document.querySelectorAll('iframe')).some(frame=>frame.getBoundingClientRect().height>10) &&
       !document.activeElement?.matches('input,textarea,select,[contenteditable=true]') &&
@@ -176,6 +176,8 @@
   }
   function rpcRequest(method,args) { return diagnosticMeasure(method,()=>rpcRequestRaw(method,args)); }
   async function rpcRequestRaw(method,args) {
+    if (window.budgetYearFallback && !readMethods.has(method) && !['getViewerRole','getBudgetStartup'].includes(method))
+      throw Error('Zapis wstrzymany: wykonanie 2027 nie jest potwierdzone.');
     if (!token || Date.now() >= expires) {
       lock('Zaloguj się, aby odświeżyć prywatny budżet.');
       throw Error('Sesja wygasła.');
@@ -931,6 +933,7 @@
   let sheetCooldownSession='',sheetCooldownUntil=0;
   async function sheetRequest(url,options={}){
     const issued=token,read=!options.method||options.method==='GET';
+    if (window.budgetYearFallback && !read) throw Error('Zapis wstrzymany: wykonanie 2027 nie jest potwierdzone.');
     requireSheetSession(issued);
     for(let attempt=0;;attempt++){
       requireSheetSession(issued);
@@ -4268,6 +4271,15 @@
     const original = window.openAssignments_;
     window.openAssignments_ = function() {
       if (window.budgetViewerRole !== 'owner') return;
+      if (window.budgetYearFallback) {
+        activeView_='assignments'; activeCategory_=null; setBudgetTab_('assignments');
+        cleanupDetailSticky_();
+        const root = document.getElementById('app');
+        root.innerHTML='<section class="assignment-wrap"><h1>Przypisz transakcje</h1><p>Ręczne przypisywanie wstrzymane do potwierdzenia wykonania 2027. Nie dodawaj ponownie operacji z banku.</p><button class="back-button" type="button">Sprawdź dostęp do wykonania</button></section>';
+        root.querySelector('button').onclick=()=>location.reload();
+        window.scrollTo(0,0);
+        return;
+      }
       original();
       const root = document.querySelector('#app .assignment-wrap');
       if (!root) return;
@@ -5283,13 +5295,23 @@
       const response = await fetch(url,{headers:{Authorization:'Bearer '+issued},cache:'no-store',credentials:'omit',redirect:'error'});
       if (!response.ok) throw Error('Nie udało się odczytać prywatnego planu 2027.');
       const data = await response.json();
-      const {showYearPlan} = await import('./budget-year-plan.js');
+      const {showYearPlan,monthOfPlan} = await import('./budget-year-plan.js');
+      monthOfPlan(data.values,period.year,period.month);
       if (issued !== token || !sessionValid()) throw Error('Sesja zmieniła się. Otwórz budżet ponownie.');
-      showYearPlan(data.values,period,()=>showBudget({year:2026,month:12}).catch(report),()=>openBudgetOnce().catch(report));
+      if (started && window.budgetViewerRole !== role) { location.reload(); return; }
+      window.budgetViewerRole = role;
+      rememberAccountHint();
+      // Do not seed the live dashboard with fabricated zero values or December actuals.
+      window.budgetYearFallback = { period, archive:false, render: (host, archive) =>
+        showYearPlan(data.values, period, archive, ()=>location.reload(), host) };
       status.textContent='Plan 2027';
+      const alreadyStarted=started;
+      startBudgetApp();
+      if (alreadyStarted && typeof window.showMainDashboard === 'function') window.showMainDashboard();
       return;
     }
     if (token !== issued || !sessionValid()) throw Error('Sesja zmieniła się. Otwórz budżet ponownie.');
+    if (started && window.budgetYearFallback) { location.reload(); return; }
     if (!['owner','viewer'].includes(result?.role)) throw Error('To konto nie ma dostępu do tego wdrożenia.');
     const previousRole=window.budgetViewerRole;
     window.budgetViewerRole = result.role;
