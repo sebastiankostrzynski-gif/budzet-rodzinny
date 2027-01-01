@@ -141,6 +141,17 @@ const CSS=`
 #budget-year-plan .assignment-modes button{border:0;background:transparent;font-weight:650}
 #budget-year-plan .assignment-modes button[aria-pressed=true]{background:#15523d;color:white}
 #budget-year-plan .u47-control .y-line{font-size:.92em;align-items:flex-start}
+#budget-year-plan .u47-control>summary{min-height:44px;padding:8px 0;box-sizing:border-box;gap:12px}
+#budget-year-plan .u47-control>summary::after{flex:none;margin-right:2px}
+#budget-year-plan .u47-compact-heading{display:flex;flex-direction:column;gap:2px;min-width:0}
+#budget-year-plan .u47-compact-title{font-weight:700;line-height:1.28}
+#budget-year-plan .u47-compact-subtitle{font-size:.86em;font-weight:500;line-height:1.35;opacity:.92}
+#budget-year-plan .u47-control[data-state=difference],#budget-year-plan .u47-control[data-state=unknown]{background:#fbefdf;color:#664423}
+#budget-year-plan .u47-compact-details{border-top:1px solid currentColor;padding:8px 0 12px}
+#budget-year-plan .u47-compact-details .y-line{margin:6px 0}
+#budget-year-plan .u47-compact-details small{display:block;font-size:.83em;line-height:1.4;margin:2px 0 10px}
+#budget-year-plan .u47-compact-details p{font-size:.85em;margin:8px 0;line-height:1.4}
+#budget-year-plan .u47-compact-details time{font-size:.78em;opacity:.8;display:block;margin-top:8px}
 #budget-year-plan .expense-history-search{width:100%;margin:12px 0;padding:12px;border:1px solid #cbd9ce;border-radius:12px;font:inherit}
 #budget-year-plan .expense-history-search[hidden]{display:none}
 #budget-year-plan .y-actions>button{background:#15523d;color:#fff;font-weight:650}
@@ -481,6 +492,21 @@ function historyCorrectionForm(card,e,opts){
   button.onclick=async()=>{if(button.disabled)return;busy=true;d.setAttribute('aria-busy','true');check();try{status.textContent=await opts.submit(build());done=true;}catch(err){status.textContent=String(err?.message||err);}finally{busy=false;d.removeAttribute('aria-busy');check();}};
   d.append(sel,dl,label,button,status);card.append(d);
 }
+// Keep the task list first. A card authorization matching the bank difference is
+// explained, not a confirmed final settlement. Unknown evidence is never zero.
+export function yearSettlementStatus(r,model){
+  const lines=Array.isArray(r?.lines)?r.lines:[];
+  const pending=model?.pending?.length||0,review=model?.review?.length||0,open=pending+review;
+  const explained=lines.filter(x=>x.account==='R1'&&Number.isSafeInteger(x.pending)&&x.pending>0&&x.difference===-x.pending);
+  const differences=lines.filter(x=>Number.isSafeInteger(x.difference)&&x.difference!==0&&!explained.includes(x));
+  const unknown=lines.filter(x=>!Number.isSafeInteger(x.difference));
+  const raw=Number.isSafeInteger(r?.raw)?r.raw:null;
+  const complete=!!(model?.known&&r?.complete&&raw!==null&&lines.length>0&&unknown.length===0);
+  const ok=complete&&raw===0&&open===0&&differences.length===0&&explained.length===0;
+  const hasDifference=(raw!==null&&raw!==0)||differences.length>0;
+  return {state:ok?'ok':hasDifference?'difference':open||explained.length?'pending':'unknown',ok,hasDifference,complete,raw,open,pending,review,explained,differences,unknown,
+    balanced:lines.filter(x=>x.difference===0)};
+}
 export function showYearQueue(alertRows,onRetry,host,onBudget,options={}){
   const n=shell(host);n.classList.add('assignment-wrap');let hidden=readPrivacy(),kind='expense',tab='pending';
   let model=queueModel(alertRows,options);
@@ -496,30 +522,42 @@ export function showYearQueue(alertRows,onRetry,host,onBudget,options={}){
   const control=make('details',undefined,'u47-control');
   control.style.margin='0 0 12px';
   let opts={...options,events:alertEvidence(alertRows)||[],submit:model.known?options.submit:null};
+  // Collapsed on entry, and never force open on a refresh/status change.
+  control.open=false;
   function updateControl(){
-    const r=opts.reconciliation,open=model.review.length+model.pending.length;
-    const ok=model.known&&r?.complete&&r.raw===0&&!open&&r.lines.every(x=>x.difference===0);
-    const difference=!!r&&(r.raw!==null&&r.raw!==0||r.lines.some(x=>x.difference!==null&&x.difference!==0));
-    const state=ok?'ok':difference?'difference':'pending';
-    if(control.dataset.state!==state)control.open=state==='difference';
-    control.dataset.state=state;
+    const r=opts.reconciliation,s=yearSettlementStatus(r,model);
+    control.dataset.state=s.state;
     const fmt=v=>v==null?'—':hidden?'•••':money.format(v/100);
-    const head=make('summary',undefined);head.append(make('span',ok?'✓ Rozliczenie zgodne':difference?'Różnica do uzgodnienia':'Rozliczenie niepotwierdzone','u47-title'));
-    const result=make('div',undefined,'u47-result');result.append(make('strong',fmt(r?.raw)));
-    const details=make('div',undefined,'u47-explanation');
-    const line=(label,amount)=>{const a=make('div',undefined,'y-line');a.append(make('span',label),make('strong',fmt(amount)));details.append(a);};
-    line('Kontrola budżetu za 2026 (U47)',r?.raw);
-    if(r)for(const x of r.lines){
-      line(x.label+' · różnica',x.difference);
-      if(x.difference!==null&&x.difference!==0){line('Według budżetu',x.expected);line(x.account==='R1'?'Ostatnia kontrola banku':'Według maili',x.observed);}
-      if(x.pending){line('Otwarte autoryzacje z grudnia',x.pending);if(x.difference===-x.pending)details.append(make('small','Różnica odpowiada autoryzacjom. Nadal oczekują na ostateczne rozliczenie.'));}
+    const head=make('summary'),heading=make('span',undefined,'u47-compact-heading');
+    const title=s.ok?'✓ Rozliczenie zgodne':s.hasDifference?'Różnica do uzgodnienia':s.open||s.explained.length?'Rozliczenie w trakcie':'Rozliczenie niepotwierdzone';
+    heading.append(make('span',title,'u47-compact-title'));
+    const info=[];
+    if(s.ok)info.push(fmt(0));
+    else{
+      if(s.differences.length)info.push('Rachunki z różnicą: '+s.differences.length);
+      if(s.raw!==null&&s.raw!==0)info.push('Budżet: '+fmt(s.raw));
+      if(s.open)info.push('Operacje do obsługi: '+s.open);
+      if(!s.complete)info.push('Kontrola niepełna');
     }
-    details.append(make('p','Do przypisania: '+model.pending.length+' · w trakcie: '+model.review.length));
-    if(r?.cycle!=='OK')details.append(make('p','Cykl BANK: '+(r?.cycle==='PARTIAL'?'częściowy – pełne uzgodnienie niepotwierdzone':r?.cycle==='RUNNING'?'w trakcie – pełne uzgodnienie niepotwierdzone':r?.cycle||'brak potwierdzenia')));
-    if(!r||!model.known)details.append(make('p','Niepełny odczyt. Brak danych nie oznacza zera.'));
-    const footer=make('div',undefined,'u47-footer');const read=make('time',r?'Odczyt '+new Intl.DateTimeFormat('pl-PL',{dateStyle:'short',timeStyle:'short',timeZone:'Europe/Warsaw'}).format(r.readAt):'Brak odczytu');
-    const refresh=make('button','Odśwież');refresh.type='button';refresh.onclick=()=>b.onclick();footer.append(read,refresh);
-    control.replaceChildren(head,result,details,footer);
+    if(info.length)heading.append(make('span',info.join(' · '),'u47-compact-subtitle'));
+    head.append(heading);
+    const details=make('div',undefined,'u47-compact-details');
+    const line=(label,amount)=>{const a=make('div',undefined,'y-line');a.append(make('span',label),make('strong',fmt(amount)));details.append(a);};
+    line('Kontrola budżetu 2026',s.raw);
+    for(const x of s.differences){
+      line(x.label,x.difference);
+      details.append(make('small','Budżet: '+fmt(x.expected)+' · '+(x.account==='R1'?'Bank: ':'Maile: ')+fmt(x.observed)));
+    }
+    for(const x of s.explained){
+      line('Karta · oczekujące płatności',x.pending);
+      details.append(make('small','Różnica odpowiada autoryzacjom. Czekają na rozliczenie.'));
+    }
+    if(s.balanced.length)details.append(make('p','Zgodne: '+s.balanced.map(x=>x.label).join(', ')+'.'));
+    if(s.unknown.length)details.append(make('p','Brak pełnego odczytu: '+s.unknown.map(x=>x.label).join(', ')+'.'));
+    if(s.pending||s.review)details.append(make('p','Do przypisania: '+s.pending+' · w trakcie: '+s.review+'.'));
+    if(!s.complete)details.append(make('p','Nie wszystkie dane zostały potwierdzone.'));
+    if(Number.isFinite(r?.readAt))details.append(make('time','Odczyt '+new Intl.DateTimeFormat('pl-PL',{dateStyle:'short',timeStyle:'short',timeZone:'Europe/Warsaw'}).format(r.readAt)));
+    control.replaceChildren(head,details);
   }
   updateControl();
   n.append(top,refreshStatus,control,kindTabs,tabs,search,status,body,manual);
