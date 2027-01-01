@@ -5304,36 +5304,20 @@
       if (period.year !== 2027 || !/Dostępne są miesiące 2026|Nieprawidłowy miesiąc|Brak wykonania dla wybranego okresu 2027/i.test(String(error.message))) throw error;
       const role = await rpc('getViewerRole', []);
       if (!['owner','viewer'].includes(role) || issued !== token || !sessionValid()) throw Error('Brak dostępu do budżetu.');
-      const range = encodeURIComponent("'Plan aplikacji 2027'!A1:P100");
-      const url = 'https://sheets.googleapis.com/v4/spreadsheets/'+testFileId+'/values/'+range+'?valueRenderOption=UNFORMATTED_VALUE';
-      const response = await fetch(url,{headers:{Authorization:'Bearer '+issued},cache:'no-store',credentials:'omit',redirect:'error'});
-      if (!response.ok) throw Error('Nie udało się odczytać prywatnego planu 2027.');
-      const data = await response.json();
-      const {showYearPlan,showYearQueue,monthOfPlan,yearDecisionRows,yearChoices,canRequestYear,alertEvidence,validYearRequest,yearDashboard,yearCategory,archiveDashboard,archiveCategory,decemberClose,legacyQueueHistory,queueModel,yearReconciliation} = await import('./budget-year-plan.js');
+      const range=encodeURIComponent("'Plan aplikacji 2027'!A1:P100");
+      const url='https://sheets.googleapis.com/v4/spreadsheets/'+testFileId+'/values/'+range+'?valueRenderOption=UNFORMATTED_VALUE';
+      const query=new URLSearchParams({valueRenderOption:'UNFORMATTED_VALUE'});
+      for(const r of ["'Plan aplikacji 2027'!A1:P100","'Wykonanie 2027'!A1:N130","'Zdarzenia 2027'!A1:S","'Dziennik 2027'!A1:O","'Budżet ogólny 2026'!A1:Q55","'Wykonanie 2026'!A1:Q55","'T1 Wynagrodzenia'!M3:M5","'Dyspozycje 2027'!A:K"])query.append('ranges',r);
+      const request=async target=>{const response=await fetch(target,{headers:{Authorization:'Bearer '+issued},cache:'no-store',credentials:'omit',redirect:'error'});if(!response.ok)throw Error('Nie udało się odczytać prywatnego budżetu.');return response.json();};
+      const moduleFlight=import('./budget-year-plan.js');
+      const initial=await request('https://sheets.googleapis.com/v4/spreadsheets/'+testFileId+'/values:batchGet?'+query).catch(()=>null);
+      const {showYearPlan,showYearQueue,monthOfPlan,yearDecisionRows,yearChoices,canRequestYear,alertEvidence,validYearRequest,yearDashboard,yearCategory,archiveDashboard,archiveCategory,decemberClose,legacyQueueHistory,queueModel,yearReconciliation}=await moduleFlight;
+      const batch=Array.isArray(initial?.valueRanges)&&initial.valueRanges.length===8?initial.valueRanges:null;
+      const data=batch?.[0]?.values?{values:batch[0].values}:await request(url);
       monthOfPlan(data.values,period.year,period.month);
-      // The private execution and mail-control ranges are separate from legacy 2026 accounting.
-      // An unavailable or malformed range is not interpreted as zero.
-      let executionRows=null, alertRows=null, decisionRows=null, journalRows=null, archivePlan=null, archiveActual=null,priorSalary=null,legacyReviews=[],legacyHistory=[],reconciliation=null;
-      try {
-        const query = new URLSearchParams({valueRenderOption:'UNFORMATTED_VALUE'});
-        query.append('ranges',"'Wykonanie 2027'!A1:N130");
-        query.append('ranges',"'Zdarzenia 2027'!A1:S");
-        query.append('ranges',"'Dziennik 2027'!A1:O");
-        query.append('ranges',"'Budżet ogólny 2026'!A1:Q55");
-        query.append('ranges',"'Wykonanie 2026'!A1:Q55");
-        query.append('ranges',"'T1 Wynagrodzenia'!M3:M5");
-        const reading = await fetch('https://sheets.googleapis.com/v4/spreadsheets/'+testFileId+'/values:batchGet?'+query,
-          {headers:{Authorization:'Bearer '+issued},cache:'no-store',credentials:'omit',redirect:'error'});
-        if(reading.ok){
-          const values=(await reading.json()).valueRanges;
-          if(Array.isArray(values)&&values.length===6){
-            executionRows=values[0].values||null; alertRows=values[1].values||null;
-            journalRows=values[2].values||null;archivePlan=values[3].values||null;archiveActual=values[4].values||null;
-            const salary=values[5].values||[],v=salary[2]?.[0];
-            if(r2Day(salary[0]?.[0]).slice(0,7)==='2026-12'&&Number.isFinite(v)&&v>0&&Math.round(v*100)===Math.round(Number(archiveActual?.[4]?.[13])*100))priorSalary=Math.round(v*100)/100;
-          }
-        }
-      } catch (_) { /* Plan remains available without fabricated execution. */ }
+      let executionRows=batch?.[1]?.values||null,alertRows=batch?.[2]?.values||null,journalRows=batch?.[3]?.values||null,archivePlan=batch?.[4]?.values||null,archiveActual=batch?.[5]?.values||null,decisionRows=batch?.[7]?.values||null,priorSalary=null,legacyReviews=[],legacyHistory=[],reconciliation=null;
+      const salary=batch?.[6]?.values||[],v=salary[2]?.[0];
+      if(r2Day(salary[0]?.[0]).slice(0,7)==='2026-12'&&Number.isFinite(v)&&v>0&&Math.round(v*100)===Math.round(Number(archiveActual?.[4]?.[13])*100))priorSalary=Math.round(v*100)/100;
 
       // Only this narrow request writer is enabled in the 2027 fallback. No legacy write route is opened.
       async function readLegacyQueue(signal){
@@ -5361,7 +5345,7 @@
         const api=WalletEvidence.checkpoint(checkpoint,Date.now()),owner=WalletEvidence.ownerReceipt(receipts,"R1",Date.now());
         return {opening,bank:owner&&(!api||owner.at>api.at)?owner:api,raw:raw[0]?.[0],cycle:cycle.find(r=>r[0]==="BANK")||null};
       }
-      let yearRefreshFlight=null, yearReadAt=Date.now();
+      let yearRefreshFlight=null, yearReadAt=Date.now(), yearLegacyReady=false;
       async function refreshYearSnapshot() {
         requireSheetSession(issued);
         if(yearRefreshFlight)return yearRefreshFlight;
@@ -5374,7 +5358,7 @@
             const base='https://sheets.googleapis.com/v4/spreadsheets/'+testFileId+'/values:batchGet?';
             const [reading,legacy,controls]=await Promise.all([
               sheetRequest(base+query,{signal:controller.signal}),
-              role==='owner'?readLegacyQueue(controller.signal):Promise.resolve(null),
+              role==='owner'?readLegacyQueue(controller.signal).catch(()=>null):Promise.resolve(null),
               role==='owner'?readYearControls(controller.signal).catch(()=>null):Promise.resolve(null)
             ]);
             const rows=reading.valueRanges;
@@ -5391,19 +5375,19 @@
             requireSheetSession(issued);
             if(!gate.hidden||window.budgetViewerRole!==role||window.budgetYearFallback!==fallback)throw Error('Sesja zmieniła się.');
             data.values=plan;executionRows=execution;alertRows=alerts;journalRows=journal;archivePlan=ap;archiveActual=aa;priorSalary=previousSalary;decisionRows=decisions;
-            if(legacy){legacyHistory=legacy.history;legacyReviews=legacy.reviews;}
+            yearLegacyReady=!!legacy; if(legacy){legacyHistory=legacy.history;legacyReviews=legacy.reviews;}
             reconciliation=null;
             if(controls&&legacy?.registry)try{reconciliation=yearReconciliation(controls.opening,journal,legacy.registry,alerts,controls.bank,controls.cycle,controls.raw,legacy.reviews);}catch(_){}
             yearReadAt=Date.now();fallback.priorSalary=priorSalary;
           }finally{clearTimeout(timer);controller.abort();}
         })();
         yearRefreshFlight=task;
-        try{await task;}finally{if(yearRefreshFlight===task)yearRefreshFlight=null;}
+        try{await task;}catch(error){yearLegacyReady=false;throw error;}finally{if(yearRefreshFlight===task)yearRefreshFlight=null;}
       }
       const decisionRange=encodeURIComponent("'Dyspozycje 2027'!A:K");
       async function submitYearDecision(req){
         if(role!=='owner'||window.budgetViewerRole!=='owner'||issued!==token||!sessionValid())throw Error('Zaloguj się jako właściciel.');
-        if(!validYearRequest(req,alertEvidence(alertRows)||[],data.values))throw Error('Niepoprawna dyspozycja.');
+        if(!yearLegacyReady||!validYearRequest(req,alertEvidence(alertRows)||[],data.values,journalRows))throw Error('Niepoprawna dyspozycja.');
         const base='https://sheets.googleapis.com/v4/spreadsheets/'+testFileId;
         const read=path=>sheetRequest(base+path);
         const verify=async()=>{
@@ -5415,11 +5399,12 @@
           const last=found[found.length-1];return (last[8]||'OCZEKUJE')+(last[9]?' · '+last[9]:' · dyspozycja przekazana do cyklu BANK.');
         };
         const before=await verify();if(before)return before;
-        const latestJournal=(await read('/values/'+encodeURIComponent("'Dziennik 2027'!A1:O")+'?valueRenderOption=UNFORMATTED_VALUE')).values;
-        const latestDecisions=(await read('/values/'+decisionRange+'?valueRenderOption=UNFORMATTED_VALUE')).values;
+        const q=new URLSearchParams({valueRenderOption:'UNFORMATTED_VALUE'});q.append('ranges',"'Dziennik 2027'!A1:O");q.append('ranges',"'Dyspozycje 2027'!A:K");
+        const latest=(await read('/values:batchGet?'+q)).valueRanges;const latestJournal=latest?.[0]?.values,latestDecisions=latest?.[1]?.values;
         const check=queueModel(alertRows,{journal:latestJournal,decisions:latestDecisions,legacyHistory});
         const peer=JSON.parse(req[10]).peer;
-        if(!check.known||(!req[0].startsWith('manual_')&&!check.pending.some(e=>e.id===req[0]))||(peer&&!check.pending.some(e=>e.id===peer)))throw Error('Stan źródła się zmienił. Odśwież kolejkę przed przypisaniem.');
+        const correction=req[4]==='KOREKTA',original=JSON.parse(req[10]).original;
+        if(!check.known||!validYearRequest(req,alertEvidence(alertRows)||[],data.values,latestJournal)||(!correction&&!req[0].startsWith('manual_')&&!check.pending.some(e=>e.id===req[0]))||(peer&&!check.pending.some(e=>e.id===peer))||(correction&&latestDecisions.slice(1).some(r=>{try{return r[4]==='KOREKTA'&&JSON.parse(r[10]).original===original;}catch{return false;}})))throw Error('Stan źródła się zmienił. Odśwież kolejkę przed przypisaniem.');
         const meta=await read('?fields=sheets(properties(sheetId,title))');
         const id=meta.sheets?.find(x=>x.properties?.title==='Dyspozycje 2027')?.properties?.sheetId;
         if(!Number.isInteger(id))throw Error('Brak rejestru dyspozycji.');
@@ -5427,7 +5412,7 @@
         if(window.budgetViewerRole!=='owner')throw Error('Brak dostępu.');
         const cell=x=>({userEnteredValue:typeof x==='number'?{numberValue:x}:{stringValue:x}});
         const requests=[
-          {addNamedRange:{namedRange:{name:'BUDGET27_REQUEST_'+req[0],range:{sheetId:id,startRowIndex:0,endRowIndex:1,startColumnIndex:0,endColumnIndex:1}}}},
+          ...[req[0],...(peer?[peer]:[])].map(key=>({addNamedRange:{namedRange:{name:'BUDGET27_REQUEST_'+key,range:{sheetId:id,startRowIndex:0,endRowIndex:1,startColumnIndex:0,endColumnIndex:1}}}})),
           {appendCells:{sheetId:id,fields:'userEnteredValue',rows:[{values:req.map(cell)}]}}
         ];
         try{
@@ -5442,7 +5427,7 @@
         return observed;
       }
 
-      try{decisionRows=(await sheetRequest('https://sheets.googleapis.com/v4/spreadsheets/'+testFileId+'/values/'+decisionRange+'?valueRenderOption=UNFORMATTED_VALUE')).values||null;}catch(_){}
+      if(!decisionRows)try{decisionRows=(await sheetRequest('https://sheets.googleapis.com/v4/spreadsheets/'+testFileId+'/values/'+decisionRange+'?valueRenderOption=UNFORMATTED_VALUE')).values||null;}catch(_){}
       if (issued !== token || !sessionValid()) throw Error('Sesja zmieniła się. Otwórz budżet ponownie.');
       if (started && window.budgetViewerRole !== role) { location.reload(); return; }
       window.budgetViewerRole = role;
@@ -5460,7 +5445,7 @@
         archiveCategory:(month,name)=>archiveCategory(archivePlan,archiveActual,month,name),
         refresh: refreshYearSnapshot,
         renderQueue: host => {
-          const opts=()=>({planRows:data.values,decisions:decisionRows,journal:journalRows,legacyReviews,legacyHistory,reconciliation,submit:role==='owner'?submitYearDecision:null});
+          const opts=()=>({planRows:data.values,decisions:decisionRows,journal:journalRows,legacyReviews,legacyHistory,reconciliation,submit:role==='owner'&&yearLegacyReady?submitYearDecision:null});
           const retry=async()=>{await refreshYearSnapshot();return {alerts:alertRows,options:opts()};};
           const loading=document.createElement('section');loading.className='assignment-wrap';loading.textContent='Wczytuję kolejkę i historię…';host.replaceChildren(loading);
           const render=()=>{
