@@ -5298,11 +5298,11 @@
       const response = await fetch(url,{headers:{Authorization:'Bearer '+issued},cache:'no-store',credentials:'omit',redirect:'error'});
       if (!response.ok) throw Error('Nie udało się odczytać prywatnego planu 2027.');
       const data = await response.json();
-      const {showYearPlan,showYearQueue,monthOfPlan} = await import('./budget-year-plan.js');
+      const {showYearPlan,showYearQueue,monthOfPlan,yearDecisionRows,yearChoices,canRequestYear,alertEvidence} = await import('./budget-year-plan.js');
       monthOfPlan(data.values,period.year,period.month);
       // The private execution and mail-control ranges are separate from legacy 2026 accounting.
       // An unavailable or malformed range is not interpreted as zero.
-      let executionRows=null, alertRows=null;
+      let executionRows=null, alertRows=null, decisionRows=null;
       try {
         const query = new URLSearchParams({valueRenderOption:'UNFORMATTED_VALUE'});
         query.append('ranges',"'Wykonanie 2027'!A1:N130");
@@ -5316,6 +5316,47 @@
           }
         }
       } catch (_) { /* Plan remains available without fabricated execution. */ }
+
+      // Only this narrow request writer is enabled in the 2027 fallback. No legacy write route is opened.
+      const decisionRange=encodeURIComponent("'Dyspozycje 2027'!A:J");
+      async function submitYearDecision(req){
+        if(role!=='owner'||window.budgetViewerRole!=='owner'||issued!==token||!sessionValid())throw Error('Zaloguj się jako właściciel.');
+        const event=alertEvidence(alertRows)?.find(e=>e.id===req[0]);
+        if(!canRequestYear(event)||req.length!==8||req[1]!==event.date||req[2]!==event.account||req[3]!==event.cents||req[4]!== (event.direction==='DBIT'?'WYDATEK':'WPŁYW')||req[7]!=='TAK'||!yearChoices(data.values,event.direction).some(c=>c[0]===req[5]&&c[1]===req[6]))throw Error('Niepoprawna dyspozycja.');
+        const base='https://sheets.googleapis.com/v4/spreadsheets/'+testFileId;
+        const read=path=>sheetRequest(base+path);
+        const verify=async()=>{
+          const list=yearDecisionRows((await read('/values/'+decisionRange+'?valueRenderOption=UNFORMATTED_VALUE')).values);
+          if(list===null)throw Error('Nieprawidłowy rejestr dyspozycji.');
+          const found=list.filter(r=>String(r[0])===req[0]);
+          if(!found.length)return null;
+          if(found.some(r=>req.some((v,i)=>String(v)!==String(r[i]))))throw Error('Istnieje inna dyspozycja dla tego alertu; odśwież i sprawdź.');
+          const last=found[found.length-1];return (last[8]||'OCZEKUJE')+(last[9]?' · '+last[9]:' · dyspozycja przekazana do cyklu BANK.');
+        };
+        const before=await verify();if(before)return before;
+        const meta=await read('?fields=sheets(properties(sheetId,title))');
+        const id=meta.sheets?.find(x=>x.properties?.title==='Dyspozycje 2027')?.properties?.sheetId;
+        if(!Number.isInteger(id))throw Error('Brak rejestru dyspozycji.');
+        requireSheetSession(issued);
+        if(window.budgetViewerRole!=='owner')throw Error('Brak dostępu.');
+        const cell=x=>({userEnteredValue:typeof x==='number'?{numberValue:x}:{stringValue:x}});
+        const requests=[
+          {addNamedRange:{namedRange:{name:'BUDGET27_REQUEST_'+req[0],range:{sheetId:id,startRowIndex:0,endRowIndex:1,startColumnIndex:0,endColumnIndex:1}}}},
+          {appendCells:{sheetId:id,fields:'userEnteredValue',rows:[{values:req.map(cell)}]}}
+        ];
+        try{
+          const answer=await fetch(base+':batchUpdate',{method:'POST',headers:{Authorization:'Bearer '+issued,'Content-Type':'application/json'},cache:'no-store',credentials:'omit',redirect:'error',body:JSON.stringify({requests})});
+          if(!answer.ok)throw Error('HTTP '+answer.status);
+        }catch(error){
+          const recovered=await verify();if(recovered)return recovered;
+          throw Error('Nie potwierdzono dyspozycji. Odśwież przed kolejną próbą.');
+        }
+        const observed=await verify();
+        if(!observed)throw Error('Nie potwierdzono dyspozycji. Odśwież przed ponowieniem.');
+        return observed;
+      }
+
+      try{decisionRows=(await sheetRequest('https://sheets.googleapis.com/v4/spreadsheets/'+testFileId+'/values/'+decisionRange+'?valueRenderOption=UNFORMATTED_VALUE')).values||null;}catch(_){}
       if (issued !== token || !sessionValid()) throw Error('Sesja zmieniła się. Otwórz budżet ponownie.');
       if (started && window.budgetViewerRole !== role) { location.reload(); return; }
       window.budgetViewerRole = role;
@@ -5323,7 +5364,7 @@
       // Do not seed the live dashboard with fabricated zero values or December actuals.
       window.budgetYearFallback = { period, archive:false,
         render: (host, archive) => showYearPlan(data.values, period, archive, ()=>location.reload(), host, executionRows, alertRows),
-        renderQueue: host => showYearQueue(alertRows,()=>location.reload(),host,()=>window.showMainDashboard()) };
+        renderQueue: host => showYearQueue(alertRows,()=>location.reload(),host,()=>window.showMainDashboard(),{planRows:data.values,decisions:decisionRows,submit:role==='owner'?submitYearDecision:null}) };
       status.textContent='Budżet 2027';
       const alreadyStarted=started;
       startBudgetApp();
