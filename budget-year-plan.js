@@ -63,14 +63,15 @@ function isoDay(v){
   const t=Date.parse(v+'T00:00:00Z');return Number.isFinite(t)&&new Date(t).toISOString().slice(0,10)===v?v:null;
 }
 export function alertEvidence(rows){
-  if(!Array.isArray(rows)||rows[1]?.[0]!=='ID Gmail'||rows[1]?.[17]!=='Data księgowania z maila')return null;
+  if(!Array.isArray(rows))return null;
+  const h=rows.findIndex(r=>r?.[0]==='ID Gmail'&&r?.[17]==='Data księgowania z maila');if(h<0)return null;
   const map=new Map();
-  for(const row of rows.slice(2)){
+  for(const row of rows.slice(h+1)){
     const id=String(row[0]||'');if(!id)continue;
     const event={id,received:String(row[1]||''),inferred:isoDay(row[2]),date:isoDay(row[17]),
       account:String(row[5]||'Nieustalone konto'),kind:String(row[3]||''),direction:String(row[4]||''),
       cents:Number.isSafeInteger(row[6])&&row[6]>=0?row[6]:null,currency:String(row[7]||''),
-      balanceCents:Number.isSafeInteger(row[12])?row[12]:null,description:String(row[11]||'Alert bankowy'),status:String(row[13]||'Brak statusu'),conflict:false};
+      balanceCents:Number.isSafeInteger(row[12])?row[12]:null,description:String(row[11]||'Alert bankowy'),status:String(row[13]||'Brak statusu'),basis:String(row[18]||''),titleHash:String(row[10]||''),conflict:false};
     const old=map.get(id);
     if(old){old.conflict=true;}
     else map.set(id,event);
@@ -126,45 +127,137 @@ export function yearDecisionRows(rows){
 }
 export function yearChoices(planRows,direction){
   const body=(planRows||[]).slice(1,56),parents=new Set(body.filter(r=>r[0]==='Kategoria').map(r=>r[1]));
-  return body.filter(r=>direction==='CRDT'?r[0]==='Wpływ':direction==='DBIT'&&parents.has(r[0])).map(r=>[r[0],r[1]]);
+  const choices=body.filter(r=>direction==='CRDT'?r[0]==='Wpływ':direction==='DBIT'&&parents.has(r[0])).map(r=>[r[0],r[1]]);
+  if(direction==='CRDT')for(const v of ['Pozostałe wpływy','Odsetki od oszczędności'])if(!choices.some(x=>x[1]===v))choices.push(['Wpływ',v]);
+  return choices;
 }
 export function canRequestYear(e){
-  return !!e&&!e.conflict&&/^[a-f0-9]{12,32}$/.test(e.id)&&e.date?.startsWith('2027-')&&e.kind==='RACHUNEK'&&/^R[2345]$/.test(e.account)&&e.currency==='PLN'&&Number.isSafeInteger(e.cents)&&e.cents>0&&Number.isSafeInteger(e.balanceCents)&&['DBIT','CRDT'].includes(e.direction);
+  return !!e&&!e.conflict&&/^[a-f0-9]{12,32}$/.test(e.id)&&e.date?.startsWith('2027-')&&
+    ((e.kind==='RACHUNEK'&&/^R[2345]$/.test(e.account)&&Number.isSafeInteger(e.balanceCents))||(e.kind==='KARTA'&&e.account==='R1'&&e.basis==='AUTORYZACJA'))&&
+    ['PLN','EUR'].includes(e.currency)&&Number.isSafeInteger(e.cents)&&e.cents>0&&['DBIT','CRDT'].includes(e.direction);
 }
-function yearDecisionForm(card,e,options){
-  const existing=yearDecisionRows(options.decisions);
-  if(existing===null)return;
-  const previous=existing.filter(r=>String(r[0])===e.id);
-  if(previous.length){
-    const unique=new Set(previous.map(r=>JSON.stringify(r.slice(0,8))));
-    const row=previous[previous.length-1];
-    card.append(make('p',unique.size!==1?'Sprzeczne dyspozycje – do kontroli':(row[8]||'OCZEKUJE')+(row[9]?' · '+row[9]:''),'y-meta'));
-    return;
+// Opening balances stay in the private workbook. Mail balances are authoritative
+// for deposit accounts; journal rows change only accounts without mail balances.
+export function yearWallet(opening,journal,registry,projection,trade=[]){
+  if(opening?.[0]?.[0]!=='Rachunek'||journal?.[0]?.[0]!=='ID wiersza'||registry?.[0]?.[0]!=='ID Gmail')throw Error('Niekompletny odczyt sald 2027.');
+  const names={R1:'Karta kredytowa',R2:'Konto główne',R3:'Select',R4:'Konto oszczędnościowe',R5:'Erste Multi oszczędnościowe','Trade Republic Ewy':'Trade Republic · Ewa','Trade Republic moje':'Trade Republic · moje środki'};
+  const amounts=new Map(),notes=new Map(),curr=new Map();
+  for(const [a,c,n,source] of opening.slice(1)){if(!a||!Number.isSafeInteger(n)||amounts.has(a))throw Error('Błąd salda otwarcia.');amounts.set(a,n);curr.set(a,c);notes.set(a,source);}
+  const events=alertEvidence(projection);if(events===null)throw Error('Brak odczytu alertów.');
+  const byId=new Map(events.map(e=>[e.id,e]));
+  const unknown=new Set(),seen=new Set(),mailCard=new Set();
+  for(const e of events){
+    if(e.account!=='R1'||!e.date?.startsWith('2027-'))continue;
+    if(!canRequestYear(e)||e.currency!=='PLN'){unknown.add('R1');continue;}
+    const key=[e.date,e.direction,e.cents,e.description,e.titleHash].join('|');
+    if(mailCard.has(key)){unknown.add('R1');continue;}mailCard.add(key);
+    amounts.set('R1',amounts.get('R1')+(e.direction==='CRDT'?e.cents:-e.cents));
   }
-  if(!canRequestYear(e)||typeof options.submit!=='function')return;
-  const choices=yearChoices(options.planRows,e.direction);
-  if(!choices.length)return;
-  const select=make('select');select.setAttribute('aria-label','Kategoria operacji');select.style.width='100%';
-  const empty=make('option','Wybierz kategorię');empty.value='';select.append(empty);
-  choices.forEach((v,i)=>{const o=make('option',v.join(' · '));o.value=String(i);select.append(o);});
-  const label=make('label',undefined,'y-meta'),confirm=make('input');confirm.type='checkbox';label.append(confirm,document.createTextNode(' Potwierdzam: '+(e.direction==='DBIT'?'wydatek':'wpływ')+', nie przelew własny, zwrot kapitału ani wypłata gotówki.'));
-  const button=make('button','Zapisz przypisanie');button.type='button';button.disabled=true;
-  const status=make('p','','y-meta');let busy=false,submitted=false;
-  const refresh=()=>{button.disabled=busy||submitted||!confirm.checked||select.value==='';};
-  confirm.onchange=refresh;select.onchange=refresh;
-  button.onclick=async()=>{
-    if(busy||submitted||!confirm.checked||select.value==='')return;
-    const choice=choices[Number(select.value)];if(!choice)return;
-    busy=true;refresh();status.textContent='Przekazuję dyspozycję…';
-    try{
-      const answer=await options.submit([e.id,e.date,e.account,e.cents,e.direction==='DBIT'?'WYDATEK':'WPŁYW',...choice,'TAK']);
-      submitted=true;select.disabled=true;confirm.disabled=true;status.textContent=answer||'Dyspozycja oczekuje na cykl BANK.';
-    }catch(error){status.textContent=String(error?.message||'Nie udało się potwierdzić dyspozycji. Odśwież.');}
-    finally{busy=false;refresh();}
-  };
-  const form=make('div',undefined,'y-actions');form.style.flexDirection='column';form.append(select,label,button,status);card.append(form);
+  for(const row of journal.slice(1)){
+    if(!row[0])continue;
+    if(row[12]!=='OK'||row[11]!=='ZAKSIĘGOWANO'||seen.has(row[0])){[row[8],row[9]].forEach(a=>unknown.add(a));continue;} seen.add(row[0]);
+    let m;try{m=JSON.parse(row[14]);}catch{[row[8],row[9]].forEach(a=>unknown.add(a));continue;}
+    const native=m.currency==='EUR'?m.nativeCents:Math.abs(row[10]);const source=String(row[2]).replace(/^MAIL\|/,'');
+    for(const [a,sign] of [[row[8],-1],[row[9],1]]){
+      if(!amounts.has(a)||/^R[2345]$/.test(a))continue;
+      if(a==='R1'&&(byId.get(source)?.account==='R1'||byId.get(m.peer)?.account==='R1'))continue;
+      const n=(curr.get(a)!==m.currency&&sign===1)?m.otherNativeCents:native;
+      if(!Number.isSafeInteger(n)||n<=0){unknown.add(a);continue;}
+      amounts.set(a,amounts.get(a)+sign*n);notes.set(a,'Otwarcie 2027 + zaksięgowane operacje');
+    }
+  }
+  // Resolve multiple notices received at the same instant by their balance chain.
+  for(const a of ['R2','R3','R4','R5']){
+    const candidates=registry.slice(1).filter(r=>r[3]==='RACHUNEK'&&r[5]===a&&r[7]==='PLN'&&Number.isSafeInteger(r[12])&&Number.isSafeInteger(r[6])&&['DBIT','CRDT'].includes(r[4])&&Number.isFinite(Date.parse(r[1])));
+    if(!candidates.length)continue;
+    const time=Math.max(...candidates.map(r=>Date.parse(r[1]))),latest=candidates.filter(r=>Date.parse(r[1])===time);
+    const unique=[...new Map(latest.map(r=>[r[0],r])).values()];
+    const endpoints=unique.filter(r=>!unique.some(x=>x[0]!==r[0]&&x[12]-(x[4]==='CRDT'?x[6]:-x[6])===r[12]));
+    if(endpoints.length!==1){unknown.add(a);continue;}
+    amounts.set(a,endpoints[0][12]);notes.set(a,'Saldo z maila Erste · '+new Date(time).toISOString().slice(0,10));
+  }
+  notes.set('R1','Model: otwarcie 2027 + alerty karty i spłaty; kontrola bankowa osobno');
+  const accounts=[...amounts].map(([a,n])=>({name:(names[a]||a)+' · '+(unknown.has(a)?'Do uzgodnienia':notes.get(a)),amount:unknown.has(a)?null:n/100,currency:curr.get(a)}));
+  if(trade.length>=3){for(const [i,name] of [[0,'Trade Republic · moje środki'],[1,'Trade Republic · środki taty']])accounts.push({name:name+' · wg ostatniej wyceny arkusza',amount:Number.isFinite(trade[i])?trade[i]:null,currency:'PLN'});}
+  return {readAt:new Date().toISOString(),source:'workbook',walletVerified:true,walletPartial:true,accounts,cardControl:null};
 }
 
+const manualAccounts=['Gotówka wspólna','Julka','Alior','Millennium','Erste EUR','Revolut EUR','Revolut PLN'];
+const destinations=['R1','R2','R3','R4','R5',...manualAccounts,'XTB Julka','XTB Olek','IKZE Ewa','IKZE Sebastian','Obligacje własne','Trade Republic moje','Trade Republic Ewy','Hipoteka'];
+const allocationChoices=['Nadpłata hipoteczna · dobrowolna','Inwestycje i oszczędności dzieci','Rozliczenie PIT za 2026 r.','IKZE rodziców · razem','Oszczędności ogólne'];
+const validCents=n=>Number.isSafeInteger(n)&&n>0;
+const readCents=v=>{const t=String(v).trim().replace(',','.');return /^\d+(?:\.\d{1,2})?$/.test(t)?Math.round(Number(t)*100):0;};
+export function validYearRequest(req,events,planRows){
+  if(!Array.isArray(req)||req.length!==11||req[7]!=='TAK'||!isoDay(req[1])?.startsWith('2027-')||!validCents(req[3]))return false;
+  let m;try{m=JSON.parse(req[10]);}catch{return false;}
+  if(!m||typeof m!=='object'||!['PLN','EUR'].includes(m.currency)||!validCents(m.nativeCents))return false;
+  const manual=/^manual_[a-f0-9]{32}$/.test(req[0]),e=events?.find(x=>x.id===req[0]);
+  if(manual){if(!manualAccounts.includes(req[2])||!String(m.description||'').trim()||(req[2].endsWith(' EUR')?'EUR':'PLN')!==m.currency)return false;}
+  else if(!canRequestYear(e)||e.date!==req[1]||e.account!==req[2]||e.cents!==m.nativeCents||e.currency!==m.currency)return false;
+  if(m.currency==='PLN'&&m.nativeCents!==req[3])return false;
+  const type=req[4],direction=manual?(type==='WPŁYW'||type==='ZWROT'?'CRDT':'DBIT'):e.direction;
+  if(type==='WYDATEK'||type==='ZWROT'||type==='WPŁYW'){
+    if(type==='WYDATEK'&&direction!=='DBIT'||type!=='WYDATEK'&&direction!=='CRDT')return false;
+    return yearChoices(planRows,type==='WPŁYW'?'CRDT':'DBIT').some(x=>x[0]===req[5]&&x[1]===req[6])&&!m.to&&!m.peer&&!m.split;
+  }
+  if(type==='ALOKACJA')return direction==='DBIT'&&allocationChoices.includes(req[6])&&(!m.split||(m.split==='dzieci'&&req[6]===allocationChoices[1]&&m.currency==='PLN'&&req[3]%2===0));
+  if(type==='TRANSFER')return destinations.includes(m.to)&&m.to!==req[2]&&(!/^R[2345]$/.test(m.to)||(!manual&&!!m.peer));
+  return false;
+}
+function picker(items,placeholder){
+  const el=make('select');el.setAttribute('aria-label',placeholder);el.style.width='100%';
+  const empty=make('option',placeholder);empty.value='';el.append(empty);
+  items.forEach(([v,label])=>{const o=make('option',label);o.value=v;el.append(o);});return el;
+}
+function field(label,type='text'){const l=make('label',label,'y-meta'),i=make('input');i.type=type;i.style.cssText='display:block;width:100%;padding:10px;border:1px solid #cbd9ce;border-radius:10px;font:inherit';l.append(i);return [l,i];}
+function yearDecisionForm(card,e,options){
+  const existing=yearDecisionRows(options.decisions);if(existing===null)return;
+  if(e){
+    const previous=existing.filter(r=>String(r[0])===e.id||String(r[10]||'').includes('"peer":"'+e.id+'"'));
+    if(previous.length){const row=previous[previous.length-1];card.append(make('p',(row[8]||'OCZEKUJE')+(row[9]?' · '+row[9]:''),'y-meta'));return;}
+    if(!canRequestYear(e))return;
+  }
+  if(typeof options.submit!=='function')return;
+  const manual=!e,form=make('div',undefined,'y-actions');form.style.flexDirection='column';
+  const account=picker(manualAccounts.map(x=>[x,x]),'Wybierz rachunek'),[dateL,date]=field('Data operacji','date'),[amountL,amount]=field('Kwota w walucie rachunku','number'),[descL,desc]=field('Opis operacji');
+  if(manual){date.value=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Warsaw',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());form.append(account,dateL,amountL,descL);}
+  const kinds=(manual||e.direction==='DBIT')?[['WYDATEK','Wydatek'],['TRANSFER','Przesunięcie środków'],['ALOKACJA','Oszczędności / inwestycje']]:[['WPŁYW','Wpływ'],['ZWROT','Zwrot wydatku'],['TRANSFER','Przesunięcie środków']];
+  if(manual)kinds.push(['WPŁYW','Wpływ'],['ZWROT','Zwrot wydatku']);
+  const type=picker(kinds,'Rodzaj operacji'),detail=make('div'),select=picker([],'Wybierz kategorię');
+  const label=make('label',undefined,'y-meta'),confirm=make('input');confirm.type='checkbox';label.append(confirm,document.createTextNode(' Potwierdzam rodzaj, kwotę i rachunki.'));
+  const button=make('button','Zapisz przypisanie');button.type='button';button.disabled=true;const status=make('p','','y-meta');
+  let busy=false,submitted=false,choices=[],target=null,peer=null,split=null,pln=null,other=null,manualId=null;
+  const ac=()=>manual?account.value:e.account,cur=()=>manual?(ac().endsWith(' EUR')?'EUR':'PLN'):e.currency;
+  function build(){
+    const t=type.value,choice=select.value===''?null:choices[Number(select.value)],native=manual?readCents(amount.value):e.cents;
+    let m={currency:cur(),nativeCents:native,description:manual?desc.value:''},n=cur()==='PLN'?native:readCents(pln?.value||'');
+    if(t==='TRANSFER'){m.to=target?.value||'';m.peer=peer?.value||'';if(other?.value)m.otherNativeCents=readCents(other.value);}
+    if(t==='ALOKACJA'){m.to=target?.value||'';if(split?.checked){m.split='dzieci';m.to='';}}
+    if(!manualId&&manual)manualId='manual_'+crypto.randomUUID().replaceAll('-','');
+    return [manual?manualId:e.id,manual?date.value:e.date,ac(),n,t,choice?.[0]||'',choice?.[1]||'','TAK','','',JSON.stringify(m)];
+  }
+  const refresh=()=>{try{button.disabled=busy||submitted||!confirm.checked||!validYearRequest(build(),options.events,options.planRows);}catch{button.disabled=true;}};
+  function renderDetails(){
+    detail.replaceChildren();choices=[];target=peer=split=pln=other=null;select.replaceChildren();const t=type.value;
+    if(['WYDATEK','ZWROT','WPŁYW','ALOKACJA'].includes(t)){
+      choices=t==='ALOKACJA'?allocationChoices.map(x=>['Alokacja',x]):yearChoices(options.planRows,t==='WPŁYW'?'CRDT':'DBIT');
+      const o=make('option','Wybierz kategorię');o.value='';select.append(o);choices.forEach((v,i)=>{const o=make('option',v.join(' · '));o.value=String(i);select.append(o);});select.value='';select.onchange=refresh;detail.append(select);
+    }
+    if(t==='TRANSFER'||t==='ALOKACJA'){
+      let list=t==='TRANSFER'?destinations.filter(x=>x!==ac()&&(!manual||!/^R[2345]$/.test(x))):['','XTB Julka','XTB Olek','IKZE Ewa','IKZE Sebastian','Obligacje własne','Trade Republic moje','Trade Republic Ewy','Hipoteka'];
+      target=picker(list.filter(Boolean).map(x=>[x,x]),t==='TRANSFER'?'Drugi rachunek':'Cel oszczędności');detail.append(target);
+      if(t==='ALOKACJA'){const l=make('label',' Po połowie – Julka i Olek','y-meta');split=make('input');split.type='checkbox';split.onchange=refresh;l.append(split);detail.append(l);}
+      if(t==='TRANSFER'&&!manual){peer=picker((options.events||[]).filter(x=>x.id!==e.id&&x.date===e.date&&x.direction!==e.direction&&x.cents===e.cents&&x.currency===e.currency&&x.titleHash&&x.titleHash===e.titleHash).map(x=>[x.id,x.account+' · '+x.description]),'Drugi alert (dla R2–R5)');peer.onchange=refresh;detail.append(peer);}
+      if(t==='TRANSFER'){const f=field('Kwota na drugim rachunku (tylko wymiana waluty)','number');other=f[1];other.oninput=refresh;detail.append(f[0]);}
+      target.onchange=refresh;
+    }
+    if(cur()==='EUR'){const f=field('Rzeczywista równowartość PLN','number');pln=f[1];pln.oninput=refresh;detail.append(f[0]);}
+    confirm.checked=false;refresh();
+  }
+  type.onchange=renderDetails;account.onchange=renderDetails;[date,amount,desc].forEach(i=>i.oninput=refresh);confirm.onchange=refresh;
+  button.onclick=async()=>{if(busy||submitted||button.disabled)return;const req=build();busy=true;refresh();status.textContent='Przekazuję dyspozycję…';try{status.textContent=await options.submit(req);submitted=true;}catch(error){status.textContent=String(error?.message||'Nie potwierdzono zapisu. Odśwież.');}finally{busy=false;refresh();}};
+  form.append(type,detail,label,button,status);card.append(form);renderDetails();
+}
 function alertList(rows,hidden,options){
   const host=make('section');const alerts=alertEvidence(rows);
   if(alerts===null){host.append(make('p','Nie udało się potwierdzić odczytu rejestru alertów.','y-note'));return host;}
@@ -187,10 +280,12 @@ export function showYearQueue(alertRows,onRetry,host,onBudget,options={}){
   const n=shell(host);let hidden=readPrivacy();const body=make('section');
   const top=make('div',undefined,'y-top');top.append(make('h1','Przypisz transakcje'));
   const b=make('button','Odśwież');b.type='button';b.onclick=onRetry;top.append(b);
-  const note=make('p','Alerty z maili. Zapis zwykłych wydatków i wpływów PLN uruchamia cykl BANK. Przelewy, karta, gotówka, EUR i niepewne daty wymagają osobnego rozliczenia.','y-note');
+  const note=make('p','Alerty z maili. Cykl BANK zapisuje zatwierdzone operacje bez AI. Niepewne daty i sprzeczne alerty pozostają do kontroli.','y-note');
   const back=make('button','Wróć do budżetu');back.type='button';back.onclick=onBudget;
   n.append(top,note,body,back);
-  body.append(alertList(alertRows,hidden,options));
+  const opts={...options,events:alertEvidence(alertRows)||[]};
+  if(typeof opts.submit==='function'&&yearDecisionRows(opts.decisions)!==null){const manual=make('details',undefined,'y-category');manual.append(make('summary','Dodaj ręcznie · gotówka / EUR / pozostałe rachunki'));yearDecisionForm(manual,null,opts);body.append(manual);}
+  body.append(alertList(alertRows,hidden,opts));
   return n;
 }
 
@@ -237,3 +332,4 @@ export function showYearPlan(rows,current,onArchive,onRetry,host,executionRows,a
   }
   select.onchange=render;render();return n;
 }
+
