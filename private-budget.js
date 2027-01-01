@@ -5412,6 +5412,34 @@
         return {opening,bank:owner&&(!api||owner.at>api.at)?owner:api,raw:raw[0]?.[0],cycle:cycle.find(r=>r[0]==="BANK")||null};
       }
       let yearRefreshFlight=null, yearReadAt=Date.now(), yearLegacyReady=false;
+      let archiveReadAt=archivePlan&&archiveActual?yearReadAt:0,archiveRefreshFlight=null;
+      const verifiedYearReceipts=new Map();
+      function mergeVerifiedYearReceipts(rows){
+        if(!yearDecisionRows(rows))return rows;
+        const result=rows.slice(),ids=new Set(result.slice(1).map(r=>String(r[0])));
+        for(const [id,row] of verifiedYearReceipts)if(!ids.has(id))result.push(row);
+        return result;
+      }
+      async function refreshArchiveSnapshot(){
+        requireSheetSession(issued);
+        if(!gate.hidden||window.budgetViewerRole!==role||window.budgetYearFallback!==fallback)throw Error('Sesja zmieniła się.');
+        if(archiveRefreshFlight)return archiveRefreshFlight;
+        const startedAt=Date.now(),controller=new AbortController(),timer=setTimeout(()=>controller.abort(),12000);
+        const task=(async()=>{
+          const query=new URLSearchParams({valueRenderOption:'UNFORMATTED_VALUE'});
+          for(const r of ["'Budżet ogólny 2026'!A1:Q55","'Wykonanie 2026'!A1:Q55","'T1 Wynagrodzenia'!M3:M5"])query.append('ranges',r);
+          const rows=(await sheetRequest('https://sheets.googleapis.com/v4/spreadsheets/'+testFileId+'/values:batchGet?'+query,{signal:controller.signal})).valueRanges;
+          if(!Array.isArray(rows)||rows.length!==3||rows.some(r=>!Array.isArray(r.values)))throw Error('Niepełny odczyt archiwum.');
+          const [ap,aa,salary]=rows.map(x=>x.values),v=salary[2]?.[0];
+          const previousSalary=r2Day(salary[0]?.[0]).slice(0,7)==='2026-12'&&Number.isFinite(v)&&v>0&&Math.round(v*100)===Math.round(Number(aa?.[4]?.[13])*100)?Math.round(v*100)/100:null;
+          for(let m=1;m<=12;m++)archiveDashboard(ap,aa,m,previousSalary);
+          requireSheetSession(issued);
+          if(!gate.hidden||window.budgetViewerRole!==role||window.budgetYearFallback!==fallback)throw Error('Sesja zmieniła się.');
+          if(startedAt>=archiveReadAt){archivePlan=ap;archiveActual=aa;priorSalary=previousSalary;archiveReadAt=startedAt;fallback.priorSalary=priorSalary;}
+        })();
+        archiveRefreshFlight=task;
+        try{await task;}finally{clearTimeout(timer);controller.abort();if(archiveRefreshFlight===task)archiveRefreshFlight=null;}
+      }
       let yearCountAttempt=0,lastGoodYearCount=null,lastGoodYearCountAt=0;
       function paintYearCount(model,complete){
         if(role!=='owner'||window.budgetViewerRole!=='owner'||!gate.hidden||issued!==token||!sessionValid()||window.budgetYearFallback!==fallback)return;
@@ -5435,6 +5463,7 @@
         if(yearRefreshFlight)return yearRefreshFlight;
         yearCountAttempt=Date.now();
         const task=(async()=>{
+          const startedAt=Date.now();
           const controller=new AbortController();
           const timer=setTimeout(()=>controller.abort(),25000);
           try{
@@ -5451,7 +5480,8 @@
             const [plan,execution,alerts,journal,ap,aa,salary,decisions]=rows.map(x=>x.values);
             const v=salary[2]?.[0];
             const previousSalary=r2Day(salary[0]?.[0]).slice(0,7)==='2026-12'&&Number.isFinite(v)&&v>0&&Math.round(v*100)===Math.round(Number(aa?.[4]?.[13])*100)?Math.round(v*100)/100:null;
-            const nextQueue=queueModel(alerts,{journal,decisions,legacyHistory:legacy?.history||legacyHistory,legacyReviews:legacy?.reviews||legacyReviews,legacyActive:legacy?.active||legacyActive,legacyReady:!!legacy,merchantDescriptions:legacy?.descriptions||merchantDescriptions});
+            const mergedDecisions=mergeVerifiedYearReceipts(decisions);
+            const nextQueue=queueModel(alerts,{journal,decisions:mergedDecisions,legacyHistory:legacy?.history||legacyHistory,legacyReviews:legacy?.reviews||legacyReviews,legacyActive:legacy?.active||legacyActive,legacyReady:!!legacy,merchantDescriptions:legacy?.descriptions||merchantDescriptions});
             if(!nextQueue.known)throw Error('Niepełny odczyt dziennika lub kolejki.');
             for(let m=1;m<=12;m++)monthOfPlan(plan,2027,m);
             // A real accounting discrepancy must be visible, not freeze the queue.
@@ -5459,7 +5489,8 @@
             yearDashboard(plan,execution,journal,1,undefined,previousSalary,alerts);
             requireSheetSession(issued);
             if(!gate.hidden||window.budgetViewerRole!==role||window.budgetYearFallback!==fallback)throw Error('Sesja zmieniła się.');
-            data.values=plan;executionRows=execution;alertRows=alerts;journalRows=journal;archivePlan=ap;archiveActual=aa;priorSalary=previousSalary;decisionRows=decisions;
+            data.values=plan;executionRows=execution;alertRows=alerts;journalRows=journal;decisionRows=mergedDecisions;
+            if(startedAt>=archiveReadAt){archivePlan=ap;archiveActual=aa;priorSalary=previousSalary;archiveReadAt=startedAt;}
             yearLegacyReady=!!legacy; if(legacy){legacyHistory=legacy.history;legacyReviews=legacy.reviews;legacyActive=legacy.active;merchantDescriptions=legacy.descriptions;}
             reconciliation=null;
             if(controls&&legacy?.registry)try{reconciliation=yearReconciliation(controls.opening,journal,legacy.registry,alerts,controls.bank,controls.cycle,controls.raw,[...legacy.reviews,...legacy.active]);}catch(_){}
@@ -5510,7 +5541,14 @@
           const found=list.filter(r=>String(r[0])===req[0]);
           if(!found.length)return null;
           if(found.some(r=>req.some((v,i)=>(i<8||i===10)&&String(v)!==String(r[i]??''))))throw Error('Istnieje inna dyspozycja dla tego alertu; odśwież i sprawdź.');
-          const last=found[found.length-1];return (last[8]||'OCZEKUJE')+(last[9]?' · '+last[9]:' · dyspozycja przekazana do cyklu BANK.');
+          const last=found[found.length-1].slice();
+          requireSheetSession(issued);
+          if(window.budgetViewerRole!=='owner'||window.budgetYearFallback!==fallback||!gate.hidden)throw Error('Sesja zmieniła się.');
+          verifiedYearReceipts.set(String(last[0]),last);
+          const header=decisionRows?.[0]||['ID Gmail','Data ISO','Rachunek','Grosze','Typ','Kategoria','Podkategoria','Zatwierdź TAK','Stan','Wynik','Dane operacji JSON'];
+          decisionRows=mergeVerifiedYearReceipts([header,...list]);
+          paintYearCount(queueModel(alertRows,{journal:journalRows,decisions:decisionRows,legacyHistory,legacyReviews,legacyActive,legacyReady:yearLegacyReady,merchantDescriptions}),yearLegacyReady);
+          return {message:(last[8]||'Zapisano')+(last[9]?' · '+last[9]:' · oczekuje na księgowanie.'),receipt:last};
         };
         const before=await verify();if(before)return before;
         const q=new URLSearchParams({valueRenderOption:'UNFORMATTED_VALUE'});q.append('ranges',"'Dziennik 2027'!A1:O");q.append('ranges',"'Dyspozycje 2027'!A:K");
@@ -5553,11 +5591,11 @@
       const fallback = window.budgetYearFallback = { period, selected, archive:false,
         dashboard: month=>stamped(yearDashboard(data.values,executionRows,journalRows,month,undefined,priorSalary,alertRows)),
         category: (month,name)=>yearCategory(data.values,executionRows,journalRows,month,name,priorSalary,alertRows,archivePlan,archiveActual),
-        archiveDashboard: month=>stamped(archiveDashboard(archivePlan,archiveActual,month,priorSalary)),
+        archiveDashboard: month=>{const d=archiveDashboard(archivePlan,archiveActual,month,priorSalary);d.native.readAt=archiveReadAt;return d;},
         decemberClose:()=>decemberClose(archiveActual,priorSalary),
         priorSalary,
         archiveCategory:(month,name)=>archiveCategory(archivePlan,archiveActual,month,name),
-        refresh: refreshYearSnapshot, refreshCount:refreshYearCount,
+        refresh: refreshYearSnapshot, refreshArchive:refreshArchiveSnapshot, refreshCount:refreshYearCount,
         assignmentProgress:()=>{
           const root=document.querySelector('#app #budget-year-plan.assignment-wrap');
           if(root)root.dispatchEvent(new Event('budget-year-queue-refresh'));

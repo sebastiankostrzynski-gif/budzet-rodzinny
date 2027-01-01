@@ -146,7 +146,8 @@ const CSS=`
 #budget-year-plan .u47-compact-heading{display:flex;flex-direction:column;gap:2px;min-width:0}
 #budget-year-plan .u47-compact-title{font-weight:700;line-height:1.28}
 #budget-year-plan .u47-compact-subtitle{font-size:.86em;font-weight:500;line-height:1.35;opacity:.92}
-#budget-year-plan .u47-control[data-state=difference],#budget-year-plan .u47-control[data-state=unknown]{background:#fbefdf;color:#664423}
+#budget-year-plan .u47-control[data-state=difference]{background:#fbefdf;color:#664423}
+#budget-year-plan .u47-control[data-state=unknown],#budget-year-plan .u47-control[data-state=pending]{background:#edf1ee;color:#4b6154}
 #budget-year-plan .u47-compact-details{border-top:1px solid currentColor;padding:8px 0 12px}
 #budget-year-plan .u47-compact-details .y-line{margin:6px 0}
 #budget-year-plan .u47-compact-details small{display:block;font-size:.83em;line-height:1.4;margin:2px 0 10px}
@@ -313,7 +314,9 @@ export function yearWallet(opening,journal,registry,projection,trade=[],bank=nul
   if(Number.isFinite(bank?.available)&&Number.isFinite(bank.at)){
     const diff=Math.round(amounts.get('R1')-bank.available*100);
     cardNote+=' · Ostatnia kontrola Erste '+money.format(bank.available)+' ('+new Intl.DateTimeFormat('pl-PL',{dateStyle:'short',timeStyle:'short',timeZone:'Europe/Warsaw'}).format(bank.at)+')';
-    if(diff)cardNote+=' · Różnica do uzgodnienia: '+money.format(diff/100)+' (względem tego odczytu)';
+    const later=events.some(e=>e.account==='R1'&&Number.isFinite(Date.parse(e.received))&&Date.parse(e.received)>bank.at);
+    if(later)cardNote+=' · Odczyt banku poprzedza nowsze alerty; potrzeba aktualnego salda';
+    else if(diff)cardNote+=' · Różnica do uzgodnienia: '+money.format(diff/100)+' (względem tego odczytu)';
   }
   notes.set('R1',cardNote);
   const accounts=[...amounts].map(([a,n])=>({name:(names[a]||a)+' · '+(unknown.has(a)?'Do uzgodnienia':notes.get(a)),amount:unknown.has(a)?null:n/100,currency:curr.get(a)}));
@@ -353,11 +356,17 @@ export function yearReconciliation(opening,journal,registry,projection,bank,cycl
   for(const r of legacyReviews)if(isoDay(r.date)?.startsWith('2026-')&&['POZA MIGAWKĄ','DO PRZYPISANIA'].includes(r.reason)&&Number.isSafeInteger(r.amountCents)&&r.amountCents>0&&r.gmailMessageId)pendingMap.set(r.gmailMessageId,r.amountCents);
   const pendingCard=[...pendingMap.values()].reduce((a,b)=>a+b,0);
   const cardDifference=available===null||cardModel===null?null:available-cardModel;
+  // A checkpoint predating an alert cannot establish the present card
+  // discrepancy. Preserve the observed comparison, but do not describe it
+  // as a confirmed mismatch until a comparable bank observation arrives.
+  const cardAlerts=alertEvidence(projection);
+  const newCardAlert=Number.isFinite(bank?.at)&&cardAlerts?.some(e=>e.account==='R1'&&Number.isFinite(Date.parse(e.received))&&Date.parse(e.received)>bank.at);
+  const comparable=Number.isFinite(bank?.at)&&!newCardAlert;
   // Do not net unconfirmed authorizations into a confirmed ledger balance.
-  lines.unshift({account:'R1',label:names.R1,expected:cardModel,observed:available,difference:cardDifference,pending:pendingCard,bankAt:bank?.at??null});
+  lines.unshift({account:'R1',label:names.R1,expected:cardModel,observed:available,difference:cardDifference,pending:pendingCard,bankAt:bank?.at??null,comparable,reason:newCardAlert?'Odczyt bankowy starszy niż nowsze alerty karty':''});
   const raw=Number.isFinite(legacyRaw)?Math.round(legacyRaw*100):null;
   const state=cycle?.[3]||null;
-  return {raw,lines,cycle:state,lastFull:cycle?.[2]||null,readAt:Date.now(),complete:raw!==null&&state==='OK'&&lines.every(r=>r.difference!==null)};
+  return {raw,lines,cycle:state,lastFull:cycle?.[2]||null,readAt:Date.now(),complete:raw!==null&&state==='OK'&&lines.every(r=>r.difference!==null&&r.comparable!==false)};
 }
 const manualAccounts=['Gotówka wspólna','Julka','Alior','Millennium','Erste EUR','Revolut EUR','Revolut PLN'];
 const destinations=['R1','R2','R3','R4','R5',...manualAccounts,'XTB Julka','XTB Olek','IKZE Ewa','IKZE Sebastian','Obligacje własne','Trade Republic moje','Trade Republic Ewy','Hipoteka'];
@@ -502,7 +511,7 @@ function yearDecisionForm(card,e,options,preset={}){
     confirm.checked=false;refresh();
   }
   type.onchange=renderDetails;account.onchange=renderDetails;[date,amount,desc].forEach(i=>i.oninput=refresh);confirm.onchange=refresh;
-  button.onclick=async()=>{if(busy||submitted||button.disabled)return;const req=build();busy=true;form.setAttribute('aria-busy','true');refresh();status.textContent='Przekazuję dyspozycję…';try{status.textContent=await options.submit(req);submitted=true;}catch(error){status.textContent=String(error?.message||'Nie potwierdzono zapisu. Odśwież.');}finally{busy=false;form.removeAttribute('aria-busy');refresh();if(submitted)options.onSaved?.();}};
+  button.onclick=async()=>{if(busy||submitted||button.disabled)return;const req=build();let result;busy=true;form.setAttribute('aria-busy','true');refresh();status.textContent='Przekazuję dyspozycję…';try{result=await options.submit(req);status.textContent=String(result?.message??result);submitted=true;}catch(error){status.textContent=String(error?.message||'Nie potwierdzono zapisu. Odśwież.');}finally{busy=false;form.removeAttribute('aria-busy');refresh();if(submitted)options.onSaved?.(req,result);}};
   form.append(type,detail,label,button,status);card.append(form);renderDetails();
 }
 function alertList(rows,hidden,options){
@@ -548,13 +557,14 @@ export function queueModel(alertRows,options={}){
   }
   for(const e of live){
     if(selected.has(e.id))continue;
-    const request=(decisions||[]).some(r=>String(r[0])===e.id||String(r[10]||'').includes('"peer":"'+e.id+'"'));
+    const request=(decisions||[]).findLast(r=>String(r[0])===e.id||String(r[10]||'').includes('"peer":"'+e.id+'"'));
+    const failed=!!request&&/BŁĄD|BŁĘD|ODRZUCON|ERROR|FAIL/i.test(String(request[8]||'')+' '+String(request[9]||''));
     const direction=e.direction==='CRDT'?'income':'expense';
     const item={...e,directionUI:direction,displayDescription:e.conflict?'':merchantDescription(e.description,sourceDescriptions?.get(e.id))};
     selected.add(e.id);
     // Without an authoritative read of both journals/decisions no new assignment.
     if(!request&&knownJournal&&decisions!==null&&canRequestYear(e))pending.push(item);
-    else review.push({...item,requested:request});
+    else review.push({...item,requested:!!request&&!failed,receiptConfirmed:request?.[8]==='ZAKSIĘGOWANO',assignmentError:failed?String(request[9]||request[8]):''});
   }
   for(const r of options.legacyReviews||[]){
     const id=String(r.gmailMessageId||r.key||'').split('|').pop();
@@ -586,17 +596,17 @@ export function queueModel(alertRows,options={}){
   history.sort((a,b)=>String(b.date||'').localeCompare(String(a.date||'')));
   return {pending,review,history,known:events!==null&&decisions!==null&&knownJournal};
 }
-// One counter for both directions and both open states. Unknown reads never
-// masquerade as an empty queue, and booked IDs have already been excluded.
+// The red badge is an action counter, not a financial settlement counter.
+// A durably accepted instruction disappears immediately from "Przypisz".
 export function yearQueueBadge(model,complete,previous=null){
   if(complete&&model?.known){
-    const pending=new Set(model.pending.map(e=>e.id)),review=new Set(model.review.map(e=>e.id).filter(id=>!pending.has(id)));
-    const count=pending.size+review.size;
+    const pending=new Set(model.pending.map(e=>e.id)),review=new Set(model.review.filter(e=>!e.requested).map(e=>e.id).filter(id=>!pending.has(id))),processing=new Set(model.review.filter(e=>e.requested).map(e=>e.id).filter(id=>!pending.has(id)&&!review.has(id)));
+    const count=pending.size;
     return {text:count?String(count):'',count,pending:pending.size,review:review.size,stale:false,
-      label:'Do przypisania: '+pending.size+' · w trakcie / do uzgodnienia: '+review.size};
+      processing:processing.size,label:'Do przypisania: '+pending.size+' · zapisane: '+processing.size+' · do uzgodnienia: '+review.size};
   }
   const last=previous&&!previous.stale?previous:null;
-  return {text:last?.count?String(last.count):'!',count:last?.count??null,pending:last?.pending??null,review:last?.review??null,stale:true,
+  return {text:last?(last.count?String(last.count):''):'!',count:last?.count??null,pending:last?.pending??null,review:last?.review??null,stale:true,
     label:(last?'Ostatni potwierdzony stan: '+last.label+' · ':'')+'Niepełny odczyt kolejki – sprawdź po odświeżeniu'};
 }
 export function legacyQueueHistory(cardRows,bankRows,incomeRows){
@@ -614,6 +624,7 @@ export function legacyQueueHistory(cardRows,bankRows,incomeRows){
 }
 function historyCorrectionForm(card,e,opts){
   const d=make('details');d.style.gridColumn='1/-1';d.append(make('summary','Popraw kategorię lub opis'));
+  d.setAttribute('data-assignment-edit','');
   const choices=yearDetailChoices(opts.planRows),[dl,desc]=field('Nowy opis'),original=readYearDetail(e.category,e.sub,e.originalDescription);
   desc.value=original.description;desc.maxLength=200;
   // An old transaction without detail remains unchanged until the owner
@@ -625,27 +636,29 @@ function historyCorrectionForm(card,e,opts){
   const button=make('button','Zapisz korektę');button.type='button';button.disabled=true;const status=make('p','','y-meta');let id=null,busy=false,done=false;
   const build=()=>{if(!id)id='correction_'+crypto.randomUUID().replaceAll('-','');const c=yearDetailBooking(selection.read(),desc.value);return [id,e.date,e.account,e.cents,'KOREKTA',c.category,c.sub,'TAK','','',JSON.stringify({original:e.original,currency:'PLN',nativeCents:e.cents,description:c.description})];};
   const check=()=>{try{button.disabled=busy||done||!confirm.checked||!validYearRequest(build(),opts.events,opts.planRows,opts.journal);}catch{button.disabled=true;}};desc.oninput=confirm.onchange=check;
-  button.onclick=async()=>{if(button.disabled)return;busy=true;d.setAttribute('aria-busy','true');check();try{status.textContent=await opts.submit(build());done=true;}catch(err){status.textContent=String(err?.message||err);}finally{busy=false;d.removeAttribute('aria-busy');check();}};
+  button.onclick=async()=>{if(button.disabled)return;busy=true;d.setAttribute('aria-busy','true');check();const req=build();let result;try{result=await opts.submit(req);status.textContent=String(result?.message??result);done=true;}catch(err){status.textContent=String(err?.message||err);}finally{busy=false;d.removeAttribute('aria-busy');check();if(done)opts.onSaved?.(req,result);}};
   d.append(selection.root,dl,label,button,status);card.append(d);
 }
 // Keep the task list first. A card authorization matching the bank difference is
 // explained, not a confirmed final settlement. Unknown evidence is never zero.
 export function yearSettlementStatus(r,model){
   const lines=Array.isArray(r?.lines)?r.lines:[];
-  const pending=model?.pending?.length||0,review=model?.review?.length||0,open=pending+review;
-  const explained=lines.filter(x=>x.account==='R1'&&Number.isSafeInteger(x.pending)&&x.pending>0&&x.difference===-x.pending);
-  const differences=lines.filter(x=>Number.isSafeInteger(x.difference)&&x.difference!==0&&!explained.includes(x));
-  const unknown=lines.filter(x=>!Number.isSafeInteger(x.difference));
+  const pending=model?.pending?.length||0,processing=model?.review?.filter(e=>e.requested).length||0,review=model?.review?.filter(e=>!e.requested).length||0,open=pending+review+processing;
+  const explained=lines.filter(x=>x.comparable!==false&&x.account==='R1'&&Number.isSafeInteger(x.pending)&&x.pending>0&&x.difference===-x.pending);
+  const differences=lines.filter(x=>x.comparable!==false&&Number.isSafeInteger(x.difference)&&x.difference!==0&&!explained.includes(x));
+  const outdated=lines.filter(x=>x.comparable===false&&Number.isFinite(x.bankAt));
+  const unknown=lines.filter(x=>!Number.isSafeInteger(x.difference)||x.comparable===false);
   const raw=Number.isSafeInteger(r?.raw)?r.raw:null;
   const complete=!!(model?.known&&r?.complete&&raw!==null&&lines.length>0&&unknown.length===0);
   const ok=complete&&raw===0&&open===0&&differences.length===0&&explained.length===0;
   const hasDifference=(raw!==null&&raw!==0)||differences.length>0;
-  return {state:ok?'ok':hasDifference?'difference':open||explained.length?'pending':'unknown',ok,hasDifference,complete,raw,open,pending,review,explained,differences,unknown,
-    balanced:lines.filter(x=>x.difference===0)};
+  return {state:ok?'ok':hasDifference?'difference':open||explained.length?'pending':'unknown',ok,hasDifference,complete,raw,open,pending,review,processing,explained,differences,outdated,unknown,
+    balanced:lines.filter(x=>x.comparable!==false&&x.difference===0)};
 }
 export function showYearQueue(alertRows,onRetry,host,onBudget,options={}){
   const n=shell(host);n.classList.add('assignment-wrap');let hidden=readPrivacy(),kind='expense',tab='pending';
-  let model=queueModel(alertRows,options);
+  let activeAlerts=alertRows,model=queueModel(activeAlerts,options);
+  const verifiedReceipts=new Map();
   const body=make('section'),manual=make('section'),status=make('small',undefined,'y-meta'),refreshStatus=make('small',undefined,'y-meta');
   refreshStatus.setAttribute('role','status');
   const top=make('div',undefined,'y-top'),head=make('h1','Przypisz wydatki');
@@ -658,15 +671,34 @@ export function showYearQueue(alertRows,onRetry,host,onBudget,options={}){
   const control=make('details',undefined,'u47-control');
   control.style.margin='0 0 12px';
   let refreshTimer,refreshDelay=3000;
+  const editing=()=>!!n.querySelector('[data-assignment-edit][open]');
   function scheduleRefresh(delay=refreshDelay){
     clearTimeout(refreshTimer);
     refreshTimer=setTimeout(()=>{
       if(!n.isConnected)return;
-      if(document.hidden||b.disabled||n.querySelector('[aria-busy="true"]')){scheduleRefresh(Math.max(delay,3000));return;}
-      b.click();
+      if(document.hidden||b.disabled||editing()||n.querySelector('[aria-busy="true"]')){scheduleRefresh(Math.max(delay,3000));return;}
+      refreshQueue(true);
     },delay);
   }
-  let opts={...options,events:alertEvidence(alertRows)||[],submit:model.known?options.submit:null,onSaved:()=>scheduleRefresh(0)};
+  function mergeReceipts(rows){
+    if(!yearDecisionRows(rows))return rows;
+    const result=rows.slice(),ids=new Set(result.slice(1).map(r=>String(r[0])));
+    for(const [id,row] of verifiedReceipts)if(!ids.has(id))result.push(row);
+    return result;
+  }
+  function afterSave(req,result){
+    if(!n.isConnected)return;
+    const receipt=result?.receipt;
+    if(Array.isArray(receipt)&&Array.isArray(req)&&req.every((v,i)=>(i>=8&&i!==10)||String(v)===String(receipt[i]??''))&&yearDecisionRows(opts.decisions)){
+      verifiedReceipts.set(String(req[0]),receipt);
+      opts.decisions=mergeReceipts(opts.decisions.filter((r,i)=>i===0||String(r[0])!==String(req[0])));
+      model=queueModel(activeAlerts,opts);
+      updateControl();toggle();
+      refreshStatus.textContent='Przypisanie zapisane. Sprawdzam potwierdzenie księgowania w tle.';
+    }
+    refreshDelay=3000;scheduleRefresh(0);
+  }
+  let opts={...options,events:alertEvidence(activeAlerts)||[],submit:model.known?options.submit:null,onSaved:afterSave};
   n.addEventListener('budget-year-queue-refresh',()=>{refreshDelay=3000;scheduleRefresh(0);});
   // Collapsed on entry, and never force open on a refresh/status change.
   control.open=false;
@@ -675,15 +707,18 @@ export function showYearQueue(alertRows,onRetry,host,onBudget,options={}){
     control.dataset.state=s.state;
     const fmt=v=>v==null?'—':hidden?'•••':money.format(v/100);
     const head=make('summary'),heading=make('span',undefined,'u47-compact-heading');
-    const title=s.ok?'✓ Rozliczenie zgodne':s.hasDifference?'Różnica do uzgodnienia':s.open||s.explained.length?'Rozliczenie w trakcie':'Rozliczenie niepotwierdzone';
+    const title=s.ok?'✓ Rozliczenie zgodne':s.hasDifference?'Różnica do uzgodnienia':s.outdated.length?'Oczekiwanie na aktualne saldo banku':s.processing||s.explained.length?'Trwa księgowanie':'Kontrola w toku';
     heading.append(make('span',title,'u47-compact-title'));
     const info=[];
     if(s.ok)info.push(fmt(0));
     else{
-      if(s.differences.length)info.push('Rachunki z różnicą: '+s.differences.length);
+      if(s.differences.length)info.push(s.differences.map(x=>x.label+': '+fmt(x.difference)).join(' · '));
       if(s.raw!==null&&s.raw!==0)info.push('Budżet: '+fmt(s.raw));
-      if(s.open)info.push('Operacje do obsługi: '+s.open);
-      if(!s.complete)info.push('Kontrola niepełna');
+      if(s.outdated.length)info.push('Ostatni odczyt karty: '+new Intl.DateTimeFormat('pl-PL',{hour:'2-digit',minute:'2-digit',timeZone:'Europe/Warsaw'}).format(s.outdated[0].bankAt));
+      if(s.pending)info.push('Do przypisania: '+s.pending);
+      if(s.processing)info.push('Zapisane: '+s.processing);
+      if(s.review)info.push('Do wyjaśnienia: '+s.review);
+      if(!s.complete&&!s.outdated.length)info.push('Brak pełnego potwierdzenia');
     }
     if(info.length)heading.append(make('span',info.join(' · '),'u47-compact-subtitle'));
     head.append(heading);
@@ -698,9 +733,13 @@ export function showYearQueue(alertRows,onRetry,host,onBudget,options={}){
       line('Karta · oczekujące płatności',x.pending);
       details.append(make('small','Różnica odpowiada autoryzacjom. Czekają na rozliczenie.'));
     }
+    for(const x of s.outdated){
+      line(x.label+' · porównanie ze starszym odczytem',x.difference);
+      details.append(make('small','Odczyt bankowy '+new Intl.DateTimeFormat('pl-PL',{dateStyle:'short',timeStyle:'short',timeZone:'Europe/Warsaw'}).format(x.bankAt)+' · '+fmt(x.observed)+'; budżet '+fmt(x.expected)+'. '+(x.reason||'Czekamy na aktualny odczyt.')+'. To nie jest jeszcze potwierdzona różnica.'));
+    }
     if(s.balanced.length)details.append(make('p','Zgodne: '+s.balanced.map(x=>x.label).join(', ')+'.'));
     if(s.unknown.length)details.append(make('p','Brak pełnego odczytu: '+s.unknown.map(x=>x.label).join(', ')+'.'));
-    if(s.pending||s.review)details.append(make('p','Do przypisania: '+s.pending+' · w trakcie: '+s.review+'.'));
+    if(s.pending||s.review||s.processing)details.append(make('p','Do przypisania: '+s.pending+' · zapisane: '+s.processing+' · do wyjaśnienia: '+s.review+'.'));
     if(!s.complete)details.append(make('p','Nie wszystkie dane zostały potwierdzone.'));
     if(Number.isFinite(r?.readAt))details.append(make('time','Odczyt '+new Intl.DateTimeFormat('pl-PL',{dateStyle:'short',timeStyle:'short',timeZone:'Europe/Warsaw'}).format(r.readAt)));
     control.replaceChildren(head,details);
@@ -716,13 +755,14 @@ export function showYearQueue(alertRows,onRetry,host,onBudget,options={}){
     if(mode==='history'){if(e.category)card.append(make('small',[e.category,e.detailName||e.sub].filter((x,i,a)=>x&&a.indexOf(x)===i).join(' · '),'y-meta'));card.append(make('small',e.status,'y-meta'));if(e.correctable&&typeof opts.submit==='function')historyCorrectionForm(card,e,opts);return card;}
     if(mode==='pending'){
       const d=make('details');d.style.gridColumn='1/-1';d.append(make('summary','Wybierz kategorię'));
+      d.setAttribute('data-assignment-edit','');
       if(e.legacyActive){
         if(e.assignmentError)d.append(make('p','Nie potwierdzono zapisu: '+e.assignmentError,'y-note'));
         if(typeof opts.renderLegacyAssignment==='function')opts.renderLegacyAssignment(d,e,()=>{refreshDelay=3000;scheduleRefresh(0);});
         else d.append(make('p','Odśwież kolejkę, aby potwierdzić dostęp do grudnia.','y-meta'));
       }else yearDecisionForm(d,e,opts);card.append(d);
     }else{
-      const reason=e.conflict?'Sprzeczne kopie alertu – do kontroli':e.requested?(e.receiptConfirmed?'Przypisanie zapisane · oczekuje na potwierdzenie księgowania':'Trwa zapis dyspozycji'):e.legacy?'Autoryzacja z 2026 – oczekuje na rozliczenie':e.date?.startsWith('2026-')?'Operacja z poprzedniego roku – nie przypisuj w 2027':!e.date?'Wymaga ustalenia daty operacji, nie daty odbioru maila':'Wymaga uzgodnienia źródła przed przypisaniem';
+      const reason=e.assignmentError?'Wymaga wyjaśnienia: '+e.assignmentError:e.conflict?'Sprzeczne kopie alertu – do kontroli':e.requested?(e.receiptConfirmed?'Przypisanie zapisane · oczekuje na odczyt dziennika':'Przypisanie zapisane · oczekuje na księgowanie'):e.legacy?'Autoryzacja z 2026 – oczekuje na rozliczenie':e.date?.startsWith('2026-')?'Operacja z poprzedniego roku – nie przypisuj w 2027':!e.date?'Wymaga ustalenia daty operacji, nie daty odbioru maila':'Wymaga uzgodnienia źródła przed przypisaniem';
       card.append(make('small',reason,'y-meta'));
       if(e.requested&&!e.legacy)yearDecisionForm(card,e,opts);
     }
@@ -730,43 +770,46 @@ export function showYearQueue(alertRows,onRetry,host,onBudget,options={}){
   }
   function toggle(){
     const items=model.pending.filter(e=>e.directionUI===kind),checks=model.review.filter(e=>e.directionUI===kind),past=model.history.filter(e=>e.directionUI===kind);
+    const processing=checks.filter(e=>e.requested),exceptions=checks.filter(e=>!e.requested);
     head.textContent=kind==='expense'?'Przypisz wydatki':'Przypisz wpływy';
     expense.setAttribute('aria-pressed',String(kind==='expense'));income.setAttribute('aria-pressed',String(kind==='income'));
     pending.setAttribute('aria-pressed',String(tab==='pending'));history.setAttribute('aria-pressed',String(tab==='history'));
-    pending.textContent='Do przypisania · '+(model.known?items.length:'—');history.textContent='Historia · '+past.length;
-    body.replaceChildren();manual.replaceChildren();status.textContent=tab==='history'?'Potwierdzone pozycje z odczytanych rejestrów (2026 i 2027).':'Nowe i zaległe operacje z maili.';
+    pending.textContent='Do przypisania · '+(model.known?items.length:'—');history.textContent='Historia · '+(past.length+processing.length);
+    body.replaceChildren();manual.replaceChildren();status.textContent=tab==='history'?'Zapisane przypisania i zaksięgowane operacje.':'Nowe i zaległe operacje z maili.';
     search.hidden=tab!=='history';
     if(tab==='history'){
       const filtered=past.filter(e=>[queueDescription(e),queueAccountLabel(e.account),e.description,e.account,e.category,e.detailName,e.sub,e.date,Number.isFinite(e.cents)?money.format(e.cents/100):''].join(' ').toLocaleLowerCase('pl').includes(query.toLocaleLowerCase('pl')));
-      if(!filtered.length)body.append(make('p','Brak potwierdzonych pozycji w odczytanych rejestrach.'));
+      const waiting=processing.filter(e=>[queueDescription(e),e.date,e.account,e.description].join(' ').toLocaleLowerCase('pl').includes(query.toLocaleLowerCase('pl')));
+      if(waiting.length){const d=make('details',undefined,'compact-pending');d.dataset.processing='';d.append(make('summary','W trakcie księgowania · '+waiting.length));waiting.forEach(e=>d.append(renderCard(e,'review')));body.append(d);}
+      if(!filtered.length&&!waiting.length)body.append(make('p','Brak potwierdzonych pozycji w odczytanych rejestrach.'));
       filtered.slice(0,historyLimit).forEach(e=>body.append(renderCard(e,'history')));
       if(filtered.length>historyLimit){const more=make('button','Pokaż kolejne pozycje ('+(filtered.length-historyLimit)+')');more.type='button';more.onclick=()=>{historyLimit+=50;toggle();};body.append(more);}return;
     }
     items.forEach(e=>body.append(renderCard(e,'pending')));
-    const processing=checks.filter(e=>e.requested),exceptions=checks.filter(e=>!e.requested);
-    // Saved categories aren't editable again; show only a collapsed posting
-    // status while awaiting the independent financial receipt.
-    if(processing.length){const d=make('details',undefined,'compact-pending');d.dataset.processing='';d.append(make('summary','W trakcie księgowania · '+processing.length));processing.forEach(e=>d.append(renderCard(e,'review')));body.append(d);}
+    // Accepted instructions live exclusively in history, where they remain
+    // explicitly pending until an independent journal receipt arrives.
     if(exceptions.length){const d=make('details',undefined,'compact-pending');d.dataset.exceptions='';d.open=true;d.append(make('summary','Do uzgodnienia · '+exceptions.length));exceptions.forEach(e=>d.append(renderCard(e,'review')));body.append(d);}
-    if(!items.length&&!checks.length)body.append(make('p',model.known?'Brak kolejnych operacji do przypisania.':'Nie udało się potwierdzić listy.'));
+    if(!items.length&&!exceptions.length)body.append(make('p',model.known?'Brak kolejnych operacji do przypisania.':'Nie udało się potwierdzić listy.'));
     if(typeof opts.submit==='function'&&yearDecisionRows(opts.decisions)!==null){
       const actions=kind==='expense'?[['Dodaj wydatek ręcznie',{type:'WYDATEK'}],['Dodaj operację w EUR',{type:'WYDATEK',euro:true}],['Przesunięcie środków / inwestycje',{type:'TRANSFER'}]]:[['Dodaj wpływ ręcznie',{type:'WPŁYW'}],['Dodaj operację w EUR',{type:'WPŁYW',euro:true}],['Odsetki od oszczędności',{type:'WPŁYW',interest:true}]];
-      for(const [label,preset] of actions){const d=make('details',undefined,'y-category');d.append(make('summary',label));yearDecisionForm(d,null,opts,preset);manual.append(d);}
+      for(const [label,preset] of actions){const d=make('details',undefined,'y-category');d.setAttribute('data-assignment-edit','');d.append(make('summary',label));yearDecisionForm(d,null,opts,preset);manual.append(d);}
       if(kind==='income'&&typeof opts.openTradeInterest==='function'){const tr=make('button','Odsetki Trade Republic','phone-expense');tr.type='button';tr.style.width='100%';tr.onclick=()=>opts.openTradeInterest();manual.append(tr);}
     }
   }
-  b.onclick=async()=>{
+  async function refreshQueue(background=false){
     if(b.disabled)return;
     if(n.querySelector('[aria-busy="true"]')){refreshStatus.textContent='Poczekaj na potwierdzenie zapisu.';return;}
-    b.disabled=true;body.inert=true;manual.inert=true;b.textContent='Odświeżam…';refreshStatus.textContent='Pobieram aktualne dane…';
+    b.disabled=true;if(!background){body.inert=true;manual.inert=true;b.textContent='Odświeżam…';refreshStatus.textContent='Pobieram aktualne dane…';}
     try{
       const next=await onRetry();
       if(!n.isConnected)return;
-      const updated=queueModel(next.alerts,next.options);
+      const nextOptions={...next.options,decisions:mergeReceipts(next.options.decisions)};
+      const updated=queueModel(next.alerts,nextOptions);
       if(!updated.known)throw Error('Niepełny odczyt kolejki.');
-      const unchanged=JSON.stringify([model,opts.events,opts.planRows,opts.decisions,typeof opts.submit])===JSON.stringify([updated,alertEvidence(next.alerts)||[],next.options.planRows,next.options.decisions,typeof next.options.submit]);
+      if(background&&(editing()||n.querySelector('[aria-busy="true"]'))){scheduleRefresh(3000);return;}
+      const unchanged=JSON.stringify([model,opts.events,opts.planRows,opts.decisions,typeof opts.submit])===JSON.stringify([updated,alertEvidence(next.alerts)||[],nextOptions.planRows,nextOptions.decisions,typeof nextOptions.submit]);
       const oldY=window.scrollY,reviewOpen=body.querySelector('details[data-exceptions]')?.open,processingOpen=body.querySelector('details[data-processing]')?.open;
-      model=updated;opts={...next.options,events:alertEvidence(next.alerts)||[],submit:next.options.submit,onSaved:()=>{refreshDelay=3000;scheduleRefresh(0);}};
+      activeAlerts=next.alerts;model=updated;opts={...nextOptions,events:alertEvidence(activeAlerts)||[],submit:nextOptions.submit,onSaved:afterSave};
       updateControl();
       if(!unchanged){toggle();const review=body.querySelector('details[data-exceptions]'),processing=body.querySelector('details[data-processing]');if(review&&reviewOpen!==undefined)review.open=reviewOpen;if(processing&&processingOpen!==undefined)processing.open=processingOpen;window.scrollTo(0,oldY);}
       n.querySelector('[data-year-queue-warning]')?.remove();
@@ -777,7 +820,8 @@ export function showYearQueue(alertRows,onRetry,host,onBudget,options={}){
       b.disabled=false;body.inert=false;manual.inert=false;b.textContent='Odśwież';
       if(model.review.some(e=>e.requested)){refreshDelay=Math.min(30000,Math.max(3000,refreshDelay*2));scheduleRefresh();}
     }
-  };
+  }
+  b.onclick=()=>refreshQueue(false);
   if(model.review.some(e=>e.requested))scheduleRefresh();
   search.oninput=()=>{query=String(search.value||'');historyLimit=50;toggle()};expense.onclick=()=>{kind='expense';toggle()};income.onclick=()=>{kind='income';toggle()};pending.onclick=()=>{tab='pending';toggle()};history.onclick=()=>{tab='history';toggle()};toggle();
   return n;

@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 const source=readFileSync('budget-year-plan.js','utf8');
-const {showYearQueue,queueModel,yearQueueBadge,legacyQueueHistory}=await import('data:text/javascript;base64,'+Buffer.from(source).toString('base64'));
+const {showYearQueue,queueModel,yearQueueBadge,legacyQueueHistory,yearSettlementStatus}=await import('data:text/javascript;base64,'+Buffer.from(source).toString('base64'));
 // Minimal DOM harness exercising the actual queue render/event/timer code.
 class Element {
-  constructor(tag){this.tagName=tag;this.children=[];this.dataset={};this.style={};this.attributes={};this.listeners={};this.parent=null;this.className='';this._text='';this.classList={add:n=>this.className+=' '+n};}
+  constructor(tag){this.tagName=tag;this.children=[];this.dataset={};this.style={};this.attributes={};this.listeners={};this.parent=null;this.className='';this._text='';this.value='';this.classList={add:n=>this.className+=' '+n};}
   get isConnected(){return this===host||!!this.parent?.isConnected;}
   set textContent(t){this._text=String(t);this.replaceChildren();}
   get textContent(){return this._text+this.children.map(n=>n.textContent).join('');}
@@ -17,13 +17,13 @@ class Element {
   click(){if(!this.disabled)return this.onclick?.();}
   all(fn){return this.children.flatMap(n=>[...(fn(n)?[n]:[]),...n.all(fn)]);}
   querySelector(s){
-    const map={'[aria-busy="true"]':n=>n.attributes['aria-busy']==='true','details[data-exceptions]':n=>n.tagName==='details'&&Object.hasOwn(n.dataset,'exceptions'),'details[data-processing]':n=>n.tagName==='details'&&Object.hasOwn(n.dataset,'processing'),'[data-year-queue-warning]':n=>Object.hasOwn(n.dataset,'yearQueueWarning')};
+    const map={'[aria-busy="true"]':n=>n.attributes['aria-busy']==='true','[data-assignment-edit][open]':n=>Object.hasOwn(n.attributes,'data-assignment-edit')&&n.open,'details[data-exceptions]':n=>n.tagName==='details'&&Object.hasOwn(n.dataset,'exceptions'),'details[data-processing]':n=>n.tagName==='details'&&Object.hasOwn(n.dataset,'processing'),'[data-year-queue-warning]':n=>Object.hasOwn(n.dataset,'yearQueueWarning')};
     assert(map[s],s);return this.all(map[s])[0]||null;
   }
   remove(){if(this.parent){this.parent.children=this.parent.children.filter(x=>x!==this);this.parent=null;}}
 }
 const host=new Element('main');
-globalThis.document={createElement:t=>new Element(t),getElementById:()=>null,hidden:false};
+globalThis.document={createElement:t=>new Element(t),createTextNode:t=>{const el=new Element('#text');el.textContent=t;return el;},getElementById:()=>null,hidden:false};
 globalThis.window={scrollY:0,scrollTo(){}};
 const id='aaaaaaaaaaaaaaaa',key='alerty24-queue|'+id,other='bbbbbbbbbbbbbbbb';
 const journal=[['ID wiersza','ID operacji','ID źródła','Data operacji ISO','Miesiąc','Typ','Kategoria','Podkategoria','Z rachunku','Na rachunek','Grosze','Stan','Kontrola','Kwota zdarzenia gr','Dane operacji JSON']];
@@ -41,14 +41,41 @@ const settle=()=>new Promise(r=>setTimeout(r,25));
 const poke=async()=>{root.dispatchEvent(new Event('budget-year-queue-refresh'));await settle();};
 assert(txt('Do przypisania · 2'));assert.equal(badge(),2);
 card('Lidl').all(e=>e.tagName==='button'&&e.textContent==='Zapisz test')[0].click();await settle();
-assert(txt('Do przypisania · 1'));assert.equal(root.querySelector('details[data-processing]').open||false,false);
+assert(txt('Do przypisania · 1'));assert(!root.querySelector('details[data-processing]'));assert(!card('Lidl'));assert.equal(badge(),1);
+txt('Historia · 1').click();assert.equal(root.querySelector('details[data-processing]').open||false,false);
 phase='accepted';await poke();
 assert(root.querySelector('details[data-processing]').textContent.includes('Przypisanie zapisane'));
-assert(txt('Historia · 0'));assert.equal(card('Lidl').all(e=>e.tagName==='button').length,0);
+assert(txt('Historia · 1'));assert.equal(card('Lidl').all(e=>e.tagName==='button').length,0);
 phase='posted';await poke();
-assert(txt('Historia · 1'));assert(!card('Lidl'),'exact posted item disappears even in stale publication');assert(card('Biedronka'));assert.equal(badge(),1);
-txt('Historia · 1').click();assert(card('Lidl').textContent.includes('Zaksięgowano'));
+assert(txt('Historia · 1'));assert(card('Lidl').textContent.includes('Zaksięgowano'));assert.equal(badge(),1);
+txt('Do przypisania · 1').click();assert(!card('Lidl'),'exact posted item disappears even in stale publication');assert(card('Biedronka'));
 phase='error';await poke();
 txt('Do przypisania · 2').click();assert(card('Lidl').textContent.includes('Nie potwierdzono zapisu: Odrzucono testowy zapis'));
 assert(reads>=4);host.replaceChildren();
-console.log('PASS automatic queue refresh, collapsed processing, receipt moves exact item to history, correct counter, rejected save remains visible.');
+
+// 2027: the verified instruction must leave the action list before any
+// follow-up snapshot/worker receipt, and must not disappear as an accounting record.
+const event=Array(19).fill('');Object.assign(event,{0:'cccccccccccccccc',1:'2027-01-01T21:34:42Z',3:'KARTA',4:'DBIT',5:'R1',6:1849,7:'PLN',11:'Przesyłka testowa',17:'2027-01-01',18:'AUTORYZACJA'});
+const currentAlerts=[header,event];
+const planRows=[['Rodzaj / kategoria','Pozycja'],['Kategoria','Rezerwa ogólna'],['Rezerwa ogólna','Rezerwa na drobne wydatki']];
+let receipt,followup=0;
+const opts={journal,decisions,planRows,legacyReady:true,submit:async req=>{receipt=req.slice();return {message:'Zapisano',receipt};}};
+const q=showYearQueue(currentAlerts,async()=>{followup++;return new Promise(()=>{});},host,()=>{},opts);
+const qtxt=s=>q.all(el=>el.textContent===s)[0];
+const item=q.all(e=>e.tagName==='article')[0];
+const select=label=>item.all(e=>e.tagName==='select'&&e.attributes['aria-label']===label)[0];
+const choose=(e,v)=>{e.value=v;e.onchange?.();};
+choose(select('Kategoria'),'Rezerwa ogólna');choose(select('Podkategoria'),'Przesyłki i poczta');
+const confirm=item.all(e=>e.tagName==='input'&&e.type==='checkbox').at(-1);confirm.checked=true;confirm.onchange();
+await item.all(e=>e.tagName==='button'&&e.textContent==='Zapisz przypisanie')[0].click();
+assert(receipt);assert(qtxt('Do przypisania · 0'));assert(!q.all(e=>e.tagName==='article').length);assert(qtxt('Historia · 1'));
+assert.equal(yearQueueBadge(queueModel(currentAlerts,{journal,decisions:[...decisions,receipt]}),true).text,'');
+assert.equal(followup,0,'UI moved immediately, before the next fetch');
+qtxt('Historia · 1').click();assert(q.querySelector('details[data-processing]').textContent.includes('Przypisanie zapisane'));
+host.replaceChildren();
+const model={known:true,pending:[],review:[{id:'one',requested:true}]};
+const oldCard={account:'R1',label:'Karta',difference:-7572,comparable:false,bankAt:Date.parse('2027-01-01T17:50:00Z')};
+const stale=yearSettlementStatus({raw:0,complete:false,lines:[oldCard]},model);
+assert.equal(stale.hasDifference,false);assert.equal(stale.outdated.length,1);assert.equal(stale.processing,1);assert.equal(stale.pending,0);
+assert.equal(yearSettlementStatus({raw:0,complete:true,lines:[{...oldCard,comparable:true}]},model).hasDifference,true);
+console.log('PASS immediate verified receipt, action-only badge, pending financial history, legacy posting, comparable-vs-stale card warning.');

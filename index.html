@@ -3752,14 +3752,29 @@ function formatHistoryValue(value) {
       return true;
     }
 
-    function drawArchiveSummary_(month){
+    function drawArchiveSummary_(month,tryRead=true){
       const fallback=window.budgetYearFallback;
+      month=Number(month);
+      if(!fallback||activeView_!=='dashboard'||!Number.isInteger(month)||month<1||month>12)return false;
       fallback.archive=true;fallback.selected={year:2026,month};
-      ++dashboardRequestToken_;selectedYear=2026;selectedMonth=month;maxYear=2027;maxMonth=12;
+      const request=++dashboardRequestToken_;selectedYear=2026;selectedMonth=month;maxYear=2027;maxMonth=12;
       dashboardData=null;isMonthLoading=false;
+      cleanupDetailSticky_();
       const app=document.getElementById('app');app.classList.remove('month-refreshing');
       try{const d=fallback.archiveDashboard(month);lastRefreshSuccessAt=d.native.readAt;renderDashboard(d);}
-      catch(error){app.innerHTML=unifiedHeader_('budget','Budżet',budgetPeriods_(),'2026-'+String(month).padStart(2,'0'),null)+'<p role="status">'+escapeHtml(error.message)+'</p><button class="back-button" onclick="refreshYearDashboard_()">Ponów odczyt</button>';}
+      catch(error){
+        const key='2026-'+String(month).padStart(2,'0');
+        const read=tryRead&&typeof fallback.refreshArchive==='function';
+        app.innerHTML=unifiedHeader_('budget','Budżet',budgetPeriods_(),key,null)+'<p role="status">'+(read?'Odczytuję archiwum wybranego miesiąca…':escapeHtml(error.message))+'</p><button class="back-button" onclick="refreshYearDashboard_()">Ponów odczyt</button>';
+        notifyPwaReady_('dashboard');
+        if(read){
+          const current=()=>window.budgetYearFallback===fallback&&activeView_==='dashboard'&&selectedYear===2026&&selectedMonth===month&&dashboardRequestToken_===request;
+          Promise.resolve().then(()=>fallback.refreshArchive()).then(()=>{if(current())drawArchiveSummary_(month,false);}).catch(()=>{
+            if(!current())return;const status=app.querySelector('[role="status"]');if(status)status.textContent='Nie udało się odczytać archiwum. Wybierz inny miesiąc lub ponów odczyt.';
+          });
+        }
+      }
+      return true;
     }
 
     function loadDashboard(year, month, options) {
@@ -3767,9 +3782,10 @@ function formatHistoryValue(value) {
       if(fallback){
         year=Number(year??fallback.selected?.year??2027);month=Number(month??fallback.selected?.month??fallback.period.month);
         if(year===2027){if(activeView_==='dashboard')drawBudgetYearFallback_(month);return;}
-        if(year!==2026||month<1||month>12)return;
-        fallback.archive=true;fallback.selected={year,month};
-        dashboardData=null;
+        // The entire 2026 archive was read in the authenticated Sheets
+        // snapshot. Do not block the archive UI on the old Apps Script call.
+        if(year===2026&&activeView_==='dashboard')drawArchiveSummary_(month);
+        return;
       }
 
       const requestToken = ++dashboardRequestToken_;
@@ -3902,26 +3918,25 @@ function formatHistoryValue(value) {
     function refreshYearDashboard_(){
       const fallback=window.budgetYearFallback;
       if(!fallback||activeView_!=='dashboard')return;
-      if(yearDashboardRefreshFlight_===fallback)return;
       const year=Number(selectedYear),month=Number(selectedMonth),request=dashboardRequestToken_;
+      if(yearDashboardRefreshFlight_?.fallback===fallback&&yearDashboardRefreshFlight_?.year===year&&yearDashboardRefreshFlight_?.month===month)return;
       const current=()=>window.budgetYearFallback===fallback&&activeView_==='dashboard'&&Number(selectedYear)===year&&Number(selectedMonth)===month&&dashboardRequestToken_===request;
-      yearDashboardRefreshFlight_=fallback;
+      const flight={fallback,year,month};yearDashboardRefreshFlight_=flight;
       updateFreshnessIndicator_('updating');
-      fallback.refresh().then(()=>{
+      Promise.resolve().then(()=>year===2026&&typeof fallback.refreshArchive==='function'?fallback.refreshArchive():fallback.refresh()).then(()=>{
         if(!current())return;
         if(year===2027)drawBudgetYearFallback_(month);
-        else if(dashboardData?.archiveSummary||!dashboardData)drawArchiveSummary_(month);
-        else loadDashboard(year,month);
+        else if(year===2026)drawArchiveSummary_(month,false);
       }).catch(()=>{
         if(!current())return;
         updateFreshnessIndicator_('error');
         const el=document.querySelector('#app .data-freshness');
         if(el)el.textContent='Nie udało się odświeżyć · zachowano ostatni odczyt';
         else{const p=document.querySelector('#app [role="status"]');if(p)p.textContent='Nie udało się odświeżyć. Spróbuj ponownie.';}
-      }).finally(()=>{if(yearDashboardRefreshFlight_===fallback)yearDashboardRefreshFlight_=null;});
+      }).finally(()=>{if(yearDashboardRefreshFlight_===flight)yearDashboardRefreshFlight_=null;});
     }
     function checkRefreshState_(force, manual = false) {
-      if(window.budgetYearFallback&&(Number(selectedYear)===2027||dashboardData?.archiveSummary)){
+      if(window.budgetYearFallback){
         if(manual)refreshYearDashboard_();return;
       }
       // Manual refresh needs fresh data, not a serial version-check RPC first.
@@ -4067,7 +4082,7 @@ function formatHistoryValue(value) {
     }
 
     function refreshDashboardSilently_(options) {
-      if(window.budgetYearFallback&&(Number(selectedYear)===2027||dashboardData?.archiveSummary))return;
+      if(window.budgetYearFallback)return;
 
       const opts = options || {};
       const categoryCacheMode =
@@ -5242,7 +5257,7 @@ const bigDec = (() => {
       const year = Number(selectedYear), month = Number(selectedMonth);
       const slot = document.getElementById('food-daily-limit');
       if (!slot) return;
-      if (window.budgetYearFallback && (year===2027||dashboardData?.archiveSummary)) {
+      if (window.budgetYearFallback && (year===2027||year===2026)) {
         try {
           const data=year===2027?window.budgetYearFallback.category(month,activeCategory_):window.budgetYearFallback.archiveCategory(month,activeCategory_);
           updateVisibleDailyLimit_(data,year,month);
@@ -5274,7 +5289,7 @@ const bigDec = (() => {
       const year = Number(selectedYear);
       const month = Number(selectedMonth);
 
-      if(window.budgetYearFallback && (year===2027||dashboardData?.archiveSummary)){
+      if(window.budgetYearFallback && (year===2027||year===2026)){
         try{const d=year===2027?window.budgetYearFallback.category(month,categoryName):window.budgetYearFallback.archiveCategory(month,categoryName);renderCategoryDetails(d,keepPosition);}
         catch(error){showCategoryError(error.message);}
         return;
@@ -6028,11 +6043,9 @@ function toggleHolidayTrips() {
       setBudgetTab_('budget');
       activeView_ = 'dashboard';
       activeCategory_ = null;
-      if(window.budgetYearFallback && Number(window.budgetYearFallback.selected?.year)===2027){
-        drawBudgetYearFallback_(window.budgetYearFallback.selected.month);if(returning)window.scrollTo(0,budgetReturnY_);return;
-      }
-      if(window.budgetYearFallback && !dashboardData){
-        const p=window.budgetYearFallback.selected||window.budgetYearFallback.period;loadDashboard(p.year,p.month);return;
+      if(window.budgetYearFallback){
+        const p=window.budgetYearFallback.selected||window.budgetYearFallback.period;
+        loadDashboard(p.year,p.month);if(returning)window.scrollTo(0,budgetReturnY_);return;
       }
 
       if (dashboardData) {
