@@ -175,6 +175,8 @@ export function yearWallet(opening,journal,registry,projection,trade=[],bank=nul
   }
   for(const row of journal.slice(1)){
     if(!row[0])continue;
+    // Prior-year receipts are already reflected in opening balances; never add them again.
+    if(isoDay(row[3])?.startsWith('2026-'))continue;
     if(row[12]!=='OK'||row[11]!=='ZAKSIĘGOWANO'||seen.has(row[0])){[row[8],row[9]].forEach(a=>unknown.add(a));continue;} seen.add(row[0]);
     let m;try{m=JSON.parse(row[14]);}catch{[row[8],row[9]].forEach(a=>unknown.add(a));continue;}
     const native=m.currency==='EUR'?m.nativeCents:Math.abs(row[10]);const source=String(row[2]).replace(/^MAIL\|/,'');
@@ -217,6 +219,8 @@ export function yearReconciliation(opening,journal,registry,projection,bank,cycl
   const partial=new Set(),seen=new Set();
   for(const row of journal.slice(1)){
     if(!row[0])continue;
+    // Prior-year receipts are already reflected in opening balances; never add them again.
+    if(isoDay(row[3])?.startsWith('2026-'))continue;
     if(row[11]!=='ZAKSIĘGOWANO'||row[12]!=='OK'||seen.has(row[0])){[row[8],row[9]].forEach(a=>partial.add(a));continue;}
     seen.add(row[0]);
     for(const [a,sign] of [[row[8],-1],[row[9],1]]){
@@ -532,6 +536,7 @@ export function showYearQueue(alertRows,onRetry,host,onBudget,options={}){
     if(typeof opts.submit==='function'&&yearDecisionRows(opts.decisions)!==null){
       const actions=kind==='expense'?[['Dodaj wydatek ręcznie',{type:'WYDATEK'}],['Dodaj operację w EUR',{type:'WYDATEK',euro:true}],['Przesunięcie środków / inwestycje',{type:'TRANSFER'}]]:[['Dodaj wpływ ręcznie',{type:'WPŁYW'}],['Dodaj operację w EUR',{type:'WPŁYW',euro:true}],['Odsetki od oszczędności',{type:'WPŁYW',interest:true}]];
       for(const [label,preset] of actions){const d=make('details',undefined,'y-category');d.append(make('summary',label));yearDecisionForm(d,null,opts,preset);manual.append(d);}
+      if(kind==='income'&&typeof opts.openTradeInterest==='function'){const tr=make('button','Odsetki Trade Republic','phone-expense');tr.type='button';tr.style.width='100%';tr.onclick=()=>opts.openTradeInterest();manual.append(tr);}
     }
   }
   b.onclick=async()=>{
