@@ -616,7 +616,7 @@ function confirmedMonth(planRows,executionRows,journal,month){
     for(const r of journal.slice(1))if(r[0])counts.set(r[0],(counts.get(r[0])||0)+1);
     if(selected.some(r=>r[4]!==key||!isoDay(r[3])||r[3].slice(0,7)!==key||r[12]!=='OK'||r[11]!=='ZAKSIĘGOWANO'||!Number.isSafeInteger(r[10])||counts.get(r[0])!==1))state='error';
     else {
-      rows=selected.map(r=>{let m={};try{m=JSON.parse(r[14])||{};}catch{}return {id:r[0],source:String(r[2]||'').replace(/^MAIL\|/,''),day:r[3],type:r[5],category:r[6],sub:r[7],from:r[8],to:r[9],amount:r[10]/100,description:String(m.description||r[7]||r[5]),originalDescription:String(m.description||'')};});
+      rows=selected.map(r=>{let m={};try{m=JSON.parse(r[14])||{};}catch{}return {id:r[0],source:String(r[2]||'').replace(/^MAIL\|/,''),day:r[3],type:r[5],category:r[6],sub:r[7],from:r[8],to:r[9],amount:r[10]/100,description:String(m.description||r[7]||r[5]),originalDescription:String(m.description||''),correctionOf:typeof m.correctionOf==='string'?m.correctionOf:''};});
       const sum=(type,filter=()=>true)=>sumCents(rows.filter(r=>r.type===type&&filter(r)).map(r=>r.amount));
       if((state==='empty'&&selected.length)||(state==='partial'&&(!selected.length||sum('WPŁYW')!==e.income||sum('WYDATEK')!==e.expenses||sum('ALOKACJA')!==e.allocations||
           e.categories.some(c=>sum('WYDATEK',r=>r.category===c.name)!==c.actual||c.limits.some(l=>sum('WYDATEK',r=>r.category===c.name&&r.sub===l.name)!==l.actual)))))state='error';
@@ -692,17 +692,20 @@ export function yearDashboard(planRows,executionRows,journal,month,now=periodNow
   // Plan reserve is separate from listed allocations, not an already posted debit.
   const forecastIncome=known?sumCents(incomes.map(i=>i.basis==='actual'||i.actual?i.actual:i.basis==='waiting'?i.plan:i.usable)):null;
   const outlook=known?future?p.remainder:current?diffMoney(diffMoney(diffMoney(forecastIncome,actualExpense+remainingExpense),actualAlloc+remainingAllocation),plannedReserve):diffMoney(diffMoney(actualIncome,actualExpense),actualAlloc):null;
+  // Keep the append-only audit ledger intact, but show only effective expense entries.
+  const reversed=new Set(rows.filter(r=>r.type==='WYDATEK'&&r.correctionOf&&r.amount<0).map(r=>r.correctionOf));
+  const visibleRows=rows.filter(r=>!reversed.has(r.id)&&!(r.correctionOf&&r.amount<0));
   const categories=p.categories.map(c=>{
     const a=known?e.categories.find(x=>x.name===c.name):null, execution=known?(a?.actual??0):null;
     return {name:c.name,budget:c.value,execution,remaining:known?diffMoney(c.value,execution):null,subcategories:c.limits.map(l=>{
       const x=known?(a?.limits.find(v=>v.name===l.name)?.actual??0):null;
-      return {name:l.name,budget:l.value,execution:x,remaining:known?diffMoney(l.value,x):null,entries:known?rows.filter(r=>r.type==='WYDATEK'&&r.category===c.name&&r.sub===l.name):[]};
+      return {name:l.name,budget:l.value,execution:x,remaining:known?diffMoney(l.value,x):null,entries:known?visibleRows.filter(r=>r.type==='WYDATEK'&&r.category===c.name&&r.sub===l.name):[]};
     })};
   });
   return {native2027:true,year:2027,monthNumber:month,maxYear:2027,maxMonth:12,isCurrentMonth:key===now,isClosedMonth:key<now,
     dochody:actualIncome,wydatki:actualExpense,financialFlows:{},categories,
     native:{state,known,planIncome:p.income,planExpense:p.expenses,planRemainder:p.remainder,plannedReserve,incomes,allocations,actualAlloc,
-      bankIncome,carryIn,carryOut,actualRemainder:known?diffMoney(diffMoney(actualIncome,actualExpense),actualAlloc):null,effectiveIncome,provisional,available,outlook,forecastIncome,remainingExpense,remainingAllocation,rows,transfers,readAt:Date.now()}};
+      bankIncome,carryIn,carryOut,actualRemainder:known?diffMoney(diffMoney(actualIncome,actualExpense),actualAlloc):null,effectiveIncome,provisional,available,outlook,forecastIncome,remainingExpense,remainingAllocation,rows:visibleRows,transfers,readAt:Date.now()}};
 }
 export function yearCategory(plan,actual,journal,month,name,priorSalary=null,alertRows=null){
   const d=yearDashboard(plan,actual,journal,month,undefined,priorSalary,alertRows), c=d.categories.find(x=>x.name===name);
