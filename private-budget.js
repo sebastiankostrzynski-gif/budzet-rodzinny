@@ -5321,11 +5321,11 @@
       const request=async target=>{const response=await fetch(target,{headers:{Authorization:'Bearer '+issued},cache:'no-store',credentials:'omit',redirect:'error'});if(!response.ok)throw Error('Nie udało się odczytać prywatnego budżetu.');return response.json();};
       const moduleFlight=import('./budget-year-plan.js');
       const initial=await request('https://sheets.googleapis.com/v4/spreadsheets/'+testFileId+'/values:batchGet?'+query).catch(()=>null);
-      const {showYearPlan,showYearQueue,monthOfPlan,yearDecisionRows,yearChoices,canRequestYear,alertEvidence,validYearRequest,yearDashboard,yearCategory,archiveDashboard,archiveCategory,decemberClose,legacyQueueHistory,queueModel,yearReconciliation,yearQueueBadge}=await moduleFlight;
+      const {showYearPlan,showYearQueue,monthOfPlan,yearDecisionRows,yearChoices,canRequestYear,alertEvidence,validYearRequest,yearDashboard,yearCategory,archiveDashboard,archiveCategory,decemberClose,legacyQueueHistory,queueModel,yearReconciliation,yearQueueBadge,merchantDescription,alertMerchantIndex}=await moduleFlight;
       const batch=Array.isArray(initial?.valueRanges)&&initial.valueRanges.length===8?initial.valueRanges:null;
       const data=batch?.[0]?.values?{values:batch[0].values}:await request(url);
       monthOfPlan(data.values,period.year,period.month);
-      let executionRows=batch?.[1]?.values||null,alertRows=batch?.[2]?.values||null,journalRows=batch?.[3]?.values||null,archivePlan=batch?.[4]?.values||null,archiveActual=batch?.[5]?.values||null,decisionRows=batch?.[7]?.values||null,priorSalary=null,legacyReviews=[],legacyHistory=[],reconciliation=null;
+      let executionRows=batch?.[1]?.values||null,alertRows=batch?.[2]?.values||null,journalRows=batch?.[3]?.values||null,archivePlan=batch?.[4]?.values||null,archiveActual=batch?.[5]?.values||null,decisionRows=batch?.[7]?.values||null,priorSalary=null,legacyReviews=[],legacyHistory=[],merchantDescriptions=new Map(),reconciliation=null;
       const salary=batch?.[6]?.values||[],v=salary[2]?.[0];
       if(r2Day(salary[0]?.[0]).slice(0,7)==='2026-12'&&Number.isFinite(v)&&v>0&&Math.round(v*100)===Math.round(Number(archiveActual?.[4]?.[13])*100))priorSalary=Math.round(v*100)/100;
 
@@ -5342,9 +5342,9 @@
         requireSheetSession(issued);
         const history=legacyQueueHistory(vals[1].values,vals[2].values,vals[3].values);
         const historyIds=new Set(history.map(x=>x.id));
-        const notices=new Map((vals[4].values||[]).slice(1).map(r=>[String(r[0]),r]));
-        const reviews=(snapshot.bridge?.openCardReviews||[]).filter(r=>!historyIds.has(r.gmailMessageId)).map(r=>({...r,description:notices.get(r.gmailMessageId)?.[11]||r.description||'Zakup kartą'}));
-        return {history,reviews,registry:vals[4].values||null};
+        const descriptions=alertMerchantIndex(vals[4].values);
+        const reviews=(snapshot.bridge?.openCardReviews||[]).filter(r=>!historyIds.has(r.gmailMessageId)).map(r=>({...r,description:merchantDescription(descriptions.get(r.gmailMessageId),r.description)||'Zakup kartą'}));
+        return {history,reviews,descriptions,registry:vals[4].values||null};
       }
       async function readYearControls(signal){
         const query=new URLSearchParams({valueRenderOption:"UNFORMATTED_VALUE"});
@@ -5395,7 +5395,7 @@
             const [plan,execution,alerts,journal,ap,aa,salary,decisions]=rows.map(x=>x.values);
             const v=salary[2]?.[0];
             const previousSalary=r2Day(salary[0]?.[0]).slice(0,7)==='2026-12'&&Number.isFinite(v)&&v>0&&Math.round(v*100)===Math.round(Number(aa?.[4]?.[13])*100)?Math.round(v*100)/100:null;
-            const nextQueue=queueModel(alerts,{journal,decisions,legacyHistory:legacy?.history||legacyHistory,legacyReviews:legacy?.reviews||legacyReviews});
+            const nextQueue=queueModel(alerts,{journal,decisions,legacyHistory:legacy?.history||legacyHistory,legacyReviews:legacy?.reviews||legacyReviews,merchantDescriptions:legacy?.descriptions||merchantDescriptions});
             if(!nextQueue.known)throw Error('Niepełny odczyt dziennika lub kolejki.');
             for(let m=1;m<=12;m++)monthOfPlan(plan,2027,m);
             // A real accounting discrepancy must be visible, not freeze the queue.
@@ -5404,7 +5404,7 @@
             requireSheetSession(issued);
             if(!gate.hidden||window.budgetViewerRole!==role||window.budgetYearFallback!==fallback)throw Error('Sesja zmieniła się.');
             data.values=plan;executionRows=execution;alertRows=alerts;journalRows=journal;archivePlan=ap;archiveActual=aa;priorSalary=previousSalary;decisionRows=decisions;
-            yearLegacyReady=!!legacy; if(legacy){legacyHistory=legacy.history;legacyReviews=legacy.reviews;}
+            yearLegacyReady=!!legacy; if(legacy){legacyHistory=legacy.history;legacyReviews=legacy.reviews;merchantDescriptions=legacy.descriptions;}
             reconciliation=null;
             if(controls&&legacy?.registry)try{reconciliation=yearReconciliation(controls.opening,journal,legacy.registry,alerts,controls.bank,controls.cycle,controls.raw,legacy.reviews);}catch(_){}
             yearReadAt=Date.now();fallback.priorSalary=priorSalary;
@@ -5475,7 +5475,7 @@
         archiveCategory:(month,name)=>archiveCategory(archivePlan,archiveActual,month,name),
         refresh: refreshYearSnapshot, refreshCount:refreshYearCount,
         renderQueue: host => {
-          const opts=()=>({planRows:data.values,decisions:decisionRows,journal:journalRows,legacyReviews,legacyHistory,reconciliation,submit:role==='owner'&&yearLegacyReady?submitYearDecision:null,openTradeInterest:role==='owner'?()=>{if(issued!==token||!sessionValid()||window.budgetViewerRole!=='owner')return;openInterestForm(message=>{const note=document.createElement('p');note.setAttribute('role','status');note.textContent=message;host.prepend(note);refreshYearSnapshot().catch(()=>{});},'TRRazem');}:null});
+          const opts=()=>({planRows:data.values,decisions:decisionRows,journal:journalRows,legacyReviews,legacyHistory,merchantDescriptions,reconciliation,submit:role==='owner'&&yearLegacyReady?submitYearDecision:null,openTradeInterest:role==='owner'?()=>{if(issued!==token||!sessionValid()||window.budgetViewerRole!=='owner')return;openInterestForm(message=>{const note=document.createElement('p');note.setAttribute('role','status');note.textContent=message;host.prepend(note);refreshYearSnapshot().catch(()=>{});},'TRRazem');}:null});
           const retry=async()=>{await refreshYearSnapshot();return {alerts:alertRows,options:opts()};};
           const loading=document.createElement('section');loading.className='assignment-wrap';loading.textContent='Wczytuję kolejkę i historię…';host.replaceChildren(loading);
           const render=()=>{

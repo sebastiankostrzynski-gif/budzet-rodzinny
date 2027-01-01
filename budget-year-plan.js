@@ -62,6 +62,29 @@ function isoDay(v){
   if(typeof v!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(v))return null;
   const t=Date.parse(v+'T00:00:00Z');return Number.isFinite(t)&&new Date(t).toISOString().slice(0,10)===v?v:null;
 }
+// The presentation label is separate from the bank evidence used for reconciliation.
+export function merchantDescription(...candidates){
+  for(const candidate of candidates){
+    const value=String(candidate??'').trim().replace(/\s+/g,' ');
+    if(!value||/^(?:alert bankowy|alert|zakup kartą|płatność kartą|operacja bankowa|brak opisu)(?:\s*·\s*R[1-5])?$/i.test(value))continue;
+    if(/^(?:LIDL)(?:\s+\d+)?$/i.test(value))return 'Lidl';
+    if(/^(?:JMP\s*S\.?\s*A\.?|JERONIMO\s+MARTINS(?:\s+POLSKA)?(?:\s+S\.?\s*A\.?)?|BIEDRONKA)(?:\s+\d+)?$/i.test(value))return 'Biedronka';
+    return value;
+  }
+  return '';
+}
+export function alertMerchantIndex(rows){
+  const found=new Map(), conflicts=new Set();
+  for(const row of rows||[]){
+    const id=String(row?.[0]||''), label=merchantDescription(row?.[11]);
+    if(!/^[a-f0-9]{12,32}$/.test(id)||!label||conflicts.has(id))continue;
+    if(found.has(id)&&found.get(id)!==label){found.delete(id);conflicts.add(id);}
+    else found.set(id,label);
+  }
+  return found;
+}
+const queueAccountLabel=account=>({R1:'Karta kredytowa',R2:'Konto główne',R3:'Select',R4:'Konto oszczędnościowe',R5:'Erste Multi oszczędnościowe'}[account]||account);
+const queueDescription=e=>e.displayDescription||merchantDescription(e.description)||(e.account==='R1'?'Płatność kartą – sklep nieustalony':'Operacja bankowa – brak opisu');
 export function alertEvidence(rows){
   if(!Array.isArray(rows))return null;
   const h=rows.findIndex(r=>r?.[0]==='ID Gmail'&&r?.[17]==='Data księgowania z maila');if(h<0)return null;
@@ -381,11 +404,12 @@ export function queueModel(alertRows,options={}){
   const legacyIds=new Set((options.legacyHistory||[]).map(r=>r.id));
   const live=(events||[]).filter(e=>!used.has(e.id)&&!legacyIds.has(e.id));
   const pending=[],review=[],history=[];
+  const sourceDescriptions=options.merchantDescriptions;
   const selected=new Set();
   for(const e of live){
     const request=(decisions||[]).some(r=>String(r[0])===e.id||String(r[10]||'').includes('"peer":"'+e.id+'"'));
     const direction=e.direction==='CRDT'?'income':'expense';
-    const item={...e,directionUI:direction};
+    const item={...e,directionUI:direction,displayDescription:e.conflict?'':merchantDescription(e.description,sourceDescriptions?.get(e.id))};
     selected.add(e.id);
     // Without an authoritative read of both journals/decisions no new assignment.
     if(!request&&knownJournal&&decisions!==null&&canRequestYear(e))pending.push(item);
@@ -396,7 +420,7 @@ export function queueModel(alertRows,options={}){
     if(!id||selected.has(id)||used.has(id)||legacyIds.has(id))continue;
     selected.add(id);
     review.push({id,date:isoDay(r.date),directionUI:'expense',account:'R1',currency:'PLN',cents:r.amountCents,
-      description:r.description||'Zakup kartą',status:'Autoryzacja karty z 2026 · do rozliczenia',legacy:true});
+      description:r.description||'Zakup kartą',displayDescription:merchantDescription(r.description,sourceDescriptions?.get(id)),status:'Autoryzacja karty z 2026 · do rozliczenia',legacy:true});
   }
   const byOperation=new Map();
   for(const r of posted||[]){
@@ -501,7 +525,7 @@ export function showYearQueue(alertRows,onRetry,host,onBudget,options={}){
   n.append(top,refreshStatus,control,kindTabs,tabs,search,status,body,manual);
   function renderCard(e,mode){
     const card=make('article',undefined,'y-alert phone-expense');
-    const title=make('strong',e.description+' · '+e.account);
+    const title=make('strong',queueDescription(e)+' · '+queueAccountLabel(e.account));
     card.append(title,make('b',e.cents===null?'—':hidden?'•••':e.currency==='PLN'?money.format(e.cents/100):(e.cents/100).toLocaleString('pl-PL')+' '+e.currency));
     const date=e.date?e.date+(e.date<'2027-01-01'?' · rozliczenie 2026':''):'Brak daty księgowania w mailu';
     card.append(make('small',date,'y-meta'));
@@ -525,7 +549,7 @@ export function showYearQueue(alertRows,onRetry,host,onBudget,options={}){
     body.replaceChildren();manual.replaceChildren();status.textContent=tab==='history'?'Potwierdzone pozycje z odczytanych rejestrów (2026 i 2027).':'Nowe i zaległe operacje z maili.';
     search.hidden=tab!=='history';
     if(tab==='history'){
-      const filtered=past.filter(e=>[e.description,e.account,e.category,e.date,Number.isFinite(e.cents)?money.format(e.cents/100):''].join(' ').toLocaleLowerCase('pl').includes(query.toLocaleLowerCase('pl')));
+      const filtered=past.filter(e=>[queueDescription(e),queueAccountLabel(e.account),e.description,e.account,e.category,e.date,Number.isFinite(e.cents)?money.format(e.cents/100):''].join(' ').toLocaleLowerCase('pl').includes(query.toLocaleLowerCase('pl')));
       if(!filtered.length)body.append(make('p','Brak potwierdzonych pozycji w odczytanych rejestrach.'));
       filtered.slice(0,historyLimit).forEach(e=>body.append(renderCard(e,'history')));
       if(filtered.length>historyLimit){const more=make('button','Pokaż kolejne pozycje ('+(filtered.length-historyLimit)+')');more.type='button';more.onclick=()=>{historyLimit+=50;toggle();};body.append(more);}return;

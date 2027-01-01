@@ -9,35 +9,8 @@
   <link rel="preload" as="style" href="./finance-ui.css">
   <link rel="preload" as="script" href="./budget-plan.js">
   <link rel="preload" as="script" href="./private-budget.js">
-  <link rel="manifest" href="./manifest-santa-2026.webmanifest">
-  <link rel="apple-touch-icon" sizes="180x180" href="./icons/wallet-santa-2026-180.png">
-  <script id="seasonal-wallet">
-    (() => {
-      // One holiday season, midnight in Warsaw. Also handle a cached or suspended page.
-      const start = Date.parse('2026-12-12T00:00:00+01:00');
-      const end = Date.parse('2027-01-07T00:00:00+01:00');
-      const manifest = document.querySelector('link[rel="manifest"]');
-      const icon = document.querySelector('link[rel="apple-touch-icon"]');
-      let timer;
-      function updateIcon() {
-        clearTimeout(timer);
-        const now = Date.now();
-        const suffix = now >= start && now < end ? '-santa-2026' : '';
-        const href = './icons/wallet' + suffix + '-180.png';
-        if (icon.getAttribute('href') !== href) {
-          icon.href = href;
-          manifest.href = './manifest' + suffix + '.webmanifest';
-        }
-        if (now < end) {
-          const next = now < start ? start : end;
-          timer = setTimeout(updateIcon, Math.min(next - now, 2147483647));
-        }
-      }
-      updateIcon();
-      window.addEventListener('pageshow', updateIcon);
-      document.addEventListener('visibilitychange', updateIcon);
-    })();
-  </script>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="apple-touch-icon" sizes="180x180" href="./icons/wallet-private-2027-180.png">
   <script id="budget-start-theme">
     (() => {
       // Only the launch/auth screen changes at Warsaw midnight; never touch access or data.
@@ -59,14 +32,14 @@
     })();
   </script>
   <meta name="theme-color" content="#064631">
-  <meta name="apple-mobile-web-app-title" content="Budżet 2026">
+  <meta name="apple-mobile-web-app-title" content="Budżet 2027">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-capable" content="yes">
 
   <meta name="viewport"
         content="width=device-width, initial-scale=1.0">
 
-  <title>Budżet 2026</title>
+  <title>Budżet 2027</title>
 
 
   <style>

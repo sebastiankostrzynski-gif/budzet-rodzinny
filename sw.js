@@ -1,4 +1,4 @@
-const SHELL_CACHE = 'budzet-rodzinny-shell-fast-v81';
+const SHELL_CACHE = 'budzet-rodzinny-shell-fast-v83';
 const RUNTIME_CACHE = 'budzet-rodzinny-runtime-v8';
 
 const APP_SHELL = [
@@ -16,12 +16,9 @@ const APP_SHELL = [
   './queue-transport.js',
   './manifest.webmanifest',
   './manifest-santa-2026.webmanifest',
-  './icons/wallet-santa-2026-192.png',
-  './icons/wallet-santa-2026-512.png',
-  './icons/wallet-santa-2026-180.png',
-  './icons/wallet-192.png',
-  './icons/wallet-512.png',
-  './icons/wallet-180.png'
+  './icons/wallet-private-2027-192.png',
+  './icons/wallet-private-2027-512.png',
+  './icons/wallet-private-2027-180.png'
 ];
 
 self.addEventListener('install', event => {
