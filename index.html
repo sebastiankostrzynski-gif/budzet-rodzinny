@@ -3589,6 +3589,7 @@ const budgetDisk = (() => {
       const limit=getCurrentYearMonth();
       if(targetIndex<monthToIndex(MIN_YEAR,MIN_MONTH)||targetIndex>monthToIndex(limit.year,limit.month))return;
       let year=Math.floor(targetIndex/12),month=targetIndex%12+1;
+      if (window.budgetYearFallback && year!==2026) { drawBudgetYearFallback_(); return; }
 
       const cached = getCachedMonth(year, month);
 
@@ -3747,7 +3748,25 @@ function formatHistoryValue(value) {
 
     let dashboardRequestToken_ = 0;
 
+    function drawBudgetYearFallback_() {
+      const fallback=window.budgetYearFallback;
+      if (!fallback) return false;
+      fallback.archive=false;
+      ++dashboardRequestToken_;
+      selectedYear=fallback.period.year; selectedMonth=fallback.period.month;
+      dashboardData=null; isMonthLoading=false;
+      cleanupDetailSticky_();
+      const host=document.getElementById('app'); host.classList.remove('month-refreshing');
+      fallback.render(host,()=>{fallback.archive=true; loadDashboard(2026,12);});
+      notifyPwaReady_('dashboard');
+      return true;
+    }
+
     function loadDashboard(year, month, options) {
+      if (window.budgetYearFallback && (!window.budgetYearFallback.archive || Number(year ?? selectedYear)!==2026)) {
+        if (activeView_==='dashboard') drawBudgetYearFallback_();
+        return;
+      }
 
       const requestToken = ++dashboardRequestToken_;
       const isInitialLoad = !dashboardData;
@@ -3804,6 +3823,9 @@ function formatHistoryValue(value) {
         selectedMonth,
         function(data) {
           if (requestToken !== dashboardRequestToken_) return;
+          if (window.budgetYearFallback && (Number(data?.year)!==2026 || Number(data?.monthNumber)!==selectedMonth)) {
+            drawBudgetYearFallback_(); return;
+          }
           if (!selectedYear || !selectedMonth) {
             selectedYear = Number(data.year);
             selectedMonth = Number(data.monthNumber);
@@ -4473,7 +4495,7 @@ const bigDec = (() => {
 
     function renderDashboard(data) {
       if (activeView_ !== 'dashboard') return;
-
+      if (window.budgetYearFallback && (!window.budgetYearFallback.archive || Number(data?.year)!==2026)) return;
 
       cleanupDetailSticky_();
 
@@ -4919,6 +4941,10 @@ const bigDec = (() => {
 
       `;
 
+      if (window.budgetYearFallback) {
+        const back=document.createElement('button'); back.type='button'; back.className='back-button';
+        back.textContent='Wróć do planu 2027'; back.onclick=()=>drawBudgetYearFallback_(); app.prepend(back);
+      }
       // Restore disclosure state. budgetDisk backs up data, not HTML or CSS.
       const outlookNode=app.querySelector('#month-outlook');if(outlookNode)outlookNode.open=outlookWasOpen;
       if(window.budgetPlanApi)BudgetPlan.mount(app.querySelector('#surplus-plan'),data,window.budgetPlanApi);
@@ -5977,7 +6003,9 @@ function toggleHolidayTrips() {
       setBudgetTab_('budget');
       activeView_ = 'dashboard';
       activeCategory_ = null;
-
+      if (window.budgetYearFallback && !(returning && window.budgetYearFallback.archive && dashboardData)) {
+        drawBudgetYearFallback_(); return;
+      }
 
       if (dashboardData) {
 
@@ -6138,6 +6166,7 @@ function toggleHolidayTrips() {
     // Saved dashboards also render category and income controls declared later in this script.
     queueMicrotask(() => {
       budgetDisk.migrateLocal();
+      if (window.budgetYearFallback) { showMainDashboard(); return; }
       const localRestored_ = tryRestoreStartupCaches_(window.budgetOpeningDashboard);
       delete window.budgetOpeningDashboard;
       // Cache Storage is a local fallback, not a network dependency.
