@@ -1242,7 +1242,7 @@
     if (window.budgetViewerRole!=='owner' || typeof savingsGroup_==='undefined' ||
         activeView_!=='savings' || savingsGroup_!=='investments') return;
     const hero=document.querySelector('#app .savings-hero');
-    if (!hero || hero.querySelector('[data-portfolio-edit]')) return;
+    if (!hero || hero.dataset.savingsOpening==='true' || hero.querySelector('[data-portfolio-edit]')) return;
     const button=document.createElement('button');
     button.type='button';button.dataset.portfolioEdit=''; button.className='back-button';
     button.style.cssText='display:block;margin-top:16px;background:#fff;color:#25473b;padding:9px 16px;border-radius:20px';
@@ -1360,7 +1360,7 @@
   }
   function mountSavingsAssetsV1(){
     if(window.budgetViewerRole!=='owner'||typeof savingsGroup_==='undefined'||activeView_!=='savings'||!['children','retirement'].includes(savingsGroup_))return;
-    const hero=document.querySelector('#app .savings-hero');if(!hero||hero.querySelector('[data-savings-edit]'))return;
+    const hero=document.querySelector('#app .savings-hero');if(!hero||hero.dataset.savingsOpening==='true'||hero.querySelector('[data-savings-edit]'))return;
     const button=document.createElement('button');button.type='button';button.className='back-button';button.dataset.savingsEdit='';button.textContent=savingsGroup_==='children'?'Zaktualizuj wycenę dzieci':'Zaktualizuj wycenę emerytalną';button.style.cssText='display:block;margin-top:16px;background:white;color:#25473b';button.onclick=()=>openSavingsAssetV1(savingsGroup_,savingsPeriod_);hero.append(button);
   }
   new MutationObserver(mountSavingsAssetsV1).observe(document.getElementById('app'),{childList:true});
