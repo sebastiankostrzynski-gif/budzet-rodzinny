@@ -278,9 +278,11 @@
   const revolutApi = {request:portfolioRequest, cells:creditCells, replace:creditReplace, cents:portfolioCents,
     values:name=>queueSheets(encodeURIComponent(name)+'?valueRenderOption=UNFORMATTED_VALUE')};
 
-  async function openInterestForm(onSaved,onlyAccount=null) {
-    const dialog=document.createElement('dialog');
-    dialog.className='fx-dialog';
+  async function openInterestForm(onSaved,onlyAccount=null,mount=null,onClose=null) {
+    // The 2027 queue uses a native inline disclosure, not a second modal.
+    const dialog=document.createElement(mount?'div':'dialog');
+    dialog.className=mount?'fx-dialog tr-interest-inline':'fx-dialog';
+    const closeForm=()=>{if(mount){dialog.remove();onClose?.();}else dialog.close();};
     const interestTitle=onlyAccount==='TRRazem'?'Odsetki TR – Sebastian i tata':onlyAccount==='TREwa'?'Odsetki TR – Ewa':'Odsetki od oszczędności';
     dialog.setAttribute('aria-label',interestTitle);
     dialog.innerHTML=`<form>
@@ -301,47 +303,51 @@
     const form=dialog.querySelector('form'), {month,account,entryMode,amount,gross,tax}=form.elements;
     const save=form.querySelector('[type=submit]'), status=form.querySelector('[role=status]');
     const result=form.querySelector('[data-result]'), preview=form.querySelector('[data-split]');
-    form.querySelector('[data-close]').onclick=()=>dialog.close();
-    dialog.onclose=()=>dialog.remove();
-    document.body.append(dialog);
-    dialog.showModal();
+    form.querySelector('[data-close]').onclick=()=>{if(form.getAttribute('aria-busy')!=='true')closeForm();};
+    if(mount){mount.replaceChildren(dialog);}else{dialog.onclose=()=>dialog.remove();document.body.append(dialog);dialog.showModal();}
     status.textContent='Wczytywanie rachunków…';
+    for(const field of [month,account,entryMode,amount,gross,tax])field.disabled=true;
     const labels={Erste:'Erste – konto oszczędnościowe',Julka:'Konto Julki',TRRazem:'Trade Republic – Sebastian i tata',TREwa:'Trade Republic – Ewa'};
     const splitTab='Podział odsetek TR';
     const money=new Intl.NumberFormat('pl-PL',{style:'currency',currency:'PLN'});
     try {
-      const metadata=await portfolioRequest('?fields=namedRanges(name,range),sheets(properties(title,sheetId))');
-      const tabs=new Map(metadata.sheets.map(s=>[s.properties.title,s.properties.sheetId]));
       const slots=[];
-      for(const {name,range} of metadata.namedRanges||[]){
-        const match=/^OdsetkiNetto_(Erste|Julka|TRRazem)_(\d{4})_(0[1-9]|1[0-2])$/.exec(name);
-        if(!match||(onlyAccount&&match[1]!==onlyAccount))continue;
-        const split=match[1]==='TRRazem';
-        if(range.sheetId!==tabs.get(split?splitTab:'Lokaty i obligacje kr'))continue;
-        const row=range.startRowIndex+1;
-        slots.push({name,range,key:match[2]+'-'+match[3],account:match[1],split,
-          read:split?creditQuote(splitTab)+'!B'+row+':F'+row:name});
+      let sheets;
+      if(mount){
+        // One small read: render immediately, then confirm period, exact tab,
+        // headers, current amount and allocation preview in a single response.
+        if(!['TRRazem','TREwa'].includes(onlyAccount))throw Error('Nieprawidłowy rachunek.');
+        sheets=await creditCells([creditQuote(splitTab)+'!A1:G3']);
+        const sheet=sheets.find(s=>s.properties.title===splitTab&&s.properties.sheetId===1638452912);
+        const rows=sheet?.data?.find(g=>!(g.startRow||0)&&!(g.startColumn||0))?.rowData;
+        const cell=(r,c)=>rows?.[r]?.values?.[c]?.effectiveValue;
+        if(r2Day(cell(2,0)?.numberValue)!=='2026-12-01'||cell(0,1)?.stringValue!=='Odsetki netto łącznie (zł)'||
+           cell(0,6)?.stringValue!=='Odsetki netto · TR Ewa (zł)')throw Error('Nie potwierdzono pól odsetek za grudzień 2026.');
+        const split=onlyAccount==='TRRazem',col=split?1:6;
+        slots.push({name:onlyAccount+'_2026_12',range:{sheetId:1638452912,startRowIndex:2,endRowIndex:3,startColumnIndex:col,endColumnIndex:col+1},
+          key:'2026-12',account:onlyAccount,split,read:creditQuote(splitTab)+(split?'!B3:F3':'!G3')});
+      }else{
+        const metadata=await portfolioRequest('?fields=namedRanges(name,range),sheets(properties(title,sheetId))');
+        const tabs=new Map(metadata.sheets.map(s=>[s.properties.title,s.properties.sheetId]));
+        for(const {name,range} of metadata.namedRanges||[]){
+          const match=/^OdsetkiNetto_(Erste|Julka|TRRazem)_(\d{4})_(0[1-9]|1[0-2])$/.exec(name);
+          if(!match||(onlyAccount&&match[1]!==onlyAccount))continue;
+          const split=match[1]==='TRRazem';
+          if(range.sheetId!==tabs.get(split?splitTab:'Lokaty i obligacje kr'))continue;
+          const row=range.startRowIndex+1;
+          slots.push({name,range,key:match[2]+'-'+match[3],account:match[1],split,
+            read:split?creditQuote(splitTab)+'!B'+row+':F'+row:name});
+        }
+        if(!slots.length)throw Error('Brak przygotowanego miesiąca do zapisu odsetek.');
+        sheets=await creditCells(slots.map(s=>s.read));
       }
-      if(onlyAccount==='TRRazem'&&!slots.some(s=>s.key==='2026-12'&&s.account==='TRRazem')&&tabs.has(splitTab)){
-        slots.push({name:'TRRazem_2026_12',range:{sheetId:tabs.get(splitTab),startRowIndex:2,endRowIndex:3,startColumnIndex:1,endColumnIndex:2},key:'2026-12',account:'TRRazem',split:true,read:creditQuote(splitTab)+'!B3:F3'});
-      }
-      if(onlyAccount==='TREwa'&&tabs.has(splitTab)){
-        const proof=await creditCells([creditQuote(splitTab)+'!G1',creditQuote(splitTab)+'!A3']);
-        const sheet=proof.find(s=>s.properties.sheetId===tabs.get(splitTab));
-        const cell=(row,col)=>sheet?.data.find(g=>(g.startRow||0)===row-1&&(g.startColumn||0)===col-1)?.rowData?.[0]?.values?.[0];
-        if(cell(1,7)?.effectiveValue?.stringValue!=='Odsetki netto · TR Ewa (zł)'||
-           r2Day(cell(3,1)?.effectiveValue?.numberValue)!=='2026-12-01')
-          throw Error('Nie potwierdzono oddzielnego pola odsetek Ewy za grudzień.');
-        slots.push({name:'TREwa_2026_12',range:{sheetId:tabs.get(splitTab),startRowIndex:2,endRowIndex:3,startColumnIndex:6,endColumnIndex:7},
-          key:'2026-12',account:'TREwa',split:false,read:creditQuote(splitTab)+'!G3'});
-      }
-      if(!slots.length)throw Error('Brak przygotowanego miesiąca do zapisu odsetek.');
-      const sheets=await creditCells(slots.map(s=>s.read));
       function valuesFor(slot,sheets){
-        const sheet=sheets.find(s=>s.properties.sheetId===slot.range.sheetId);
-        const grid=sheet?.data.find(g=>(g.startRow||0)===slot.range.startRowIndex &&
-          (g.startColumn||0)===slot.range.startColumnIndex);
-        return grid?.rowData?.[0]?.values||[];
+        const sheet=sheets.find(s=>s.properties.sheetId===slot.range.sheetId),r=slot.range.startRowIndex,c=slot.range.startColumnIndex;
+        for(const grid of sheet?.data||[]){
+          const row=grid.rowData?.[r-(grid.startRow||0)],offset=c-(grid.startColumn||0);
+          if(offset>=0&&row?.values?.[offset])return row.values.slice(offset,offset+(slot.split?5:1));
+        }
+        return [];
       }
       for(const slot of slots){
         const [input,base,due]=valuesFor(slot,sheets);
@@ -426,7 +432,7 @@
       account.onchange=showAmount;
       entryMode.onchange=refresh;
       for(const field of [amount,gross,tax])field.oninput=refresh;
-      month.onchange();
+      month.disabled=account.disabled=false;month.onchange();
       form.onsubmit=async event=>{
         event.preventDefault();
         if(save.disabled)return;
@@ -435,7 +441,11 @@
         const next='='+cents+'/100';
         for(const control of [save,month,account,entryMode,amount,gross,tax])control.disabled=true;
         try{
-          if(next!==slot.formula)await creditReplace(slot.range,slot.formula,next);
+          form.setAttribute('aria-busy','true');
+          if(next!==slot.formula){
+            if(mount)await writeDecemberTradeInterest(slot.account,slot.range,slot.formula,next);
+            else await creditReplace(slot.range,slot.formula,next);
+          }
           const [input,,,father,owner]=valuesFor(slot,await creditCells([slot.read]));
           if(input?.userEnteredValue?.formulaValue!==next)throw Error('Kwota w arkuszu zmieniła się. Otwórz formularz ponownie.');
           let message='Zapisano odsetki netto · '+money.format(cents/100)+' · '+labels[slot.account]+' · '+slot.key;
@@ -472,12 +482,12 @@
             message+=confirmed?' · Salda 31.12.2026 i 01.01.2027 potwierdzone.':' · Kwota zapisana; trwa uzgadnianie sald zamknięcia i otwarcia. Nie zapisuj ponownie.';
           }
           onSaved(message);
-          dialog.close();
+          closeForm();
         }catch(error){
           month.disabled=account.disabled=entryMode.disabled=false;
           refresh();
-          status.textContent=error.message;
-        }
+          status.textContent=error.message||'Nie udało się potwierdzić zapisu. Otwórz formularz ponownie.';
+        }finally{form.removeAttribute('aria-busy');}
       };
     }catch(error){status.textContent=error.message;}
   }
@@ -1034,10 +1044,52 @@
       url==='https://sheets.googleapis.com/v4/spreadsheets/'+testFileId+'/values/'+queueRange('A2:D')+':append?valueInputOption=RAW&insertDataOption=INSERT_ROWS' &&
       options.method==='POST' && options.body===JSON.stringify({values:[['ASSIGN_V1',job.id,JSON.stringify(job.request)]]});
   }
+  // A single, owner-confirmed compare-and-replace of December 2026 interest.
+  // Never unlock general archive/2027 writes. The verified TEST tab has fixed ID,
+  // and only the B3 (combined) and G3 (Ewa) input cells may be changed.
+  function decemberTradeInterestRequest(account,range,from,to){
+    const col=account==='TRRazem'?1:account==='TREwa'?6:-1;
+    const validFormula=f=>typeof f==='string'&&/^=\d+\/100$/.test(f)&&Number.isSafeInteger(Number(f.slice(1,-4)));
+    const expected={sheetId:1638452912,startRowIndex:2,endRowIndex:3,startColumnIndex:col,endColumnIndex:col+1};
+    if(col<0||!range||Object.keys(range).length!==5||Object.entries(expected).some(([k,v])=>range[k]!==v)||
+       !validFormula(from)||!validFormula(to)||from===to)return null;
+    return {method:'POST',body:JSON.stringify({requests:[{findReplace:{range:expected,find:from,replacement:to,matchCase:true,includeFormulas:true,matchEntireCell:true}}]})};
+  }
+  function decemberTradeInterestWrite(url,options,permit){
+    if(!permit||window.budgetViewerRole!=='owner'||!gate.hidden||!window.budgetYearFallback||permit.session!==token||!sessionValid())return false;
+    const req=decemberTradeInterestRequest(permit.account,permit.range,permit.from,permit.to);
+    return !!req&&url==='https://sheets.googleapis.com/v4/spreadsheets/'+testFileId+':batchUpdate'&&options.method===req.method&&options.body===req.body;
+  }
+  async function writeDecemberTradeInterest(account,range,from,to){
+    const req=decemberTradeInterestRequest(account,range,from,to);
+    if(!req||window.budgetViewerRole!=='owner'||!gate.hidden||!window.budgetYearFallback||!sessionValid())throw Error('Zaloguj się jako właściciel i otwórz formularz ponownie.');
+    const issued=token,permit={account,range,from,to,session:issued},url='https://sheets.googleapis.com/v4/spreadsheets/'+testFileId+':batchUpdate';
+    // Confirm the live month and both input headers before granting this narrow write.
+    const cells=await creditCells(["'Podział odsetek TR'!A1:G3"]);
+    const tab=cells.find(x=>x.properties.title==='Podział odsetek TR'&&x.properties.sheetId===1638452912);
+    const rows=tab?.data?.find(g=>!(g.startRow||0)&&!(g.startColumn||0))?.rowData;
+    const read=(r,c)=>rows?.[r]?.values?.[c];
+    if(r2Day(read(2,0)?.effectiveValue?.numberValue)!=='2026-12-01'||
+       read(0,1)?.effectiveValue?.stringValue!=='Odsetki netto łącznie (zł)'||
+       read(0,6)?.effectiveValue?.stringValue!=='Odsetki netto · TR Ewa (zł)')throw Error('Układ odsetek w arkuszu uległ zmianie.');
+    const actual=read(2,range.startColumnIndex)?.userEnteredValue?.formulaValue;
+    if(actual===to)return true;
+    if(actual!==from)throw Error('Kwota w arkuszu zmieniła się. Otwórz formularz ponownie.');
+    requireSheetSession(issued);
+    if(!decemberTradeInterestWrite(url,req,permit))throw Error('Sesja zmieniła się. Otwórz formularz ponownie.');
+    // No retries of mutations; read-and-verify below even after a lost response.
+    let response,failed=false;
+    try{response=await sheetRequest(url,req,null,permit);}catch{failed=true;}
+    if(response?.replies?.[0]?.findReplace?.occurrencesChanged===1)return true;
+    const rec=await creditCells(["'Podział odsetek TR'!"+(account==='TREwa'?'G3':'B3')]);
+    const cell=rec.find(x=>x.properties.sheetId===1638452912)?.data.find(g=>g.startRow===2&&g.startColumn===range.startColumnIndex)?.rowData?.[0]?.values?.[0];
+    if(cell?.userEnteredValue?.formulaValue===to)return true;
+    throw Error(failed?'Nie potwierdzono zapisu. Otwórz formularz ponownie przed następną próbą.':'Kwota w arkuszu zmieniła się. Otwórz formularz ponownie.');
+  }
   let sheetCooldownSession='',sheetCooldownUntil=0;
-  async function sheetRequest(url,options={},legacyJob=null){
+  async function sheetRequest(url,options={},legacyJob=null,interestPermit=null){
     const issued=token,read=!options.method||options.method==='GET';
-    if (window.budgetYearFallback && !read && !(legacyJob&&legacyAssignmentWrite(url,options,legacyJob))) throw Error('Zapis wstrzymany: wykonanie 2027 nie jest potwierdzone.');
+    if (window.budgetYearFallback && !read && !(legacyJob&&legacyAssignmentWrite(url,options,legacyJob)) && !(interestPermit&&decemberTradeInterestWrite(url,options,interestPermit))) throw Error('Zapis wstrzymany: wykonanie 2027 nie jest potwierdzone.');
     requireSheetSession(issued);
     for(let attempt=0;;attempt++){
       requireSheetSession(issued);
@@ -5670,7 +5722,7 @@
           else refreshYearSnapshot().catch(()=>{});
         },
         renderQueue: host => {
-          const opts=()=>({planRows:data.values,decisions:decisionRows,journal:journalRows,legacyReviews,legacyHistory,legacyActive,legacyReady:yearLegacyReady,merchantDescriptions,reconciliation,renderLegacyAssignment:role==='owner'&&yearLegacyReady?renderLegacyAssignment:null,submit:role==='owner'&&yearLegacyReady?submitYearDecision:null,openTradeInterest:role==='owner'?account=>{if(issued!==token||!sessionValid()||window.budgetViewerRole!=='owner'||!['TRRazem','TREwa'].includes(account))return;openInterestForm(message=>{const note=document.createElement('p');note.setAttribute('role','status');note.textContent=message;host.prepend(note);window.dispatchEvent(new Event('budget-assignment-saved'));refreshYearSnapshot().catch(()=>{}).then(()=>refreshArchiveSnapshot().catch(()=>{}));},account);}:null});
+          const opts=()=>({planRows:data.values,decisions:decisionRows,journal:journalRows,legacyReviews,legacyHistory,legacyActive,legacyReady:yearLegacyReady,merchantDescriptions,reconciliation,renderLegacyAssignment:role==='owner'&&yearLegacyReady?renderLegacyAssignment:null,submit:role==='owner'&&yearLegacyReady?submitYearDecision:null,openTradeInterest:role==='owner'?(account,mount,onSaved,onClose)=>{if(issued!==token||!sessionValid()||!gate.hidden||window.budgetViewerRole!=='owner'||window.budgetYearFallback!==fallback||!['TRRazem','TREwa'].includes(account))throw Error('Sesja wygasła lub zmieniła się. Otwórz budżet ponownie.');return openInterestForm(message=>{onSaved(message);window.dispatchEvent(new Event('budget-assignment-saved'));refreshYearSnapshot().catch(()=>{}).then(()=>refreshArchiveSnapshot().catch(()=>{}));},account,mount,onClose);}:null});
           const retry=async()=>{await refreshYearSnapshot();return {alerts:alertRows,options:opts()};};
           const loading=document.createElement('section');loading.className='assignment-wrap';loading.textContent='Wczytuję kolejkę i historię…';host.replaceChildren(loading);
           const render=()=>{

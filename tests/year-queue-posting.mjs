@@ -14,7 +14,7 @@ class Element {
   removeAttribute(n){delete this.attributes[n];}
   addEventListener(n,f){(this.listeners[n]??=[]).push(f);}
   dispatchEvent(e){for(const f of this.listeners[e.type]||[])f(e);}
-  click(){if(!this.disabled)return this.onclick?.();}
+  click(){if(!this.disabled)return this.onclick?.({preventDefault(){}});}
   all(fn){return this.children.flatMap(n=>[...(fn(n)?[n]:[]),...n.all(fn)]);}
   querySelector(s){
     const map={'[aria-busy="true"]':n=>n.attributes['aria-busy']==='true','[data-assignment-edit][open]':n=>Object.hasOwn(n.attributes,'data-assignment-edit')&&n.open,'details[data-exceptions]':n=>n.tagName==='details'&&Object.hasOwn(n.dataset,'exceptions'),'details[data-processing]':n=>n.tagName==='details'&&Object.hasOwn(n.dataset,'processing'),'[data-year-queue-warning]':n=>Object.hasOwn(n.dataset,'yearQueueWarning')};
@@ -78,4 +78,25 @@ const oldCard={account:'R1',label:'Karta',difference:-7572,comparable:false,bank
 const stale=yearSettlementStatus({raw:0,complete:false,lines:[oldCard]},model);
 assert.equal(stale.hasDifference,false);assert.equal(stale.outdated.length,1);assert.equal(stale.processing,1);assert.equal(stale.pending,0);
 assert.equal(yearSettlementStatus({raw:0,complete:true,lines:[{...oldCard,comparable:true}]},model).hasDifference,true);
+
+// Trade Republic: prove the actual clicked summary opens the appropriate
+// inline mount synchronously, with separate receipts and visible errors.
+const clicks=[];let fail=false;
+const trQueue=showYearQueue(alerts,async()=>({alerts,options:{journal,decisions,legacyReady:true}}),host,()=>{},
+ {journal,decisions,legacyReady:true,openTradeInterest:(account,mount,success,close)=>{
+   clicks.push(account);if(fail)throw Error('Sesja wygasła.');
+   const form=new Element('form');form.textContent='Formularz '+account;mount.replaceChildren(form);
+   const save=new Element('button');save.textContent='Zapisz odsetki';save.onclick=()=>{success('Potwierdzono '+account);close();};form.append(save);
+ }});
+const find=s=>trQueue.all(e=>e.textContent===s)[0];
+find('Wpływy').click();
+for(const [title,account] of [['Odsetki TR – Sebastian i tata','TRRazem'],['Odsetki TR – Ewa','TREwa']]){
+ const summary=trQueue.all(e=>e.tagName==='summary'&&e.textContent===title)[0];assert.equal(summary.tagName,'summary');summary.click();assert(summary.parent.open);
+ assert.equal(clicks.at(-1),account);assert(summary.parent.textContent.includes('Formularz '+account));
+ summary.parent.all(e=>e.textContent==='Zapisz odsetki')[0].click();assert.equal(summary.parent.open,false);assert(find('Potwierdzono '+account));
+}
+fail=true;const ewa=trQueue.all(e=>e.tagName==='summary'&&e.textContent==='Odsetki TR – Ewa')[0];ewa.click();assert(ewa.parent.open);assert(ewa.parent.textContent.includes('Sesja wygasła.'));
+ewa.click();assert.equal(ewa.parent.open,false);host.replaceChildren();
+console.log('PASS actual click routing for both Trade Republic disclosures, inline display, receipt and visible failure.');
+
 console.log('PASS immediate verified receipt, action-only badge, pending financial history, legacy posting, comparable-vs-stale card warning.');

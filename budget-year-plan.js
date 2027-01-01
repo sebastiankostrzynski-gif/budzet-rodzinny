@@ -163,6 +163,20 @@ const CSS=`
 #budget-year-plan .y-actions>button{background:#15523d;color:#fff;font-weight:650}
 #budget-year-plan .y-actions>button:disabled{opacity:.5}
 #budget-year-plan .y-category>summary{font-weight:650;color:#216b4f}
+#budget-year-plan details.tr-interest>summary{min-height:44px;display:flex;align-items:center;justify-content:space-between;gap:12px}
+#budget-year-plan details.tr-interest>summary::after{content:'⌄';font-size:1.2em;line-height:1;flex:none}
+#budget-year-plan details.tr-interest[open]>summary::after{content:'⌃'}
+#budget-year-plan .tr-interest-inline{box-sizing:border-box;width:100%;max-height:none;overflow:visible;padding:12px 0 0;border:0;border-top:1px solid #d6ded6;border-radius:0;margin:8px 0 0}
+#budget-year-plan .tr-interest-inline h2{display:none}
+#budget-year-plan .tr-interest-inline form{display:grid;gap:8px}
+#budget-year-plan .tr-interest-inline label{margin:0}
+#budget-year-plan .tr-interest-inline label[hidden]{display:none}
+#budget-year-plan .tr-interest-inline input,#budget-year-plan .tr-interest-inline select{min-height:44px}
+#budget-year-plan .tr-interest-inline button{min-height:44px}
+#budget-year-plan .tr-interest-inline button[type=submit]{background:#15523d;color:white;font-weight:650}
+#budget-year-plan .tr-interest-inline button:disabled{opacity:.5}
+#budget-year-plan .tr-interest-inline [hidden]{display:none!important}
+#budget-year-plan .tr-interest-receipt:empty{display:none}
 
 #budget-year-plan .phone-expense{grid-template-columns:minmax(0,1fr) auto;gap:8px 10px}
 #budget-year-plan .phone-expense strong{min-width:0;overflow-wrap:anywhere}
@@ -811,15 +825,24 @@ export function showYearQueue(alertRows,onRetry,host,onBudget,options={}){
     // explicitly pending until an independent journal receipt arrives.
     if(exceptions.length){const d=make('details',undefined,'compact-pending');d.dataset.exceptions='';d.open=true;d.append(make('summary','Do uzgodnienia · '+exceptions.length));exceptions.forEach(e=>d.append(renderCard(e,'review')));body.append(d);}
     if(!items.length&&!exceptions.length)body.append(make('p',model.known?'Brak kolejnych operacji do przypisania.':'Nie udało się potwierdzić listy.'));
-    if(typeof opts.submit==='function'&&yearDecisionRows(opts.decisions)!==null){
-      const actions=kind==='expense'?[['Dodaj wydatek ręcznie',{type:'WYDATEK'}],['Dodaj operację w EUR',{type:'WYDATEK',euro:true}],['Przesunięcie środków / inwestycje',{type:'TRANSFER'}]]:[['Dodaj wpływ ręcznie',{type:'WPŁYW'}],['Dodaj operację w EUR',{type:'WPŁYW',euro:true}],['Odsetki od oszczędności',{type:'WPŁYW',interest:true}]];
-      for(const [label,preset] of actions){const d=make('details',undefined,'y-category');d.setAttribute('data-assignment-edit','');d.append(make('summary',label));yearDecisionForm(d,null,opts,preset);manual.append(d);}
-    }
     if(kind==='income'&&typeof opts.openTradeInterest==='function'){
       for(const [account,label] of [['TRRazem','Odsetki TR – Sebastian i tata'],['TREwa','Odsetki TR – Ewa']]){
-        const tr=make('button',label,'phone-expense');tr.type='button';tr.style.width='100%';
-        tr.onclick=()=>opts.openTradeInterest(account);manual.append(tr);
+        const d=make('details',undefined,'y-category tr-interest'),summary=make('summary',label),mount=make('div'),receipt=make('p','','y-meta tr-interest-receipt');
+        d.setAttribute('data-assignment-edit','');receipt.setAttribute('role','status');
+        const close=()=>{d.open=false;mount.replaceChildren();};
+        summary.onclick=event=>{
+          event.preventDefault();
+          if(d.open){if(!d.querySelector('[aria-busy="true"]'))close();return;}
+          d.open=true;receipt.textContent='';mount.textContent='Wczytuję formularz…';
+          try{Promise.resolve(opts.openTradeInterest(account,mount,message=>{receipt.textContent=message;},close)).catch(error=>{if(d.open)mount.textContent=error.message||'Nie udało się otworzyć. Zamknij i spróbuj ponownie.';});}
+          catch(error){mount.textContent=error.message||'Nie udało się otworzyć. Zamknij i spróbuj ponownie.';}
+        };
+        d.append(summary,mount);manual.append(d,receipt);
       }
+    }
+    if(typeof opts.submit==='function'&&yearDecisionRows(opts.decisions)!==null){
+      const actions=kind==='expense'?[['Dodaj wydatek ręcznie',{type:'WYDATEK'}],['Dodaj operację w EUR',{type:'WYDATEK',euro:true}],['Przesunięcie środków / inwestycje',{type:'TRANSFER'}]]:[['Dodaj wpływ ręcznie',{type:'WPŁYW'}],['Dodaj operację w EUR',{type:'WPŁYW',euro:true}],['Odsetki bankowe (inne niż TR)',{type:'WPŁYW',interest:true}]];
+      for(const [label,preset] of actions){const d=make('details',undefined,'y-category');d.setAttribute('data-assignment-edit','');d.append(make('summary',label));yearDecisionForm(d,null,opts,preset);manual.append(d);}
     }
   }
   async function refreshQueue(background=false){

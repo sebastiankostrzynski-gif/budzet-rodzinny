@@ -14,6 +14,7 @@ class MockDialog {
   this.form={elements:{month:new Field(),account:new Field(),entryMode:new Field('gross'),amount:new Field(),gross:new Field(),tax:new Field()}};
   const nodes=Object.fromEntries(['[type=submit]','[role=status]','[data-result]','[data-split]','[data-close]'].map(x=>[x,new Field()]));
   this.form.querySelector=s=>nodes[s];
+  const attrs={};this.form.setAttribute=(k,v)=>attrs[k]=v;this.form.getAttribute=k=>attrs[k];this.form.removeAttribute=k=>delete attrs[k];
  }
  setAttribute(){} querySelector(s){assert.equal(s,'form');return this.form;}
  showModal(){this.open=true;} close(){this.open=false;this.onclose?.();} remove(){}
@@ -21,15 +22,21 @@ class MockDialog {
 (async()=>{
  let dialog;
  const context=vm.createContext({console,Intl,Date,setTimeout,document:{createElement:()=>new MockDialog(),body:{append(d){dialog=d;}}},Option:class{constructor(label,value){this.label=label;this.value=value;}}});
- context.window=context;
+ context.window=context;context.budgetViewerRole='owner';context.budgetYearFallback={};
+ context.gate={hidden:true};context.token='mock-access';context.expires=Date.now()+600000;context.sessionValid=()=>true;
+ context.testFileId='synthetic';context.navigator={onLine:true};context.requireSheetSession=issued=>assert.equal(issued,context.token);
+ context.legacyAssignmentWrite=()=>false;
+ const mount={replaceChildren(...nodes){dialog=nodes[0]||dialog;this.children=nodes;}};
+ let lost=false;
  vm.runInContext(`
-    const ids={'Podział odsetek TR':11,'Lokaty i obligacje kr':22,'Wykonanie 2026':33,'Otwarcie sald 2027':44};
-    const slot={TRRazem:{sheetId:11,startRowIndex:2,endRowIndex:3,startColumnIndex:1,endColumnIndex:2},TREwa:{sheetId:11,startRowIndex:2,endRowIndex:3,startColumnIndex:6,endColumnIndex:7}};
+    const ids={'Podział odsetek TR':1638452912,'Lokaty i obligacje kr':22,'Wykonanie 2026':33,'Otwarcie sald 2027':44};
+    const slot={TRRazem:{sheetId:1638452912,startRowIndex:2,endRowIndex:3,startColumnIndex:1,endColumnIndex:2},TREwa:{sheetId:1638452912,startRowIndex:2,endRowIndex:3,startColumnIndex:6,endColumnIndex:7}};
     const amounts={TRRazem:0,TREwa:0},due=15116;
     window.posts=[];window.saved=[];window.changeTotal=(key,n)=>{amounts[key]=n};
     window.portfolioRequest=async()=>({sheets:Object.entries(ids).map(([title,sheetId])=>({properties:{title,sheetId}})),namedRanges:[]});
     window.creditQuote=name=>"'"+name+"'";
-    window.creditReplace=async(range,from,to)=>{
+    window.creditReplace=async()=>{throw Error('Legacy write route forbidden in inline form')};
+    window.mockPost=async(range,from,to)=>{
       const key=Object.keys(slot).find(k=>JSON.stringify(slot[k])===JSON.stringify(range));
       if(!key)throw Error('wrong write cell '+JSON.stringify(range));
       if('='+amounts[key]+'/100'!==from)return false;
@@ -47,7 +54,10 @@ class MockDialog {
         const [tab,cell]=range.split('!');const name=tab.replace(/^'|'$/g,'');
         const b=[input('TRRazem'),number(46180.06),number(due/100),number(dad/100),number(own/100)];
         if(name==='Podział odsetek TR'&&cell==='A3')put(name,3,1,[[number(46357)]]);
+        else if(name==='Podział odsetek TR'&&cell==='B1')put(name,1,2,[[str('Odsetki netto łącznie (zł)')]]);
         else if(name==='Podział odsetek TR'&&cell==='G1')put(name,1,7,[[str('Odsetki netto · TR Ewa (zł)')]]);
+        else if(name==='Podział odsetek TR'&&cell==='A1:G3')put(name,1,1,[[str('Miesiąc'),str('Odsetki netto łącznie (zł)'),str(''),str(''),str(''),str(''),str('Odsetki netto · TR Ewa (zł)')],[],[number(46357),...b,input('TREwa')]]);
+        else if(name==='Podział odsetek TR'&&cell==='B3')put(name,3,2,[[input('TRRazem')]]);
         else if(name==='Podział odsetek TR'&&cell==='B3:F3')put(name,3,2,[b]);
         else if(name==='Podział odsetek TR'&&cell==='B3:G3')put(name,3,2,[[...b,input('TREwa')]]);
         else if(name==='Podział odsetek TR'&&cell==='G3')put(name,3,7,[[input('TREwa')]]);
@@ -60,25 +70,43 @@ class MockDialog {
       return Object.entries(data).map(([title,data])=>({properties:{title,sheetId:ids[title]},data}));
     };
 
- `+section('  function portfolioCents(', '  function openPortfolioEditor(')+section('  function r2Day(', '  function operationMonths(')+section('  async function openInterestForm(', '  async function readWalletEuroRows('),context);
- async function open(key){await context.openInterestForm(m=>context.saved.push(m),key);return dialog.form;}
+ `+section('  function portfolioCents(', '  function openPortfolioEditor(')+section('  function r2Day(', '  function operationMonths(')+section('  async function openInterestForm(', '  async function readWalletEuroRows(')+section('  function decemberTradeInterestRequest(', '  async function portfolioRequest('),context);
+ context.fetch=async(url,options)=>{
+   assert.equal(url,'https://sheets.googleapis.com/v4/spreadsheets/synthetic:batchUpdate');
+   const {requests}=JSON.parse(options.body);assert.equal(requests.length,1);const {range,find,replacement}=requests[0].findReplace;
+   const ok=await context.mockPost(range,find,replacement);
+   if(lost){lost=false;throw new Error('test lost response');}
+   return {ok:true,json:async()=>({replies:[{findReplace:{occurrencesChanged:ok?1:0}}]})};
+ };
+ const range={sheetId:1638452912,startRowIndex:2,endRowIndex:3,startColumnIndex:1,endColumnIndex:2};
+ const req=context.decemberTradeInterestRequest('TRRazem',range,'=0/100','=40000/100');
+ const url='https://sheets.googleapis.com/v4/spreadsheets/synthetic:batchUpdate',permit={account:'TRRazem',range,from:'=0/100',to:'=40000/100',session:context.token};
+ assert(context.decemberTradeInterestWrite(url,req,permit));
+ await assert.rejects(context.sheetRequest(url,req),/Zapis wstrzymany/);
+ await assert.rejects(context.sheetRequest(url,{...req,body:'{}'},null,permit),/Zapis wstrzymany/);
+ assert.equal(context.decemberTradeInterestRequest('TRRazem',{...range,startRowIndex:1},'=0/100','=40000/100'),null);
+ assert.equal(context.decemberTradeInterestRequest('TREwa',range,'=0/100','=40000/100'),null);
+ assert.equal(context.decemberTradeInterestRequest('TRRazem',range,'=0/100','=SUM(1;2)'),null);
+ context.budgetViewerRole='viewer';await assert.rejects(context.sheetRequest(url,req,null,permit),/Zapis wstrzymany/);context.budgetViewerRole='owner';
+ assert(!context.decemberTradeInterestWrite(url,req,{...permit,session:'expired'}));assert.equal(context.posts.length,0);
+ async function open(key){await context.openInterestForm(m=>context.saved.push(m),key,mount,()=>mount.replaceChildren());assert.equal(mount.children.length,1);return dialog.form;}
  function fill(form,value){form.elements.amount.value=value;form.elements.amount.oninput();}
  async function save(form){assert(!form.querySelector('[type=submit]').disabled,form.querySelector('[role=status]').textContent);await form.onsubmit({preventDefault(){}});}
  const preview=form=>form.querySelector('[data-split]').textContent;
  let form=await open('TRRazem');assert.equal(form.elements.month.value,'2026-12');
- fill(form,'400,00');assert.match(preview(form),/151,16.*248,84/);await save(form);assert.equal(dialog.open,false);
+ fill(form,'400,00');assert.match(preview(form),/151,16.*248,84/);await save(form);assert.equal(mount.children.length,0);
  assert.match(context.saved.at(-1),/151,16.*248,84.*potwierdzone/);
  form=await open('TREwa');assert.equal(form.elements.account.value,'TREwa');fill(form,'205,11');
- assert.match(preview(form),/Dla Ewy: 205,11/);assert.doesNotMatch(preview(form),/Dla taty/);await save(form);assert.equal(dialog.open,false);
+ assert.match(preview(form),/Dla Ewy: 205,11/);assert.doesNotMatch(preview(form),/Dla taty/);await save(form);assert.equal(mount.children.length,0);
  assert.match(context.saved.at(-1),/205,11.*potwierdzone/);
- form=await open('TREwa');assert.equal(form.elements.amount.value,'205,11');await save(form);assert.equal(dialog.open,false);
+ form=await open('TREwa');assert.equal(form.elements.amount.value,'205,11');await save(form);assert.equal(mount.children.length,0);
  assert.deepEqual(JSON.parse(JSON.stringify(context.posts)),[['TRRazem','=40000/100'],['TREwa','=20511/100']]);
  form=await open('TREwa');context.changeTotal('TREwa',30000);fill(form,'500');await save(form);
  assert.match(form.querySelector('[role=status]').textContent,/zmieniła się/);assert.equal(context.posts.length,2);
  form.querySelector('[data-close]').onclick();
- form=await open('TRRazem');assert.equal(form.elements.amount.value,'400,00');fill(form,'100');assert.match(preview(form),/100,00.*0,00/);await save(form);assert.equal(dialog.open,false);
+ form=await open('TRRazem');assert.equal(form.elements.amount.value,'400,00');fill(form,'100');assert.match(preview(form),/100,00.*0,00/);lost=true;await save(form);assert.equal(mount.children.length,0);
  assert.match(context.saved.at(-1),/100,00.*0,00.*potwierdzone/);
- console.log('PASS forms (simulated DOM and Sheets): December, separate owner split, correct closing/opening, correction and conflict protection');
+ console.log('PASS inline forms, actual guarded HTTP writer (simulated DOM and Sheets): December, separate owner split, correct closing/opening, correction and conflict protection');
  const mod=await import('data:text/javascript;base64,'+Buffer.from(fs.readFileSync('budget-year-plan.js')).toString('base64'));
  const opening=[['Rachunek'],['Trade Republic Ewy','PLN',10020511,'Dec'],['Trade Republic moje','PLN',5842719,'Dec'],['Trade Republic taty','PLN',4633122,'Dec']];
  const journal=[['ID wiersza'],['test','test','MANUAL|test','2027-01-02','2027-01','TRANSFER','','','Trade Republic moje','Trade Republic Ewy',10000,'ZAKSIĘGOWANO','OK',10000,JSON.stringify({currency:'PLN',nativeCents:10000})]];
