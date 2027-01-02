@@ -14,11 +14,11 @@ const fallback={period:{year:2027,month:1},selected:{year:2027,month:1},archive:
  archiveDashboard:m=>{if(archiveMissing)throw Error('Archiwum niedostępne');return {year:2026,monthNumber:m,archiveSummary:true,native:{readAt:2}}},
  refreshArchive:()=>{archiveReads++;if(archiveFailure)return Promise.reject(Error('offline'));return new Promise(r=>{resolveArchive=()=>{archiveMissing=false;r()}})},
  refresh:async()=>{yearReads++}};
-const w={budgetYearFallback:fallback,scrollY:0,scrollTo(){}};
-const document={getElementById:()=>host,querySelector:()=>status};
-const app=new Function('window','document','fetchMonthData','setBudgetTab_','cleanupDetailSticky_','notifyPwaReady_','escapeHtml','budgetPeriods_','unifiedHeader_','updateFreshnessIndicator_','calls',
+const events={};const w={budgetYearFallback:fallback,scrollY:0,scrollTo(){},addEventListener:(name,fn)=>events[name]=fn};
+const document={getElementById:()=>host,querySelector:()=>status,addEventListener(){},hidden:false};
+const app=new Function('window','document','fetchMonthData','setBudgetTab_','cleanupDetailSticky_','notifyPwaReady_','escapeHtml','budgetPeriods_','unifiedHeader_','updateFreshnessIndicator_','calls','setInterval',
  'let dashboardRequestToken_=0,selectedYear=null,selectedMonth=null,dashboardData=null,isMonthLoading=false,activeView_="dashboard",activeCategory_=null,maxYear,maxMonth,lastRefreshSuccessAt,budgetReturnY_=0,expenseChangePending_=false;const renderDashboard=d=>{dashboardData=d;calls.push([d.year,d.monthNumber]);};'+routing+refresh+show+';return {showMainDashboard,loadDashboard,refreshYearDashboard_,state:()=>({selectedYear,selectedMonth,dashboardData}),setView:x=>activeView_=x};'
-)(w,document,()=>{oldReads++;throw Error('Legacy RPC must not run')},()=>{},()=>{},()=>{},String,()=>[],()=>'<header>Okres</header>',()=>{},calls);
+)(w,document,()=>{oldReads++;throw Error('Legacy RPC must not run')},()=>{},()=>{},()=>{},String,()=>[],()=>'<header>Okres</header>',()=>{},calls,()=>{});
 const tick=()=>new Promise(r=>setTimeout(r,0));
 (async()=>{
  app.showMainDashboard();assert.equal(app.state().dashboardData.monthNumber,1);
@@ -34,6 +34,8 @@ const tick=()=>new Promise(r=>setTimeout(r,0));
  app.refreshYearDashboard_();await tick();assert.equal(archiveReads,3);resolveArchive();await tick();assert.equal(app.state().dashboardData.year,2026);assert.equal(yearReads,0);
  archiveMissing=true;archiveFailure=true;app.loadDashboard(2026,12);await tick();assert.match(status.textContent,/Nie udało się odczytać archiwum/);assert(host.innerHTML.includes('Ponów odczyt'));
  app.loadDashboard(2027,1);app.refreshYearDashboard_();await tick();assert.equal(yearReads,1);assert.equal(oldReads,0);
+ fallback.dashboard=m=>({year:2027,monthNumber:m,native2027:true,native:{readAt:3},wydatki:28.70});events['budget-year-data-updated']();assert.equal(app.state().dashboardData.wydatki,28.70);
+ archiveMissing=false;archiveFailure=false;app.loadDashboard(2026,1);events['budget-year-data-updated']();assert.equal(app.state().dashboardData.year,2026);
  const rpc=section(auth,'async function rpcRequestRaw(', '  async function checkedDashboard(');
  const sheets=section(auth,'async function sheetRequest(', '\n    for(let attempt=0;;attempt++)')+'\n return "allowed"; }';
  const rejectRpc=new Function('window','readMethods',rpc+';return rpcRequestRaw;')(w,new Set(['getBudgetData']));

@@ -1044,7 +1044,41 @@ export function splitHealthClothesCategories(planRows,month,categories,known){
   if(known&&sumCents(split.map(x=>x.execution))!==original.execution)throw Error('Nie uzgodniono podziału wykonania zdrowia i odzieży.');
   return categories.flatMap(x=>x===original?split:[x]);
 }
-export function yearDashboard(planRows,executionRows,journal,month,now=periodNow(),priorSalary=null,alertRows=null){
+// A persisted, validated expense assignment is usable for planning immediately.
+ // It is not a ledger entry; any journal evidence for the source suppresses
+ // the preview, including split/partial or failed posting evidence.
+export function pendingYearExpenseRows(planRows,journal,alertRows,decisionRows,month){
+  const decisions=yearDecisionRows(decisionRows),events=alertEvidence(alertRows);
+  if(!decisions||events===null||!readJournalHeader.every((h,i)=>journal?.[0]?.[i]===h))return [];
+  const key=monthKey(2027,month),seen=new Map(),used=new Set();
+  for(const r of journal.slice(1))if(r[0]){
+    for(const v of [r[0],r[1],r[2]])for(const x of String(v||'').split('|'))used.add(x);
+    try{const m=JSON.parse(r[14]||'{}');if(m.peer)used.add(m.peer);}catch{}
+  }
+  for(const req of decisions){
+    if(!seen.has(req[0]))seen.set(req[0],[]);
+    seen.get(req[0]).push(req);
+  }
+  const out=[];
+  for(const [id,requests] of seen){
+    // Conflicting or duplicate instructions are never previewed.
+    if(requests.length!==1||used.has(id))continue;
+    const req=requests[0],type=req[4],status=String(req[8]||''),result=String(req[9]||'');
+    if(!['WYDATEK','ZWROT'].includes(type)||!isoDay(req[1])||req[1].slice(0,7)!==key||
+       !((status===''&&result==='')||(status==='ZAKSIĘGOWANO'&&/^Zapis potwierdzony(?:\s|$)/.test(result)))||
+       !validYearRequest(req,events,planRows,journal))continue;
+    const meta=JSON.parse(req[10]),parts=meta.parts||[{category:req[5],sub:req[6],cents:req[3],description:meta.description}];
+    for(const [i,p] of parts.entries()){
+      const detail=readYearDetail(p.category,p.sub,p.description);
+      out.push({id:'pending|'+id+'|'+i,source:id,day:req[1],type:'WYDATEK',category:p.category,sub:p.sub,
+        from:type==='WYDATEK'?req[2]:'',to:type==='ZWROT'?req[2]:'',amount:(type==='ZWROT'?-1:1)*p.cents/100,
+        description:String(detail.description||detail.name||p.sub),originalDescription:String(p.description||''),
+        detailName:detail.name,displayCategory:detail.displayCategory,correctionOf:'',pending:true});
+    }
+  }
+  return out;
+}
+export function yearDashboard(planRows,executionRows,journal,month,now=periodNow(),priorSalary=null,alertRows=null,decisionRows=null){
   const key=monthKey(2027,month), p=monthOfPlan(planRows,2027,month), e=monthOfExecution(executionRows,2027,month,p);
   const col=planRows[0].indexOf(key);
   const planAmount=r=>{if(typeof r[col]!=='number'||!Number.isFinite(r[col]))throw Error('Brak kwoty planu.');return r[col];};
@@ -1101,31 +1135,42 @@ export function yearDashboard(planRows,executionRows,journal,month,now=periodNow
   const bankIncome=known?(e.income??0):null;
   const actualIncome=known?sumCents([bankIncome,...carryIn.map(r=>r.amount),...carryOut.map(r=>-r.amount)]):null;
   const actualExpense=known?(e.expenses??0):null,actualAlloc=known?(e.allocations??0):null;
+  const previews=known&&!future?pendingYearExpenseRows(planRows,journal,alertRows,decisionRows,month):[];
+  const pendingExpense=sumCents(previews.map(r=>r.amount));
+  const pendingExpenseCount=new Set(previews.map(r=>r.source)).size;
+  const displayExpense=known?sumCents([actualExpense,pendingExpense]):null;
   const effectiveIncome=known?sumCents([actualIncome,provisional]):null;
-  const available=known?diffMoney(diffMoney(effectiveIncome,actualExpense),actualAlloc):null;
+  const available=known?diffMoney(diffMoney(effectiveIncome,displayExpense),actualAlloc):null;
   const remainingAllocation=known?sumCents(allocations.map(a=>Math.max(0,diffMoney(a.plan,a.actual??0)))):null;
   // Plan reserve is separate from listed allocations, not an already posted debit.
   const forecastIncome=known?sumCents(incomes.map(i=>i.basis==='partial'?i.usable:i.basis==='actual'||i.actual?i.actual:i.basis==='waiting'?i.plan:i.usable)):null;
   // Keep the append-only audit ledger intact, but show only effective expense entries.
   const reversed=new Set(rows.filter(r=>r.type==='WYDATEK'&&r.correctionOf&&r.amount<0).map(r=>r.correctionOf));
-  const visibleRows=rows.filter(r=>!reversed.has(r.id)&&!(r.correctionOf&&r.amount<0));
+  const visibleRows=[...rows.filter(r=>!reversed.has(r.id)&&!(r.correctionOf&&r.amount<0)),...previews];
   const baseCategories=p.categories.map(c=>{
-    const a=known?e.categories.find(x=>x.name===c.name):null, execution=known?(a?.actual??0):null;
+    const a=known?e.categories.find(x=>x.name===c.name):null, execution=known?sumCents([a?.actual??0,...previews.filter(r=>r.category===c.name).map(r=>r.amount)]):null;
     return {name:c.name,budget:c.value,execution,remaining:known?diffMoney(c.value,execution):null,subcategories:c.limits.map(l=>{
-      const x=known?(a?.limits.find(v=>v.name===l.name)?.actual??0):null;
+      const x=known?sumCents([a?.limits.find(v=>v.name===l.name)?.actual??0,...previews.filter(r=>r.category===c.name&&r.sub===l.name).map(r=>r.amount)]):null;
       const entries=known?visibleRows.filter(r=>r.type==='WYDATEK'&&r.category===c.name&&r.sub===l.name):[];
       return {name:l.name,budget:l.value,execution:x,remaining:known?diffMoney(l.value,x):null,entries,detailGroups:yearDetailGroups(c.name,l.name,entries,known)};
     })};
   });
+  const markPending=(item,entries)=>{
+    const pending=entries.filter(r=>r.pending),amount=sumCents(pending.map(r=>r.amount));
+    return {...item,pendingExpense:amount,pendingExpenseCount:new Set(pending.map(r=>r.source)).size,
+      confirmedExecution:known?diffMoney(item.execution,amount):null};
+  };
   const categories=splitHealthClothesCategories(planRows,month,baseCategories,known).map(c=>c.name===reserveCategory?{
     ...c,name:otherExpenseCategory,subcategories:c.subcategories.map(l=>l.name===reserveBucket?{...l,name:otherExpenseBucket}:l)
-  }:c);
+  }:c).map(c=>markPending({...c,subcategories:c.subcategories.map(l=>markPending({
+    ...l,detailGroups:(l.detailGroups||[]).map(g=>markPending(g,g.entries||[]))
+  },l.entries||[]))},c.subcategories.flatMap(l=>l.entries||[])));
   const remainingExpense=known?sumCents(categories.map(c=>Math.max(0,diffMoney(c.budget,c.execution)))):null;
-  const outlook=known?future?p.remainder:current?diffMoney(diffMoney(diffMoney(forecastIncome,actualExpense+remainingExpense),actualAlloc+remainingAllocation),plannedReserve):diffMoney(diffMoney(actualIncome,actualExpense),actualAlloc):null;
+  const outlook=known?future?p.remainder:current?diffMoney(diffMoney(diffMoney(forecastIncome,displayExpense+remainingExpense),actualAlloc+remainingAllocation),plannedReserve):diffMoney(diffMoney(actualIncome,displayExpense),actualAlloc):null;
   return {native2027:true,year:2027,monthNumber:month,maxYear:2027,maxMonth:12,isCurrentMonth:key===now,isClosedMonth:key<now,
-    dochody:actualIncome,wydatki:actualExpense,financialFlows:{},categories,
+    dochody:actualIncome,wydatki:displayExpense,financialFlows:{},categories,
     native:{state,known,planIncome:p.income,planExpense:p.expenses,planRemainder:p.remainder,plannedReserve,incomes,allocations,actualAlloc,
-      bankIncome,carryIn,carryOut,actualRemainder:known?diffMoney(diffMoney(actualIncome,actualExpense),actualAlloc):null,effectiveIncome,provisional,available,outlook,forecastIncome,remainingExpense,remainingAllocation,rows:visibleRows,transfers,readAt:Date.now()}};
+      bankIncome,carryIn,carryOut,actualExpense,pendingExpense,pendingExpenseCount,actualRemainder:known?diffMoney(diffMoney(actualIncome,actualExpense),actualAlloc):null,effectiveIncome,provisional,available,outlook,forecastIncome,remainingExpense,remainingAllocation,rows:visibleRows,transfers,readAt:Date.now()}};
 }
 // Same cumulative allowance and thresholds as the 2026 T7 daily counter.
 export function foodDailyBudget(year,month,execution,now=new Date()){
@@ -1212,16 +1257,16 @@ export function buildArchiveExpenseHistory(valueRanges,actual){
   }
   return result;
 }
-export function yearCategory(plan,actual,journal,month,name,priorSalary=null,alertRows=null,archivePlan=null,archiveActual=null,now=new Date(),archiveHistory=null){
+export function yearCategory(plan,actual,journal,month,name,priorSalary=null,alertRows=null,archivePlan=null,archiveActual=null,now=new Date(),archiveHistory=null,decisionRows=null){
   if(name===reserveCategory)name=otherExpenseCategory;
   const period=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Warsaw',year:'numeric',month:'2-digit'}).format(now);
-  const d=yearDashboard(plan,actual,journal,month,period,priorSalary,alertRows),c=d.categories.find(x=>x.name===name);
+  const d=yearDashboard(plan,actual,journal,month,period,priorSalary,alertRows,decisionRows),c=d.categories.find(x=>x.name===name);
   if(!c)throw Error('Nie znaleziono kategorii.');
   const slices=[];
   // Only actual execution up to the selected month; future or unverified
   // periods are never filled with artificial zeroes.
   for(let m=1;m<=month&&monthKey(2027,m)<=period;m++){
-    const a=m===month?d:yearDashboard(plan,actual,journal,m,period,priorSalary,alertRows);
+    const a=m===month?d:yearDashboard(plan,actual,journal,m,period,priorSalary,alertRows,decisionRows);
     slices.push({known:a.native.known,category:a.categories.find(x=>x.name===name)});
   }
   function historyFor(bucket='',detail=''){
@@ -1229,7 +1274,7 @@ export function yearCategory(plan,actual,journal,month,name,priorSalary=null,ale
       if(!s.known)return null;
       const sub=bucket?s.category?.subcategories.find(x=>x.name===bucket):s.category;
       const entry=detail?sub?.detailGroups.find(x=>x.name===detail):sub;
-      return Number.isFinite(entry?.execution)?entry.execution:null;
+      return Number.isFinite(entry?.confirmedExecution)?entry.confirmedExecution:null;
     }));
     const key=archivedHistoryKey(name,bucket,detail);
     let previous=archiveHistory?.get(key);

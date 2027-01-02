@@ -5601,44 +5601,87 @@
         if(Date.now()-yearCountAttempt<15000)return;
         try{await refreshYearSnapshot();}catch{}
       }
-      async function refreshYearSnapshot() {
+      // Fast financial snapshot: do not wait for the compressed legacy queue,
+      // bank API controls or reconciliation before publishing new budget data.
+      let yearCoreFlight=null,yearPostingTimer=null,postingDelay=1500;
+      const yearSessionCurrent=()=>gate.hidden&&issued===token&&sessionValid()&&window.budgetViewerRole===role&&window.budgetYearFallback===fallback;
+      function publishYearBudget(){if(yearSessionCurrent())window.dispatchEvent(new Event('budget-year-data-updated'));}
+      async function refreshYearCore(){
         requireSheetSession(issued);
-        if(yearRefreshFlight)return yearRefreshFlight;
-        yearCountAttempt=Date.now();
+        if(!yearSessionCurrent())throw Error('Sesja zmieniła się.');
+        if(yearCoreFlight)return yearCoreFlight;
         const task=(async()=>{
-          const startedAt=Date.now();
-          const controller=new AbortController();
-          const timer=setTimeout(()=>controller.abort(),25000);
+          const startedAt=Date.now(),controller=new AbortController(),timer=setTimeout(()=>controller.abort(),12000);
           try{
             const query=new URLSearchParams({valueRenderOption:'UNFORMATTED_VALUE'});
             for(const r of ["'Plan aplikacji 2027'!A1:P100","'Wykonanie 2027'!A1:N130","'Zdarzenia 2027'!A1:S","'Dziennik 2027'!A1:O","'Budżet ogólny 2026'!A1:Q55","'Wykonanie 2026'!A1:Q55","'T1 Wynagrodzenia'!M3:M5","'Dyspozycje 2027'!A:K"])query.append('ranges',r);
-            const base='https://sheets.googleapis.com/v4/spreadsheets/'+testFileId+'/values:batchGet?';
-            const [reading,legacy,controls]=await Promise.all([
-              sheetRequest(base+query,{signal:controller.signal}),
-              role==='owner'?readLegacyQueue(controller.signal).catch(()=>null):Promise.resolve(null),
-              role==='owner'?readYearControls(controller.signal).catch(()=>null):Promise.resolve(null)
-            ]);
+            const reading=await sheetRequest('https://sheets.googleapis.com/v4/spreadsheets/'+testFileId+'/values:batchGet?'+query,{signal:controller.signal});
             const rows=reading.valueRanges;
             if(!Array.isArray(rows)||rows.length!==8||rows.some(r=>!Array.isArray(r.values)))throw Error('Niepełny odczyt danych.');
             const [plan,execution,alerts,journal,ap,aa,salary,decisions]=rows.map(x=>x.values);
             const v=salary[2]?.[0];
             const previousSalary=r2Day(salary[0]?.[0]).slice(0,7)==='2026-12'&&Number.isFinite(v)&&v>0&&Math.round(v*100)===Math.round(Number(aa?.[4]?.[13])*100)?Math.round(v*100)/100:null;
             const mergedDecisions=mergeVerifiedYearReceipts(decisions);
-            const nextQueue=queueModel(alerts,{journal,decisions:mergedDecisions,legacyHistory:legacy?.history||legacyHistory,legacyReviews:legacy?.reviews||legacyReviews,legacyActive:legacy?.active||legacyActive,legacyReady:!!legacy,merchantDescriptions:legacy?.descriptions||merchantDescriptions});
+            const nextQueue=queueModel(alerts,{journal,decisions:mergedDecisions,legacyHistory,legacyReviews,legacyActive,legacyReady:yearLegacyReady,merchantDescriptions});
             if(!nextQueue.known)throw Error('Niepełny odczyt dziennika lub kolejki.');
             for(let m=1;m<=12;m++)monthOfPlan(plan,2027,m);
-            // A real accounting discrepancy must be visible, not freeze the queue.
-            // Dashboard adapters present unconfirmed execution as unknown, never zero.
-            yearDashboard(plan,execution,journal,1,undefined,previousSalary,alerts);
+            // Real accounting discrepancies remain visible; never manufacture
+            // confirmed journal values or overwrite the user's worksheets.
+            yearDashboard(plan,execution,journal,1,undefined,previousSalary,alerts,mergedDecisions);
             requireSheetSession(issued);
-            if(!gate.hidden||window.budgetViewerRole!==role||window.budgetYearFallback!==fallback)throw Error('Sesja zmieniła się.');
+            if(!yearSessionCurrent())throw Error('Sesja zmieniła się.');
+            const changed=JSON.stringify([data.values,executionRows,alertRows,journalRows,decisionRows,priorSalary])!==JSON.stringify([plan,execution,alerts,journal,mergedDecisions,startedAt>=archiveReadAt?previousSalary:priorSalary]);
             data.values=plan;executionRows=execution;alertRows=alerts;journalRows=journal;decisionRows=mergedDecisions;
             if(startedAt>=archiveReadAt){archivePlan=ap;archiveActual=aa;priorSalary=previousSalary;archiveReadAt=startedAt;}
-            yearLegacyReady=!!legacy; if(legacy){legacyHistory=legacy.history;legacyReviews=legacy.reviews;legacyActive=legacy.active;merchantDescriptions=legacy.descriptions;}
-            reconciliation=null;
-            if(controls&&legacy?.registry)try{reconciliation=yearReconciliation(controls.opening,journal,legacy.registry,alerts,controls.bank,controls.cycle,controls.raw,[...legacy.reviews,...legacy.active],estimateYearCard(controls.bank,legacy.registry,alerts,controls.inputs,issued));}catch(_){}
             yearReadAt=Date.now();fallback.priorSalary=priorSalary;
             paintYearCount(nextQueue,yearLegacyReady);
+            if(changed)publishYearBudget();
+          }finally{clearTimeout(timer);controller.abort();}
+        })();
+        yearCoreFlight=task;
+        try{await task;}finally{if(yearCoreFlight===task)yearCoreFlight=null;}
+      }
+      function hasUnpostedYearDecisions(){
+        const booked=new Set((journalRows||[]).slice(1).filter(r=>r[0]&&r[11]==='ZAKSIĘGOWANO'&&r[12]==='OK').flatMap(r=>[r[0],r[1],r[2]].flatMap(x=>String(x||'').split('|'))));
+        return (yearDecisionRows(decisionRows)||[]).some(r=>r[0]&&String(r[1]).startsWith('2027-')&&r[7]==='TAK'&&!booked.has(String(r[0]))&&
+          ((!r[8]&&!r[9])||r[8]==='ZAKSIĘGOWANO'));
+      }
+      // The timer is owned by the authenticated session, not by the queue
+      // DOM. Leaving "Przypisz" no longer cancels confirmation reads.
+      function scheduleYearPostingRefresh(delay=postingDelay){
+        clearTimeout(yearPostingTimer);yearPostingTimer=null;
+        if(!yearSessionCurrent()||!hasUnpostedYearDecisions())return;
+        yearPostingTimer=setTimeout(async()=>{
+          yearPostingTimer=null;
+          if(!yearSessionCurrent())return;
+          if(document.hidden){scheduleYearPostingRefresh(30000);return;}
+          try{await refreshYearCore();}catch{}
+          postingDelay=Math.min(30000,Math.max(3000,postingDelay*2));
+          scheduleYearPostingRefresh();
+        },delay);
+      }
+      function warmYearBudget(){
+        if(yearSessionCurrent()&&!document.hidden&&Date.now()-yearReadAt>=5000)refreshYearCore().catch(()=>{});
+      }
+      async function refreshYearSnapshot() {
+        requireSheetSession(issued);
+        if(yearRefreshFlight)return yearRefreshFlight;
+        yearCountAttempt=Date.now();
+        const task=(async()=>{
+          const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),25000);
+          try{
+            // The core publishes as soon as its own response arrives.
+            const [,legacy,controls]=await Promise.all([
+              refreshYearCore(),
+              role==='owner'?readLegacyQueue(controller.signal).catch(()=>null):Promise.resolve(null),
+              role==='owner'?readYearControls(controller.signal).catch(()=>null):Promise.resolve(null)
+            ]);
+            requireSheetSession(issued);
+            if(!yearSessionCurrent())throw Error('Sesja zmieniła się.');
+            yearLegacyReady=!!legacy; if(legacy){legacyHistory=legacy.history;legacyReviews=legacy.reviews;legacyActive=legacy.active;merchantDescriptions=legacy.descriptions;}
+            reconciliation=null;
+            if(controls&&legacy?.registry)try{reconciliation=yearReconciliation(controls.opening,journalRows,legacy.registry,alertRows,controls.bank,controls.cycle,controls.raw,[...legacy.reviews,...legacy.active],estimateYearCard(controls.bank,legacy.registry,alertRows,controls.inputs,issued));}catch(_){}
+            paintYearCount(queueModel(alertRows,{journal:journalRows,decisions:decisionRows,legacyHistory,legacyReviews,legacyActive,legacyReady:yearLegacyReady,merchantDescriptions}),yearLegacyReady);
           }finally{clearTimeout(timer);controller.abort();}
         })();
         yearRefreshFlight=task;
@@ -5678,8 +5721,8 @@
         if(!yearLegacyReady||!validYearRequest(req,alertEvidence(alertRows)||[],data.values,journalRows))throw Error('Niepoprawna dyspozycja.');
         const base='https://sheets.googleapis.com/v4/spreadsheets/'+testFileId;
         const read=path=>sheetRequest(base+path);
-        const verify=async()=>{
-          const list=yearDecisionRows((await read('/values/'+decisionRange+'?valueRenderOption=UNFORMATTED_VALUE')).values);
+        const verify=async(rows)=>{
+          const list=yearDecisionRows(rows??(await read('/values/'+decisionRange+'?valueRenderOption=UNFORMATTED_VALUE')).values);
           if(list===null)throw Error('Nieprawidłowy rejestr dyspozycji.');
           const found=list.filter(r=>String(r[0])===req[0]);
           if(!found.length)return null;
@@ -5690,17 +5733,19 @@
           verifiedYearReceipts.set(String(last[0]),last);
           const header=decisionRows?.[0]||['ID Gmail','Data ISO','Rachunek','Grosze','Typ','Kategoria','Podkategoria','Zatwierdź TAK','Stan','Wynik','Dane operacji JSON'];
           decisionRows=mergeVerifiedYearReceipts([header,...list]);
+          publishYearBudget();postingDelay=1500;scheduleYearPostingRefresh(0);
           paintYearCount(queueModel(alertRows,{journal:journalRows,decisions:decisionRows,legacyHistory,legacyReviews,legacyActive,legacyReady:yearLegacyReady,merchantDescriptions}),yearLegacyReady);
           return {message:(last[8]||'Zapisano')+(last[9]?' · '+last[9]:' · oczekuje na księgowanie.'),receipt:last};
         };
-        const before=await verify();if(before)return before;
         const q=new URLSearchParams({valueRenderOption:'UNFORMATTED_VALUE'});q.append('ranges',"'Dziennik 2027'!A1:O");q.append('ranges',"'Dyspozycje 2027'!A:K");
-        const latest=(await read('/values:batchGet?'+q)).valueRanges;const latestJournal=latest?.[0]?.values,latestDecisions=latest?.[1]?.values;
+        const [latestRead,meta]=await Promise.all([read('/values:batchGet?'+q),read('?fields=sheets(properties(sheetId,title))')]);
+        const latest=latestRead.valueRanges;const latestJournal=latest?.[0]?.values,latestDecisions=latest?.[1]?.values;
+        if(!latestJournal||!latestDecisions)throw Error('Niepełny odczyt rejestru dyspozycji.');
+        const before=await verify(latestDecisions);if(before)return before;
         const check=queueModel(alertRows,{journal:latestJournal,decisions:latestDecisions,legacyHistory});
         const peer=JSON.parse(req[10]).peer;
         const correction=req[4]==='KOREKTA',original=JSON.parse(req[10]).original;
         if(!check.known||!validYearRequest(req,alertEvidence(alertRows)||[],data.values,latestJournal)||(!correction&&!req[0].startsWith('manual_')&&!check.pending.some(e=>e.id===req[0]))||(peer&&!check.pending.some(e=>e.id===peer))||(correction&&latestDecisions.slice(1).some(r=>{try{return r[4]==='KOREKTA'&&JSON.parse(r[10]).original===original;}catch{return false;}})))throw Error('Stan źródła się zmienił. Odśwież kolejkę przed przypisaniem.');
-        const meta=await read('?fields=sheets(properties(sheetId,title))');
         const id=meta.sheets?.find(x=>x.properties?.title==='Dyspozycje 2027')?.properties?.sheetId;
         if(!Number.isInteger(id))throw Error('Brak rejestru dyspozycji.');
         requireSheetSession(issued);
@@ -5732,14 +5777,14 @@
       try{const saved=JSON.parse(sessionStorage.getItem('budget-period-v73'));if((saved?.year===2026||saved?.year===2027)&&Number.isInteger(saved.month)&&saved.month>=1&&saved.month<=12)selected=saved;sessionStorage.removeItem('budget-period-v73');}catch(_){}
       const stamped=d=>{d.native.readAt=yearReadAt;return d;};
       const fallback = window.budgetYearFallback = { period, selected, archive:false,
-        dashboard: month=>stamped(yearDashboard(data.values,executionRows,journalRows,month,undefined,priorSalary,alertRows)),
-        category: (month,name)=>yearCategory(data.values,executionRows,journalRows,month,name,priorSalary,alertRows,archivePlan,archiveActual,new Date(),archivedExpenseHistory),
+        dashboard: month=>stamped(yearDashboard(data.values,executionRows,journalRows,month,undefined,priorSalary,alertRows,decisionRows)),
+        category: (month,name)=>yearCategory(data.values,executionRows,journalRows,month,name,priorSalary,alertRows,archivePlan,archiveActual,new Date(),archivedExpenseHistory,decisionRows),
         refreshCategoryHistory,categoryHistoryFresh:()=>!!archivedExpenseHistory&&Date.now()-expenseHistoryAt<120000,
         archiveDashboard: month=>{const d=archiveDashboard(archivePlan,archiveActual,month,priorSalary);d.native.readAt=archiveReadAt;return d;},
         decemberClose:()=>decemberClose(archiveActual,priorSalary),
         priorSalary,
         archiveCategory:(month,name)=>archiveCategory(archivePlan,archiveActual,month,name,archivedExpenseHistory),
-        refresh: refreshYearSnapshot, refreshArchive:refreshArchiveSnapshot, refreshCount:refreshYearCount,
+        refresh: refreshYearSnapshot, refreshBudget:refreshYearCore, warmBudget:warmYearBudget, refreshArchive:refreshArchiveSnapshot, refreshCount:refreshYearCount,
         assignmentProgress:()=>{
           const root=document.querySelector('#app #budget-year-plan.assignment-wrap');
           if(root)root.dispatchEvent(new Event('budget-year-queue-refresh'));
@@ -5759,6 +5804,7 @@
       status.textContent='Budżet 2027';
       const alreadyStarted=started;
       startBudgetApp();
+      scheduleYearPostingRefresh();
       if(role==='owner'){paintYearCount(null,false);scheduleExpenseCountWarmup();}
       if (alreadyStarted && typeof window.showMainDashboard === 'function') window.showMainDashboard();
       try{if(sessionStorage.getItem('budget-open-queue-v74')==='1'){sessionStorage.removeItem('budget-open-queue-v74');if(role==='owner')setTimeout(()=>window.openAssignments_(),0);}}catch(_){}

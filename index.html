@@ -1856,7 +1856,30 @@ body.amounts-hidden .history-chart{visibility:hidden}
 #big-dec details[data-group]>summary:after{flex:none}
 
 </style>
-<style>.mortgage-interest-edit{display:block;color:#fff4fb;border:0;border-bottom:1px solid #e7d4e5;background:transparent;font:600 .85rem/1.35 system-ui;padding:7px 0;margin-top:12px;min-height:44px;text-align:left;cursor:pointer}body.amounts-hidden [data-mortgage-interest]{display:none!important}#mortgage-interest-editor small[role=status]{display:block;margin-top:10px}</style></head>
+<style>.mortgage-interest-edit{display:block;color:#fff4fb;border:0;border-bottom:1px solid #e7d4e5;background:transparent;font:600 .85rem/1.35 system-ui;padding:7px 0;margin-top:12px;min-height:44px;text-align:left;cursor:pointer}body.amounts-hidden [data-mortgage-interest]{display:none!important}#mortgage-interest-editor small[role=status]{display:block;margin-top:10px}</style><style id="budget-premium-2027">
+/* Emerald & Champagne: budget period only; archive and original artwork stay intact. */
+#app .monthly-settlement>summary.main-card.premium-2027 {
+  border:1px solid #c9b17d;
+  box-shadow:0 10px 26px rgba(20,54,40,.14),0 2px 6px rgba(20,54,40,.06);
+}
+#app .monthly-settlement>summary.main-card.premium-2027:not(.main-card-negative):not(.main-card-neutral) {
+  background:linear-gradient(118deg,#062a21 0%,#084f39 68%,#14694e 100%);
+}
+#app .monthly-settlement>summary.main-card.premium-2027:not(.main-card-negative):not(.main-card-neutral)::after {
+  background:repeating-radial-gradient(ellipse at center,transparent 0 14%,#d7c29924 14.4%,#b4a07908 15%,transparent 16%);
+}
+#app .unified-header.dashboard-month-sticky .budget-year-marker {
+  display:inline-flex;align-items:center;justify-content:center;flex:none;
+  margin-inline-start:auto;padding:4px 10px;border:1px solid #d5c29d;
+  border-radius:999px;background:linear-gradient(145deg,#faf5e8,#efe4d0);
+  color:#6f5934;font:650 12px/1.35 system-ui,-apple-system,sans-serif;
+  letter-spacing:.06em;font-variant-numeric:tabular-nums;white-space:nowrap;
+}
+@media(max-width:350px){
+  #app .unified-header.dashboard-month-sticky .budget-year-marker{padding:3px 7px;font-size:11px}
+}
+</style>
+</head>
 
 
 <body>
@@ -3791,7 +3814,7 @@ function formatHistoryValue(value) {
       const fallback=window.budgetYearFallback;
       if(fallback){
         year=Number(year??fallback.selected?.year??2027);month=Number(month??fallback.selected?.month??fallback.period.month);
-        if(year===2027){if(activeView_==='dashboard')drawBudgetYearFallback_(month);return;}
+        if(year===2027){if(activeView_==='dashboard'){drawBudgetYearFallback_(month);fallback.warmBudget?.();}return;}
         // The entire 2026 archive was read in the authenticated Sheets
         // snapshot. Do not block the archive UI on the old Apps Script call.
         if(year===2026&&activeView_==='dashboard')drawArchiveSummary_(month);
@@ -3933,7 +3956,7 @@ function formatHistoryValue(value) {
       const current=()=>window.budgetYearFallback===fallback&&activeView_==='dashboard'&&Number(selectedYear)===year&&Number(selectedMonth)===month&&dashboardRequestToken_===request;
       const flight={fallback,year,month};yearDashboardRefreshFlight_=flight;
       updateFreshnessIndicator_('updating');
-      Promise.resolve().then(()=>year===2026&&typeof fallback.refreshArchive==='function'?fallback.refreshArchive():fallback.refresh()).then(()=>{
+      Promise.resolve().then(()=>year===2026&&typeof fallback.refreshArchive==='function'?fallback.refreshArchive():(fallback.refreshBudget||fallback.refresh)()).then(()=>{
         if(!current())return;
         if(year===2027)drawBudgetYearFallback_(month);
         else if(year===2026)drawArchiveSummary_(month,false);
@@ -3945,6 +3968,25 @@ function formatHistoryValue(value) {
         else{const p=document.querySelector('#app [role="status"]');if(p)p.textContent='Nie udało się odświeżyć. Spróbuj ponownie.';}
       }).finally(()=>{if(yearDashboardRefreshFlight_===flight)yearDashboardRefreshFlight_=null;});
     }
+    function paintYearBudgetUpdate_(){
+      const fallback=window.budgetYearFallback;
+      if(!fallback||Number(selectedYear)!==2027||document.hidden)return;
+      if(activeView_==='dashboard'){
+        // Keep the existing viewport and open dashboard disclosures.
+        try{const data=fallback.dashboard(Number(selectedMonth));lastRefreshSuccessAt=data.native.readAt;renderDashboard(data);}catch(_){}
+      }else if(activeView_==='category'&&activeCategory_){
+        try{renderCategoryDetails(fallback.category(Number(selectedMonth),activeCategory_),true);}catch(_){}
+      }
+    }
+    window.addEventListener('budget-year-data-updated',paintYearBudgetUpdate_);
+    function warmVisibleYearBudget_(){
+      if(!document.hidden&&Number(selectedYear)===2027&&['dashboard','category','income'].includes(activeView_))window.budgetYearFallback?.warmBudget?.();
+    }
+    setInterval(warmVisibleYearBudget_,30000);
+    window.addEventListener('focus',warmVisibleYearBudget_);
+    document.addEventListener('visibilitychange',()=>{
+      if(!document.hidden){paintYearBudgetUpdate_();warmVisibleYearBudget_();}
+    });
     function checkRefreshState_(force, manual = false) {
       if(window.budgetYearFallback){
         if(manual)refreshYearDashboard_();return;
@@ -4579,11 +4621,11 @@ const bigDec = (() => {
       const dir=v===null?'Odczyt niepotwierdzony':v<0?'Niedobór':v>0?'Nadwyżka':'Budżet się bilansuje';
       const label=d.isClosedMonth?'Wynik po rozdysponowaniu':d.isCurrentMonth?'Prognoza na koniec miesiąca':'Plan miesiąca';
       const row=(l,x)=>'<div><dt>'+l+'</dt><dd>'+fmt(x)+'</dd></div>';
-      return '<details class="month-outlook is-'+state+'" id="month-outlook"><summary><span class="outlook-heading"><small>'+label+'</small><span class="outlook-result"><span>'+dir+'</span><strong>'+fmt(v)+'</strong></span></span><span class="outlook-chevron">⌄</span></summary><div class="outlook-body"><dl>'+row('Wpływy prognozowane',d.isClosedMonth?d.dochody:d.isCurrentMonth?n.forecastIncome:n.planIncome)+row('Wydatki zaksięgowane',d.wydatki)+row('Pozostałe planowane wydatki',d.isClosedMonth?0:n.remainingExpense)+row('Rozdysponowano',n.actualAlloc)+row('Pozostałe planowane alokacje',d.isClosedMonth?0:n.remainingAllocation)+row('Planowana rezerwa',d.isClosedMonth?0:n.plannedReserve)+row('Pierwotna planowana nadwyżka',n.planRemainder)+'</dl></div></details>';
+      return '<details class="month-outlook is-'+state+'" id="month-outlook"><summary><span class="outlook-heading"><small>'+label+'</small><span class="outlook-result"><span>'+dir+'</span><strong>'+fmt(v)+'</strong></span></span><span class="outlook-chevron">⌄</span></summary><div class="outlook-body"><dl>'+row('Wpływy prognozowane',d.isClosedMonth?d.dochody:d.isCurrentMonth?n.forecastIncome:n.planIncome)+row('Wydatki zaksięgowane',n.actualExpense??d.wydatki)+(n.pendingExpenseCount?row('Przypisane · w trakcie księgowania',n.pendingExpense):'')+row('Pozostałe planowane wydatki',d.isClosedMonth?0:n.remainingExpense)+row('Rozdysponowano',n.actualAlloc)+row('Pozostałe planowane alokacje',d.isClosedMonth?0:n.remainingAllocation)+row('Planowana rezerwa',d.isClosedMonth?0:n.plannedReserve)+row('Pierwotna planowana nadwyżka',n.planRemainder)+'</dl></div></details>';
     }
     function nativeBigExpenses_(d){
       const items=d.native.rows.filter(r=>r.type==='WYDATEK').sort((a,b)=>b.amount-a.amount).slice(0,10);
-      return '<details class="month-outlook" id="big-dec"><summary><span class="outlook-heading"><strong>Większe wydatki</strong></span><span class="outlook-chevron">⌄</span></summary><div class="entry-content">'+(items.length?items.map(r=>'<div class="entry-row"><div><span>'+escapeHtml(r.description)+'</span><small>'+escapeHtml(r.day)+'</small></div><strong>'+formatPLN(r.amount)+'</strong></div>').join(''):'<p class="entry-muted">'+(d.native.known?'Brak zaksięgowanych wydatków.':'Nie udało się potwierdzić wykonania.')+'</p>')+'</div></details>';
+      return '<details class="month-outlook" id="big-dec"><summary><span class="outlook-heading"><strong>Większe wydatki</strong></span><span class="outlook-chevron">⌄</span></summary><div class="entry-content">'+(items.length?items.map(r=>'<div class="entry-row"><div><span>'+escapeHtml(r.description)+'</span><small>'+escapeHtml(r.day)+(r.pending?' · Przypisano, w trakcie księgowania':'')+'</small></div><strong>'+formatPLN(r.amount)+'</strong></div>').join(''):'<p class="entry-muted">'+(d.native.known?'Brak zaksięgowanych wydatków.':'Nie udało się potwierdzić wykonania.')+'</p>')+'</div></details>';
     }
     function renderDashboard(data) {
       if (activeView_ !== 'dashboard') return;
@@ -4878,6 +4920,7 @@ const bigDec = (() => {
 
 
 
+                  ${native&&category.pendingExpenseCount?'<span class="entry-muted">W tym w trakcie księgowania: '+formatPLN(category.pendingExpense)+'</span>':''}
                   <span class="category-bottom-percent">
                     ${budget>0&&actualKnown?usageLabel_(execution,budget):''}${showPace ? ` · miesiąc ${Math.round(monthProgress)}%` : ''}
                   </span>
@@ -4898,7 +4941,7 @@ const bigDec = (() => {
         ${unifiedHeader_('budget','Budżet',budgetPeriods_(),selectedYear+'-'+String(selectedMonth).padStart(2,'0'),null)}
         <div class="sav-status budget-status"><div class="data-freshness ${lastRefreshSuccessAt ? 'is-ok' : 'is-checking'}" aria-live="polite">${escapeHtml(getFreshnessLabel_())}</div><button id="budget-refresh" onclick="checkRefreshState_(true, true)" aria-label="Odśwież budżet">↻</button></div>
         <details class="disposition-card monthly-settlement">
-          <summary class="main-card ${mainCardClass}">
+          <summary class="main-card ${mainCardClass}${Number(data.year)===2027?' premium-2027':''}">
             <img class="settlement-wallet" src="./icons/glass-wallet.webp" alt="" width="56" height="56">
           <div class="main-card-header">
 
@@ -4936,6 +4979,7 @@ const bigDec = (() => {
                 : (window.budgetPlanApi && BudgetPlan.savingsCaption(data.year+'-'+String(data.monthNumber).padStart(2,'0'))) || BudgetPlan.fundsCaption(data)
             }
           </div>
+          ${native&&model.pendingExpenseCount?'<div class="main-card-description">Uwzględniono '+formatPLN(model.pendingExpense)+' przypisanych wydatków w trakcie księgowania.</div>':''}
 
             <span class="settlement-toggle">Rozliczenie miesiąca <span aria-hidden="true">⌄</span></span>
           </summary>
@@ -4968,6 +5012,7 @@ const bigDec = (() => {
               ${close?formatPLN(close.expense):adapted?actualAmount(data.wydatki):formatPLN(wydatki)}
             </div>
             ${adapted?'<div class="summary-label">Plan: '+formatPLN(model.planExpense)+'</div>':''}
+            ${native&&model.pendingExpenseCount?'<div class="summary-label">Zaksięgowane: '+actualAmount(model.actualExpense)+'</div><div class="summary-label">W trakcie księgowania: '+formatPLN(model.pendingExpense)+'</div>':''}
 
           </div>
 
@@ -5347,6 +5392,7 @@ const bigDec = (() => {
 
       if(window.budgetYearFallback && (year===2027||year===2026)){
         try{const fallback=window.budgetYearFallback,d=year===2027?fallback.category(month,categoryName):fallback.archiveCategory(month,categoryName);renderCategoryDetails(d,keepPosition);
+          if(year===2027)fallback.warmBudget?.();
           if((year===2027||year===2026&&categoryName==='Ubrania i prezenty')&&typeof fallback.refreshCategoryHistory==='function'&&!fallback.categoryHistoryFresh?.())refreshVisibleCategoryHistory_();}
         catch(error){showCategoryError(error.message);}
         return;
@@ -5914,6 +5960,7 @@ tripsHtml = `
 
         <!-- PODKATEGORIE -->
 
+        ${data.native2027&&data.pendingExpenseCount?'<p class="entry-muted" role="status">Uwzględniono '+formatPLN(data.pendingExpense)+' w trakcie księgowania. Wykres historii pokazuje tylko zaksięgowane wydatki.</p>':''}
         <div class="subcategories-title">
           <span>Podkategorie</span>
           <span
@@ -5938,7 +5985,7 @@ tripsHtml = `
         [...panel.querySelectorAll('.subcategory-card')].forEach((card,i)=>{
           const sub=data.subcategories[i];if(!sub)return;
           const groups=sub.detailGroups||[];
-          const rows=entries=>[...entries].sort((a,b)=>b.amount-a.amount).map(r=>'<div class="entry-row"><div><span>'+escapeHtml(r.description)+'</span><small>'+escapeHtml(r.day)+'</small></div><strong>'+formatPLN(r.amount)+'</strong></div>').join('');
+          const rows=entries=>[...entries].sort((a,b)=>b.amount-a.amount).map(r=>'<div class="entry-row"><div><span>'+escapeHtml(r.description)+'</span><small>'+escapeHtml(r.day)+(r.pending?' · Przypisano, w trakcie księgowania':'')+'</small></div><strong>'+formatPLN(r.amount)+'</strong></div>').join('');
           const detail=document.createElement('details');detail.className='entry-subdetails';
           if(sub.history)card.append(historyDisclosure_(String(i),'Historia podkategorii'));
           if(groups.length){
@@ -7312,7 +7359,8 @@ function budgetSelectPeriod_(key){
 function privacyButton_(){return `<button id="privacy-toggle" class="privacy-eye" type="button" onclick="toggleAmounts_()" aria-label="Ukryj kwoty" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/><path class="eye-slash" d="m3 3 18 18"/></svg></button>`;}
 function unifiedHeader_(type,title,periods,key,back){
  const select=type==='budget'?'budgetSelectPeriod_':type==='sav'?'savingsSelect_':'debtSelect_';
- return `<header class="unified-header ${type==='budget'?'dashboard-month-sticky':'sav-sticky'}"><div class="unified-title-row">${back?`<button id="${type}-back" class="unified-back" onclick="${back}" aria-label="Wróć do podsumowania">‹</button>`:'<span class="unified-spacer" aria-hidden="true"></span>'}<h1>${escapeHtml(title)}</h1>${privacyButton_()}</div><div class="unified-period"><div class="month-nav-label"><label class="sr-only" for="${type}-period">Wybierz okres</label><select id="${type}-period" onchange="${select}(this.value)">${type==='budget'&&window.budgetViewerRole==='owner'?'<option value="annual">Bilans roku</option>':''}${periods.slice().reverse().map(p=>`<option value="${p.key}" ${p.key===key?'selected':''}>${getMonthLabel(p.year,p.month)}</option>`).join('')}</select></div></div></header>`;
+ const yearMarker=type==='budget'&&/^2027-\d{2}$/.test(String(key))?'<span class="budget-year-marker" aria-hidden="true">2027</span>':'';
+ return `<header class="unified-header ${type==='budget'?'dashboard-month-sticky':'sav-sticky'}"><div class="unified-title-row">${back?`<button id="${type}-back" class="unified-back" onclick="${back}" aria-label="Wróć do podsumowania">‹</button>`:'<span class="unified-spacer" aria-hidden="true"></span>'}<h1>${escapeHtml(title)}</h1>${privacyButton_()}</div><div class="unified-period"><div class="month-nav-label"><label class="sr-only" for="${type}-period">Wybierz okres</label><select id="${type}-period" onchange="${select}(this.value)">${type==='budget'&&window.budgetViewerRole==='owner'?'<option value="annual">Bilans roku</option>':''}${periods.slice().reverse().map(p=>`<option value="${p.key}" ${p.key===key?'selected':''}>${getMonthLabel(p.year,p.month)}</option>`).join('')}</select></div>${yearMarker}</div></header>`;
 }
 
 // V22: on-demand monthly entries; no extra requests during closed-panel startup.
