@@ -16,8 +16,8 @@ const ranges=m.archiveHistorySpec.map((s,i)=>{
   return {range:"'"+s.tab+"'!A1:M"+s.end,values:rows};
 });
 const mapped=m.buildArchiveExpenseHistory(ranges,actual);
-assert.equal([...mapped].filter(([key])=>!JSON.parse(key)[1]).length,10);
-assert.equal([...mapped].filter(([key])=>JSON.parse(key)[1]&&!JSON.parse(key)[2]).length,21);
+assert.equal([...mapped].filter(([key])=>!JSON.parse(key)[1]).length,11);
+assert.equal([...mapped].filter(([key])=>JSON.parse(key)[1]&&!JSON.parse(key)[2]).length,30);
 assert.ok([...mapped.values()].every(h=>h.months.length===12&&h.months.every(x=>Number.isFinite(x.value))));
 const dom=mapped.get(m.archivedHistoryKey('Dom i rachunki'));
 assert.equal(dom.months[0].value,ranges[1].values[56][1]+ranges[4].values[3][1]);

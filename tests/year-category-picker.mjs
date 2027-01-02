@@ -95,7 +95,7 @@ const actualPlan=[['Rodzaj / kategoria','Pozycja'],
   ['Rezerwa ogólna','Rezerwa na drobne wydatki']];
 const details=yearDetailChoices(actualPlan);
 assert.equal(yearChoices(actualPlan,'DBIT').length,21);
-assert.equal(details.length,54);assert.equal(new Set(details.map(x=>x[0]+'|'+x[1])).size,54);
+assert.equal(details.length,57);assert.equal(new Set(details.map(x=>x[0]+'|'+x[1])).size,57);
 for(const pick of details){
   const b=yearDetailBooking(pick,'Test');
   const proposed=[key,evt.date,evt.account,1849,'WYDATEK',b.category,b.sub,'TAK','','',JSON.stringify({currency:'PLN',nativeCents:1849,description:b.description})];
@@ -126,4 +126,33 @@ const groups=yearDetailGroups('Rezerwa ogólna','Rezerwa na drobne wydatki',[
 ]);
 assert.deepEqual(groups.map(g=>g.execution),[15,0,2.5,0,8]);assert.equal(groups.at(-1).legacy,true);
 assert(yearDetailGroups('Rezerwa ogólna','Rezerwa na drobne wydatki',[],false).every(g=>g.execution===null));
-console.log('PASS V90: 54 details across 21 unchanged posting buckets; normal/split/manual/refund/income/correction, persisted history, signed breakdown and unclassified legacy values.');
+// Clothing is a separate parent with exactly four people. Every path still
+// creates the original accepted ledger pair; the tag distinguishes the person.
+form=create(evt,{planRows:actualPlan});
+pair(form,'Odzież i obuwie');
+assert.deepEqual(options(select(form,'Podkategoria')),['','Sebastian','Ewa','Julka','Olek']);
+check(confirms(form).at(-1));assert(button(form).disabled);
+change(select(form,'Podkategoria'),'Julka');check(confirms(form).at(-1));
+req=await send(form);assert(validYearRequest(req,[evt],actualPlan));
+assert.deepEqual(req.slice(5,7),['Zdrowie, uroda i odzież','Zdrowie, uroda i odzież']);
+assert.equal(readYearDetail(req[5],req[6],JSON.parse(req[10]).description).name,'Julka');
+const clothingJournal=[header,['r','op','MAIL|'+key,evt.date,'2027-01','WYDATEK',req[5],req[6],evt.account,'',1849,'ZAKSIĘGOWANO','OK',1849,req[10]]];
+const clothingHistory=queueModel([], {journal:clothingJournal,decisions}).history[0];
+assert.equal(clothingHistory.displayCategory,'Odzież i obuwie');assert.equal(clothingHistory.detailName,'Julka');
+form=root();historyCorrectionForm(form,clothingHistory,context([evt],{planRows:actualPlan,journal:clothingJournal}));
+assert.equal(select(form,'Kategoria').value,'Odzież i obuwie');assert.equal(select(form,'Podkategoria').value,'Julka');
+check(confirms(form)[0]);assert(button(form,'Zapisz korektę').disabled);
+change(select(form,'Podkategoria'),'Olek');check(confirms(form)[0]);assert(!button(form,'Zapisz korektę').disabled);
+await button(form,'Zapisz korektę').onclick();req=submitted.at(-1);assert(validYearRequest(req,[evt],actualPlan,clothingJournal));
+assert.equal(readYearDetail(req[5],req[6],JSON.parse(req[10]).description).name,'Olek');
+// Same receipt can be divided between two members of the same category.
+form=create(evt,{planRows:actualPlan});check(confirms(form)[0]);
+const pc=selects(form,'Kategoria części'),ps=selects(form,'Podkategoria części');
+change(pc[0],'Odzież i obuwie');change(ps[0],'Sebastian');change(pc[1],'Odzież i obuwie');change(ps[1],'Ewa');
+const amounts=form.all(x=>x.tagName==='input'&&x.type==='number');input(amounts[0],'10');input(amounts[1],'8,49');check(confirms(form).at(-1));
+req=await send(form);assert(validYearRequest(req,[evt],actualPlan));
+assert.deepEqual(JSON.parse(req[10]).parts.map(p=>[readYearDetail(p.category,p.sub,p.description).name,p.cents]),[['Sebastian',1000],['Ewa',849]]);
+form=create({...evt,direction:'CRDT'},{planRows:actualPlan});change(select(form,'Rodzaj operacji'),'ZWROT');pair(form,'Odzież i obuwie','Ewa');check(confirms(form).at(-1));req=await send(form);
+assert.equal(req[4],'ZWROT');assert.equal(readYearDetail(req[5],req[6],JSON.parse(req[10]).description).name,'Ewa');
+assert(validYearRequest(req,[{...evt,direction:'CRDT'}],actualPlan));
+console.log('PASS V96: 57 details across 21 unchanged posting buckets; normal/split/manual/refund/income/correction, persisted history, signed breakdown and unclassified legacy values.');

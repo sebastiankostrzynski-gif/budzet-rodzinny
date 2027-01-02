@@ -3666,6 +3666,8 @@ const budgetDisk = (() => {
         color: '#e84393'
       },
 
+      'Odzież i obuwie': { icon: '👕', color: '#b478a3' },
+
       'Zdrowie i uroda': {
         icon: '❤️',
         color: '#e57373'
@@ -5313,12 +5315,13 @@ const bigDec = (() => {
     }
     function refreshVisibleCategoryHistory_(){
       const fallback=window.budgetYearFallback,year=Number(selectedYear),month=Number(selectedMonth),name=activeCategory_;
-      if(year!==2027||activeView_!=='category'||typeof fallback?.refreshCategoryHistory!=='function')return;
+      if((year!==2027&&!(year===2026&&name==='Ubrania i prezenty'))||activeView_!=='category'||typeof fallback?.refreshCategoryHistory!=='function')return;
       const same=()=>window.budgetYearFallback===fallback&&activeView_==='category'&&activeCategory_===name&&Number(selectedYear)===year&&Number(selectedMonth)===month;
       const status=document.getElementById('category-history-status');
       if(status)status.textContent='Aktualizuję historię 2026…';
       fallback.refreshCategoryHistory().then(()=>{
         if(!same())return;
+        if(year===2026){renderCategoryDetails(fallback.archiveCategory(month,name),true);return;}
         visibleCategoryHistory_=fallback.category(month,name);
         for(const slot of document.querySelectorAll('[data-history-slot]'))if(slot.dataset.historySlot==='category'||slot.closest('details')?.open)fillCategoryHistorySlot_(slot);
         if(status)status.textContent='';
@@ -5343,7 +5346,7 @@ const bigDec = (() => {
 
       if(window.budgetYearFallback && (year===2027||year===2026)){
         try{const fallback=window.budgetYearFallback,d=year===2027?fallback.category(month,categoryName):fallback.archiveCategory(month,categoryName);renderCategoryDetails(d,keepPosition);
-          if(year===2027&&typeof fallback.refreshCategoryHistory==='function'&&!fallback.categoryHistoryFresh?.())refreshVisibleCategoryHistory_();}
+          if((year===2027||year===2026&&categoryName==='Ubrania i prezenty')&&typeof fallback.refreshCategoryHistory==='function'&&!fallback.categoryHistoryFresh?.())refreshVisibleCategoryHistory_();}
         catch(error){showCategoryError(error.message);}
         return;
       }
@@ -5692,7 +5695,7 @@ tripsHtml = `
                     <div
                       class="subcategory-execution"
                     >
-                      ${data.native2027&&!data.nativeKnown?'—':formatPLN(subExecution)}
+                      ${(data.native2027||data.archiveDetailed)&&sub.execution==null?'—':formatPLN(subExecution)}
                     </div>
 
                     <div
@@ -5915,7 +5918,7 @@ tripsHtml = `
           <span
             class="subcategories-count"
             aria-label="Liczba podkategorii"
-          >${data.loadingDetails ? "…" : data.native2027 ? (data.subcategories||[]).reduce((n,s)=>n+Math.max(1,(s.detailGroups||[]).filter(g=>!g.legacy).length),0) : data.subcategories ? data.subcategories.length : 0}</span>
+          >${data.loadingDetails ? "…" : (data.native2027||data.archiveDetailed) ? (data.subcategories||[]).reduce((n,s)=>n+(s.legacy?0:Math.max(1,(s.detailGroups||[]).filter(g=>!g.legacy).length)),0) : data.subcategories ? data.subcategories.length : 0}</span>
         </div>
 
 
@@ -5929,7 +5932,7 @@ tripsHtml = `
       app.querySelector('.detail-sticky-bar').categorySignature = signature;
       visibleCategoryHistory_=data;
       revealSelectedHistory_(app);
-      if(data.native2027){
+      if(data.native2027||data.archiveDetailed){
         const panel=document.getElementById('entry-panel');
         [...panel.querySelectorAll('.subcategory-card')].forEach((card,i)=>{
           const sub=data.subcategories[i];if(!sub)return;
@@ -5950,12 +5953,14 @@ tripsHtml = `
               content.append(group);
             });
             detail.append(content);
-          }else if(data.nativeKnown){
+          }else if(data.archiveDetailed){return;}
+          else if(data.nativeKnown){
             detail.innerHTML='<summary><span>Zestawienie wydatków</span><span class="entry-chevron" aria-hidden="true">⌄</span></summary><div class="entry-subcontent">'+(sub.entries.length?rows(sub.entries):'<p class="entry-muted">Brak zaksięgowanych wydatków.</p>')+'</div>';
           }else return;
           card.append(detail);
         });
-        if(!data.nativeKnown){const msg=document.createElement('p');msg.className='entry-muted';msg.textContent='Wykonanie niepotwierdzone. Wyświetlamy wyłącznie limity planu.';panel.prepend(msg);}
+        if(data.native2027&&!data.nativeKnown){const msg=document.createElement('p');msg.className='entry-muted';msg.textContent='Wykonanie niepotwierdzone. Wyświetlamy wyłącznie limity planu.';panel.prepend(msg);}
+        if(data.archiveDetailed){const msg=document.createElement('p');msg.className='entry-muted';msg.textContent='Archiwalne kwoty miesięczne z arkusza 2026, bez osobnych limitów i listy transakcji.';panel.prepend(msg);}
       }else if(data.archiveSummary){document.getElementById('entry-panel').innerHTML='<p class="entry-muted">Dla wcześniejszych miesięcy 2026 dostępne jest archiwalne podsumowanie kategorii i historia wydatków z arkusza.</p>';}
       else if (!data.loadingDetails) initSubEntriesV23_();
       else if (data.category !== foodCategory_) {

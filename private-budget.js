@@ -5738,7 +5738,7 @@
         archiveDashboard: month=>{const d=archiveDashboard(archivePlan,archiveActual,month,priorSalary);d.native.readAt=archiveReadAt;return d;},
         decemberClose:()=>decemberClose(archiveActual,priorSalary),
         priorSalary,
-        archiveCategory:(month,name)=>archiveCategory(archivePlan,archiveActual,month,name),
+        archiveCategory:(month,name)=>archiveCategory(archivePlan,archiveActual,month,name,archivedExpenseHistory),
         refresh: refreshYearSnapshot, refreshArchive:refreshArchiveSnapshot, refreshCount:refreshYearCount,
         assignmentProgress:()=>{
           const root=document.querySelector('#app #budget-year-plan.assignment-wrap');
