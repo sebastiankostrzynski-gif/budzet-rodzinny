@@ -3,7 +3,7 @@ const src=fs.readFileSync('private-budget.js','utf8'),html=fs.readFileSync('inde
 const part=(a,b)=>{const i=src.indexOf(a),j=src.indexOf(b,i);assert(i>=0&&j>i);return src.slice(i,j)};
 const inline=html.split('id="budget-app-source">')[1].split('</script>')[0];
 new vm.Script(inline);
-const label=vm.runInNewContext(inline.slice(inline.indexOf('function usageLabel_'),inline.indexOf('function renderDashboard(data)'))+';usageLabel_');
+const label=vm.runInNewContext(inline.slice(inline.indexOf('function usageLabel_'),inline.indexOf('// Display only. Isolate preferences by budget month.'))+';usageLabel_');
 assert.equal(label(3194.35,3200),'&lt;100%');assert.equal(label(3201,3200),'&gt;100%');assert.equal(label(900,900),'100%');assert.equal(label(12,0),'—');
 (async()=>{
  const key='alerty24-queue|0000000000000000';

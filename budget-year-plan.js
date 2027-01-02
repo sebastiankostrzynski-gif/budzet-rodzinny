@@ -216,6 +216,11 @@ const clothesPeople=['Sebastian','Ewa','Julka','Olek'];
 const clothesUnassigned='Bez przypisania osoby / korekty',healthUnassigned='Zdrowie / odzież – do doprecyzowania';
 const clothesTag=person=>clothesCategory+' · '+person;
 const combinedHealthPair=(category,bucket)=>category===combinedHealth&&bucket===combinedHealth;
+// Presentation alias only: preserve the validated plan and posting keys.
+const reserveCategory='Rezerwa ogólna',reserveBucket='Rezerwa na drobne wydatki';
+const otherExpenseCategory='Pozostałe wydatki',otherExpenseBucket='Drobne wydatki i usługi';
+const reservePair=(category,bucket)=>category===reserveCategory&&bucket===reserveBucket;
+const otherExpenseUnassigned='Bez szczegółowego przypisania';
 // The two display categories persist to the original validated ledger pair.
 // The detail prefix is deliberately explicit so refunds, splits and corrections
 // survive reloads and other devices without rewriting the posting engine.
@@ -256,7 +261,7 @@ export function yearDetailChoices(planRows){
       ...clothesPeople.map(name=>[clothesCategory,name,bucket])
     ];
     const names=detailsFor(category,bucket);
-    return names.length?names.map(name=>[category,name,bucket]):[[category,bucket]];
+    return names.length?names.map(name=>[reservePair(category,bucket)?otherExpenseCategory:category,name,bucket]):[[category,bucket]];
   });
 }
 export function yearDetailBooking(choice,description){
@@ -266,6 +271,10 @@ export function yearDetailBooking(choice,description){
        (category===clothesCategory&&(clothesPeople.includes(name)||name===clothesUnassigned)))){
     const tag=category===healthCategory?name:name===clothesUnassigned?clothesCategory:clothesTag(name);
     return {category:combinedHealth,sub:combinedHealth,description:'['+tag+']'+(raw?' '+raw:'')};
+  }
+  if(category===otherExpenseCategory&&bucket===reserveBucket){
+    const tag=detailsFor(reserveCategory,reserveBucket).includes(name)?'['+name+']'+(raw?' '+raw:''):raw;
+    return {category:reserveCategory,sub:reserveBucket,description:tag};
   }
   const names=detailsFor(category,bucket);
   // Only a valid detailed choice can add a prefix. A single-child bucket
@@ -283,11 +292,11 @@ export function readYearDetail(category,bucket,description){
         const person=clothesPeople.find(p=>clothesTag(p)===name);
         if(person||name===clothesCategory)return {name:person||clothesUnassigned,description,tagged:true,displayCategory:clothesCategory};
       }
-      return {name,description,tagged:true};
+      return {name,description,tagged:true,...(reservePair(category,bucket)?{displayCategory:otherExpenseCategory}:{})};
     }
   }
   return {name:names.length===1?names[0]:'',description:raw,tagged:false,
-    ...(combinedHealthPair(category,bucket)?{displayCategory:healthUnassigned}:{})};
+    ...(combinedHealthPair(category,bucket)?{displayCategory:healthUnassigned}:reservePair(category,bucket)?{displayCategory:otherExpenseCategory}:{})};
 }
 export function yearDetailGroups(category,bucket,entries,known=true){
   const names=detailsFor(category,bucket);
@@ -691,9 +700,9 @@ function historyCorrectionForm(card,e,opts){
   desc.value=original.description;desc.maxLength=200;
   // An old transaction without detail remains unchanged until the owner
   // explicitly chooses a new detail; never silently classify archived spend.
-  const oldChoice=[original.displayCategory===healthUnassigned?e.category:original.displayCategory||e.category,original.name||e.sub];
+  const oldChoice=[original.displayCategory===healthUnassigned?e.category:original.displayCategory||e.category,original.name||(reservePair(e.category,e.sub)?otherExpenseUnassigned:e.sub)];
   if(!choices.some(x=>x[0]===oldChoice[0]&&x[1]===oldChoice[1])&&yearChoices(opts.planRows,'DBIT').some(x=>x[0]===e.category&&x[1]===e.sub)){
-    choices.unshift(oldChoice[0]===clothesCategory&&oldChoice[1]===clothesUnassigned?[...oldChoice,e.sub]:[e.category,e.sub,e.sub]);
+    choices.unshift((oldChoice[0]===clothesCategory&&oldChoice[1]===clothesUnassigned)||reservePair(e.category,e.sub)?[...oldChoice,e.sub]:[e.category,e.sub,e.sub]);
   }
   const selection=yearCategoryPicker(choices,()=>{confirm.checked=false;check();});selection.set(oldChoice);
   const confirm=make('input');confirm.type='checkbox';const label=make('label',' Potwierdzam korektę bez zmiany salda','y-meta');label.append(confirm);
@@ -817,7 +826,7 @@ export function showYearQueue(alertRows,onRetry,host,onBudget,options={}){
     card.append(title,make('b',e.cents===null?'—':hidden?'•••':e.currency==='PLN'?money.format(e.cents/100):(e.cents/100).toLocaleString('pl-PL')+' '+e.currency));
     const date=e.date?e.date+(e.date<'2027-01-01'?' · rozliczenie 2026':''):'Brak daty księgowania w mailu';
     card.append(make('small',date,'y-meta'));
-    if(mode==='history'){if(e.category)card.append(make('small',[e.displayCategory||e.category,e.detailName||(combinedHealthPair(e.category,e.sub)?'':e.sub)].filter((x,i,a)=>x&&a.indexOf(x)===i).join(' · '),'y-meta'));card.append(make('small',e.status,'y-meta'));if(e.correctable&&typeof opts.submit==='function')historyCorrectionForm(card,e,opts);return card;}
+    if(mode==='history'){if(e.category)card.append(make('small',[e.displayCategory||e.category,e.detailName||(combinedHealthPair(e.category,e.sub)?'':reservePair(e.category,e.sub)?otherExpenseUnassigned:e.sub)].filter((x,i,a)=>x&&a.indexOf(x)===i).join(' · '),'y-meta'));card.append(make('small',e.status,'y-meta'));if(e.correctable&&typeof opts.submit==='function')historyCorrectionForm(card,e,opts);return card;}
     if(mode==='pending'){
       const d=make('details');d.style.gridColumn='1/-1';d.append(make('summary','Wybierz kategorię'));
       d.setAttribute('data-assignment-edit','');
@@ -964,6 +973,7 @@ const allocationArt=['hipoteka','children','cash','retirement','cash'];
 
 const sebastianSalary='Pensja i świadczenie · Sebastian';
 const ewaSalary='Pensja i świadczenie · Ewa';
+const childrenBenefit='800+ na dwoje dzieci';
 // Bank operation date and budget period are independent. Only clearly identified
 // Sebastian payroll in the last seven calendar days is available next month.
 // No new journal row or balance adjustment is ever created by this projection.
@@ -1077,10 +1087,16 @@ export function yearDashboard(planRows,executionRows,journal,month,now=periodNow
   const current=key===now,future=key>now;
   for(const i of incomes){
     const paid=rows.some(r=>r.type==='WPŁYW'&&r.sub===i.name&&!carryOut.some(x=>x.id===r.id))||i.carriedIn?.length>0;
-    i.basis=!known?'unknown':future?'plan':current&&!paid&&i.name===ewaSalary?'plan':paid?'actual':'waiting';
-    i.usable=i.basis==='plan'?i.plan:known?i.actual:null;
+    // In the current month only, keep the expected Ewa salary and the unreceived
+    // part of 800+ in the budget, not in bank balances or the posting journal.
+    // 800+ may arrive as two separate 800 PLN receipts: replace only the part
+    // actually confirmed, and never add the full plan on top of a receipt.
+    i.provisional=known&&current?(i.name===ewaSalary&&!paid?Math.max(0,i.plan):
+      i.name===childrenBenefit?Math.max(0,diffMoney(i.plan,Math.max(0,i.actual))):0):0;
+    i.basis=!known?'unknown':future?'plan':i.provisional>0?(paid?'partial':'plan'):paid?'actual':'waiting';
+    i.usable=!known?null:future?i.plan:sumCents([i.actual,i.provisional]);
   }
-  const provisional=current&&known?sumCents(incomes.filter(i=>i.basis==='plan').map(i=>i.usable)):0;
+  const provisional=current&&known?sumCents(incomes.map(i=>i.provisional)):0;
   if(!known){for(const i of [...incomes,...allocations]){i.actual=null;i.carriedIn=[];i.carriedOut=[];}rows=[];transfers=[];carryIn=[];carryOut=[];}
   const bankIncome=known?(e.income??0):null;
   const actualIncome=known?sumCents([bankIncome,...carryIn.map(r=>r.amount),...carryOut.map(r=>-r.amount)]):null;
@@ -1089,7 +1105,7 @@ export function yearDashboard(planRows,executionRows,journal,month,now=periodNow
   const available=known?diffMoney(diffMoney(effectiveIncome,actualExpense),actualAlloc):null;
   const remainingAllocation=known?sumCents(allocations.map(a=>Math.max(0,diffMoney(a.plan,a.actual??0)))):null;
   // Plan reserve is separate from listed allocations, not an already posted debit.
-  const forecastIncome=known?sumCents(incomes.map(i=>i.basis==='actual'||i.actual?i.actual:i.basis==='waiting'?i.plan:i.usable)):null;
+  const forecastIncome=known?sumCents(incomes.map(i=>i.basis==='partial'?i.usable:i.basis==='actual'||i.actual?i.actual:i.basis==='waiting'?i.plan:i.usable)):null;
   // Keep the append-only audit ledger intact, but show only effective expense entries.
   const reversed=new Set(rows.filter(r=>r.type==='WYDATEK'&&r.correctionOf&&r.amount<0).map(r=>r.correctionOf));
   const visibleRows=rows.filter(r=>!reversed.has(r.id)&&!(r.correctionOf&&r.amount<0));
@@ -1101,7 +1117,9 @@ export function yearDashboard(planRows,executionRows,journal,month,now=periodNow
       return {name:l.name,budget:l.value,execution:x,remaining:known?diffMoney(l.value,x):null,entries,detailGroups:yearDetailGroups(c.name,l.name,entries,known)};
     })};
   });
-  const categories=splitHealthClothesCategories(planRows,month,baseCategories,known);
+  const categories=splitHealthClothesCategories(planRows,month,baseCategories,known).map(c=>c.name===reserveCategory?{
+    ...c,name:otherExpenseCategory,subcategories:c.subcategories.map(l=>l.name===reserveBucket?{...l,name:otherExpenseBucket}:l)
+  }:c);
   const remainingExpense=known?sumCents(categories.map(c=>Math.max(0,diffMoney(c.budget,c.execution)))):null;
   const outlook=known?future?p.remainder:current?diffMoney(diffMoney(diffMoney(forecastIncome,actualExpense+remainingExpense),actualAlloc+remainingAllocation),plannedReserve):diffMoney(diffMoney(actualIncome,actualExpense),actualAlloc):null;
   return {native2027:true,year:2027,monthNumber:month,maxYear:2027,maxMonth:12,isCurrentMonth:key===now,isClosedMonth:key<now,
@@ -1130,7 +1148,7 @@ export function foodDailyBudget(year,month,execution,now=new Date()){
 const archiveHistorySpec=[{"tab":"T4 Finansowe","end":22,"total":21},{"tab":"T5 Mieszkanie","end":57,"total":57},{"tab":"T6 Transport","end":39,"total":39},{"tab":"T7 Wyżywienie i chemia","end":47,"total":47},{"tab":"T8 Rachunki i inne opłaty","end":23,"total":23},{"tab":"T9 Dzieci","end":67,"total":67},{"tab":"T10 Taniec Julki","end":80,"total":80},{"tab":"T11 Zdrowie i uroda","end":45,"total":45},{"tab":"T12 Ubrania i prezenty","end":313,"total":313},{"tab":"T13 Urlop, hobby i rozrywka","end":126,"total":126},{"tab":"T14 Inne wydatki","end":20,"total":20},{"tab":"T15 Jednorazowe wydatki","end":23,"total":23}];
 const archiveHistoryLabels={"1:57":"RAZEM:","4:4":"I. RACHUNKI I SUBSKRYPCJE","1:5":"Czynsz","1:8":"Energia elektryczna","1:10":"Rozliczenie mediów - ogrzewanie, woda","1:11":"II. WYPOSAŻENIE I DROBNE ZAKUPY DO MIESZKANIA","4:5":"Internet / TV / telefony + Netflix","4:6":"Spotify","4:7":"Disney+","4:8":"SkyShowtime / Prime Video / Apple TV / Player / HBO","4:9":"Pamięć do iPhone","4:10":"Allegro Smart","4:11":"Synthiaiapp","4:12":"Chat GPT","4:13":"Abonament cookido + diety","4:14":"- Smart Skrtchers","4:15":"Inne abonamenty","3:47":"RAZEM:","3:6":"- Żabka","3:7":"- Biedronka","3:8":"- Lidl","3:9":"- Spar, Auchan, Tesco, Carrefour, Kaufland, Selgros","3:10":"- Hala Wola, Blaszak, bazarek","3:11":"- Lewiatan, Frisco, Dino, inne","3:12":"- piekarnie i cukiernie","3:13":"- wędliny i mięso, ryby, jajka","3:14":"- warzywa, owoce","3:16":"- pączki i lody","3:18":"- McDonald, Popeyes, KFC, Burger King, stacje paliw","3:21":"- Zdrofit","3:22":"- rower (Seba)","3:23":"- bawialnie, basen","3:24":"- Prestige i akrobatyka, zawody, obozy","3:25":"- kino","3:26":"- kateringi","3:27":"- sushi","3:28":"- thai me up","3:29":"- PESTO","3:30":"- COM VIET, EAT MY","3:31":"- CRAZY BUBBLE","3:32":"- TUTTI SANTI","3:33":"- RAMENOWNIA","3:34":"- Villa Ricona","3:35":"- pierogi","3:45":"- Pizza","3:19":"- Seby praca XTB","3:20":"- Ewy praca (Mondelez)","3:36":"- Julka - szkoła","3:5":"- Rossmann i Super Pharm i inne chemiczne","2:39":"RAZEM:","0:6":"- kredyt BMW 540i","2:7":"- dodatkowe tankowania","2:37":"- paliwo","2:30":"V. Wynajem","2:8":"II. Samochody - serwis i eksploatacja","2:21":"III. Ubezpieczenia i opłaty","2:27":"- parking, wjazdówki","2:38":"- autostrada","2:5":"- Seba - komunikacja miejska","2:6":"- Ewa","2:24":"- samolot","2:25":"- PKP, autobus","2:26":"- taxi, UBER, BlaBlaCar, Bolt","2:29":"- bilety komunikacji miejskiej, karty","5:67":"RAZEM:","5:5":"Przedszkole - Oluś","5:6":"Obiady w szkole - Julka","5:10":"Librus","5:26":"Przedmioty do szkoły","5:27":"Wyprawka przedszkole (Oluś)","5:28":"Rada Rodziców","5:29":"Składki klasowe i przedszkolne","5:30":"Świetlica","5:31":"Kiermasze","5:32":"Książki","5:36":"- Obrus na wigilię klasową Julki","5:7":"Nauka angielskiego - Julka","5:8":"Nauka angielskiego -Olek","5:9":"Dodatkowe zajęcia w przedszkolu -Oluś","5:11":"Inne zajęcia","5:13":"II. Sport i zajęcia","5:21":"Niania","5:22":"Opieka ZDROFIT","5:23":"Wycieczki i wyjazdy szkolne","5:34":"Wycieczki i wyjazdy","5:38":"V. Zabawki i inne","6:80":"RAZEM:","6:5":"Zajęcia regularne:","6:20":"Zajęcia dodatkowe:","6:10":"- warsztaty (Giancarlo Tarabella, Simon, Maddy, Ellen)","6:7":"- open classes, zajęcia regularne","6:14":"- formacja","6:15":"- mini formacja","6:18":"- zajęcia dodatkowe (Adrianna Bilecka-technia tańca)","6:19":"- składki","6:21":"- dodatkowa akrobatyka (Damian)","6:22":"- zajęcia dodatkowe (Wiktoria)","6:23":"- zajęcia dodatkowe (Wygibała, Nawrot)","6:8":"- solówka","6:9":"- duet","6:11":"- balet","6:16":"- zajęcia dodatkowe-solo (Dominika)","6:17":"- zajęcia dodatkowe-duet (Dominika)","6:24":"Zawody / warsztaty /  występy:","6:40":"- licencja","6:25":"- MEDS (Raszyn)","6:27":"- zawody Mogilno","6:28":"- Mistrzostwa Polski","6:30":"- Diamonds","6:31":"- Move with Love 2026","6:34":"- Polish Dance League 2026","6:26":"- warsztaty - DISCO FEVER","6:29":"- warsztaty Stretching.coach","6:36":"Stroje i wyposażenie:","6:75":"Regeneracja:","6:69":"- Egurrola Winter + gotówka","6:72":"- obóz Prestige (Summer) + jedzenie","7:45":"RAZEM:","8:4":"Ubrania","7:5":"Apteka","7:15":"Tabletki na cholesterol (Seba)","7:16":"Tabletki (włosy, stres, libido) i suplementy (Ewa)","7:9":"Okulista - Olek","7:10":"Alergolog - Olek","7:11":"Fiberoskopia - Olek","7:12":"Pobranie krwi - Olek","7:13":"USG płuc (Olek)","7:23":"- Julka - dodatkowe badanie","7:6":"Stomatolog (Seba) - czyszczenie zębów","7:7":"Stomatolog (Olek)","7:8":"Stomatolog i ortodonta (Julka)","7:14":"Fluoryzacja (Oluś)","7:19":"Stomatolog (Ewa)","7:22":"- Ewa - stomatolog","7:26":"- fryzjer Julki","7:27":"- fryzjer Ewa","7:28":"- paznokcie Ewa","7:29":"- fryzjer Seba","7:30":"- fryzjer Olek","7:31":"- fryzjer Julka","7:37":"III. HIGIENA I KOSMETYKA","8:199":"Prezenty","11:4":"I. Komunia:","8:200":"a) XTB pracownicy:","8:211":"b) MONDELEZ pracownicy:","8:296":"d) inne:","8:222":"b) imieniny i urodziny:","8:261":"c) na Święta:","9:126":"RAZEM:","9:4":"I. ROZRYWKA:","9:86":"V. HOBBY I ROZWÓJ OSOBISTY - DOROŚLI","9:87":"1) UBIÓR NA ROWER (SEBA) i basen","9:97":"2) AKCESORIA, CZĘŚCI, SERWIS","9:117":"3) UBEZPIECZENIE OC ROWERZYSTY","9:121":"4) NAUKA WŁASNA","9:21":"1) SZCZAWNICA - NARTY","9:38":"3) CHORWACJA, WENECJA, WIEDEŃ","9:46":"4) POGORZELICA","9:32":"2) RZYM","9:51":"5) CZORSZTYN","9:63":"6) MIKOŁAJKI","0:5":"- hipoteczny - Powstańców Śląskich","0:7":"- kredyt rower FACTOR","0:8":"- kredyt Thermomix TM7","0:9":"- kredyt żelazko","0:10":"- kredyt Garmin","0:11":"- rata kredytu Alior","0:12":"- kredyt Roomba","0:22":"- kredyt iPhone 17 Pro","0:13":"Ubezpieczenia osobowe:","10:20":"RAZEM:","4:16":"II. POZOSTAŁE OPŁATY","0:20":"- opłaty bankowe, przewalutowania","4:17":"Poczta Polska, kurier, OLX","4:18":"Paszporty (wnioski + zdjęcia)","4:19":"Inne drobne opłaty","4:20":"Drukowanie","10:5":"- szewc","10:7":"- etui na telefon, szkło hartowane i inne","10:8":"- TEMU i ALIEXPRESS, PEPCO","10:10":"- sklep DIY i TIGER","10:13":"- krawcowa","10:15":"- ACTION (lampki do Żanci i inne)","8:5":"a) Julka:","8:84":"b) Olek:","8:132":"c) Ewa:","8:174":"c) Seba:"};
 const archiveHistoryMap={
-"Dom i rachunki":{"rows":[[1,57],[4,4]],"note":"2026: mieszkanie oraz rachunki i subskrypcje; pozostałe opłaty w rezerwie.","b":{"Mieszkanie i media":{"rows":[[1,57]],"d":{"Czynsz":[[1,5]],"Media":[[1,8],[1,10]],"Wyposażenie domu":{"rows":[[1,11]],"note":"2026: wyposażenie i drobne zakupy mieszkaniowe łącznie."}}},"Telekomunikacja i subskrypcje":{"rows":[[4,4]],"d":{"Internet i telefon":{"rows":[[4,5]],"note":"2026: razem z TV i Netflixem, bez odrębnego rozbicia."},"Subskrypcje":{"rows":[[4,6],[4,7],[4,8],[4,9],[4,10],[4,11],[4,12],[4,13],[4,14],[4,15]],"note":"2026: osobno wykazane subskrypcje, bez Netflixa ujętego z telefonem."}}}}},
+"Dom i rachunki":{"rows":[[1,57],[4,4]],"note":"2026: mieszkanie oraz rachunki i subskrypcje; pozostałe opłaty w kategorii Pozostałe wydatki.","b":{"Mieszkanie i media":{"rows":[[1,57]],"d":{"Czynsz":[[1,5]],"Media":[[1,8],[1,10]],"Wyposażenie domu":{"rows":[[1,11]],"note":"2026: wyposażenie i drobne zakupy mieszkaniowe łącznie."}}},"Telekomunikacja i subskrypcje":{"rows":[[4,4]],"d":{"Internet i telefon":{"rows":[[4,5]],"note":"2026: razem z TV i Netflixem, bez odrębnego rozbicia."},"Subskrypcje":{"rows":[[4,6],[4,7],[4,8],[4,9],[4,10],[4,11],[4,12],[4,13],[4,14],[4,15]],"note":"2026: osobno wykazane subskrypcje, bez Netflixa ujętego z telefonem."}}}}},
 "Żywność i chemia":{"rows":[[3,47]],"b":{"Żywność, jedzenie na mieście i chemia":{"rows":[[3,47]],"d":{"Zakupy spożywcze":{"rows":[[3,6],[3,7],[3,8],[3,9],[3,10],[3,11],[3,12],[3,13],[3,14],[3,16]],"note":"2026: osobno wykazane zakupy spożywcze; mieszanych pozycji nie dzielono."},"Jedzenie na mieście":{"rows":[[3,18],[3,21],[3,22],[3,23],[3,24],[3,25],[3,26],[3,27],[3,28],[3,29],[3,30],[3,31],[3,32],[3,33],[3,34],[3,35],[3,45]],"note":"2026: rozpoznane pozycje, poza pracą i szkołą."},"Posiłki w pracy i szkole":[[3,19],[3,20],[3,36]],"Chemia domowa":{"rows":[[3,5]],"note":"2026: drogerie i artykuły chemiczne łącznie."}}}}},
 "Transport":{"rows":[[2,39],[0,6]],"note":"2026: transport wraz z ratą samochodu (poprzednio w Finansowych).","b":{"Transport i samochody":{"rows":[[2,39],[0,6]],"d":{"Paliwo":[[2,7],[2,37]],"Wynajem i leasing aut":{"rows":[[2,30],[0,6]],"note":"2026: wynajem oraz rata samochodu."},"Serwis i opony":{"rows":[[2,8]],"note":"2026: serwis i eksploatacja samochodów łącznie."},"Ubezpieczenia":[[2,21]],"Parkingi i autostrady":[[2,27],[2,38]],"Komunikacja i taxi":[[2,5],[2,6],[2,24],[2,25],[2,26],[2,29]]}}}},
 "Dzieci i edukacja":{"rows":[[5,67]],"b":{"Szkoła, opieka, basen i zajęcia Olka":{"rows":[[5,67]],"d":{"Szkoła i przedszkole":{"rows":[[5,5],[5,6],[5,10],[5,26],[5,27],[5,28],[5,29],[5,30],[5,31],[5,32],[5,36]],"note":"2026: rozpoznane opłaty szkolne i przedszkolne."},"Zajęcia dodatkowe":[[5,7],[5,8],[5,9],[5,11],[5,13]],"Opieka":[[5,21],[5,22]],"Wycieczki szkolne":[[5,23],[5,34]],"Zabawki i akcesoria":[[5,38]]}}}},
@@ -1139,7 +1157,7 @@ const archiveHistoryMap={
 "Prezenty i uroczystości":{"rows":[[8,199],[11,4]],"note":"2026: prezenty oraz komunia (wcześniej w jednorazowych wydatkach).","b":{"Prezenty, święta i urodziny":{"rows":[[8,199],[11,4]],"d":{"Prezenty":[[8,200],[8,211],[8,296]],"Urodziny":{"rows":[[8,222]],"note":"2026: imieniny i urodziny łącznie."},"Święta":[[8,261]],"Inne uroczystości":[[11,4]]}}}},
 "Wyjazdy, hobby i wypoczynek":{"rows":[[9,126]],"b":{"Rozrywka i hobby w domu":{"rows":[[9,4],[9,86]],"d":{"Rozrywka":[[9,4]],"Sport i hobby":[[9,87],[9,97],[9,117]],"Nauka dorosłych":[[9,121]]}},"Rodzinny wyjazd zimowy":{"rows":[[9,21]],"note":"2026: wyjazd narciarski w Szczawnicy.","d":{"Ferie zimowe":[[9,21]]}},"Rodzinne wakacje letnie":{"rows":[[9,38],[9,46]],"note":"2026: rozpoznane wakacje – Chorwacja i Pogorzelica.","d":{"Wakacje letnie":[[9,38],[9,46]]}},"Krótsze wyjazdy rodzinne":{"rows":[[9,32],[9,51],[9,63]],"note":"2026: Rzym, Czorsztyn i Mikołajki.","d":{"Krótsze wyjazdy":[[9,32],[9,51],[9,63]]}}}},
 "Raty obowiązkowe i polisy":{"rows":[[0,5],[0,7],[0,8],[0,9],[0,10],[0,11],[0,12],[0,22],[0,13]],"note":"2026: raty bez samochodu i podatków oraz polisy osobowe.","b":{"Obowiązkowa rata hipoteczna":{"rows":[[0,5]],"d":{"Hipoteka":[[0,5]]}},"Raty sprzętu":{"rows":[[0,7],[0,8],[0,9],[0,10],[0,11],[0,12]],"note":"2026: pozostałe raty kredytowe poza hipoteką, autem i iPhone’em.","d":{"Raty sprzętu":[[0,7],[0,8],[0,9],[0,10],[0,11],[0,12]]}},"Raty za iPhone’a 17 Pro":{"rows":[[0,22]],"d":{"Raty iPhone’a":[[0,22]]}},"Polisy osobowe":{"rows":[[0,13]],"d":{"Polisy osobowe":[[0,13]]}}}},
-"Rezerwa ogólna":{"rows":[[10,20],[4,16],[0,20]],"note":"2026: inne wydatki, pozostałe opłaty i opłaty bankowe (bez PIT).","b":{"Rezerwa na drobne wydatki":{"rows":[[10,20],[4,16],[0,20]],"d":{"Przesyłki i poczta":[[4,17]],"Dokumenty i opłaty urzędowe":[[4,18]],"Drobne zakupy i usługi":{"rows":[[4,19],[4,20],[10,5],[10,7],[10,8],[10,10],[10,13],[10,15]],"note":"2026: tylko wyraźnie opisane drobne zakupy i usługi."}}}}}
+"Pozostałe wydatki":{"rows":[[10,20],[4,16],[0,20]],"note":"2026: inne wydatki, pozostałe opłaty i opłaty bankowe (bez PIT).","b":{"Drobne wydatki i usługi":{"rows":[[10,20],[4,16],[0,20]],"d":{"Przesyłki i poczta":[[4,17]],"Dokumenty i opłaty urzędowe":[[4,18]],"Drobne zakupy i usługi":{"rows":[[4,19],[4,20],[10,5],[10,7],[10,8],[10,10],[10,13],[10,15]],"note":"2026: tylko wyraźnie opisane drobne zakupy i usługi."}}}}}
 };
 
 
@@ -1195,6 +1213,7 @@ export function buildArchiveExpenseHistory(valueRanges,actual){
   return result;
 }
 export function yearCategory(plan,actual,journal,month,name,priorSalary=null,alertRows=null,archivePlan=null,archiveActual=null,now=new Date(),archiveHistory=null){
+  if(name===reserveCategory)name=otherExpenseCategory;
   const period=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Warsaw',year:'numeric',month:'2-digit'}).format(now);
   const d=yearDashboard(plan,actual,journal,month,period,priorSalary,alertRows),c=d.categories.find(x=>x.name===name);
   if(!c)throw Error('Nie znaleziono kategorii.');

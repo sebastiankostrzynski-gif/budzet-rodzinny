@@ -3565,7 +3565,7 @@ const budgetDisk = (() => {
       );
     }
 
-    const categoryStyleAlias_={'Dom i rachunki':'Mieszkanie','Żywność i chemia':'Wyżywienie i chemia','Dzieci i edukacja':'Dzieci','Zdrowie, uroda i odzież':'Zdrowie i uroda','Prezenty i uroczystości':'Ubrania i prezenty','Wyjazdy, hobby i wypoczynek':'Urlop, hobby i rozrywka','Raty obowiązkowe i polisy':'Finansowe','Rezerwa ogólna':'Inne wydatki'};
+    const categoryStyleAlias_={'Dom i rachunki':'Mieszkanie','Żywność i chemia':'Wyżywienie i chemia','Dzieci i edukacja':'Dzieci','Zdrowie, uroda i odzież':'Zdrowie i uroda','Prezenty i uroczystości':'Ubrania i prezenty','Wyjazdy, hobby i wypoczynek':'Urlop, hobby i rozrywka','Raty obowiązkowe i polisy':'Finansowe','Rezerwa ogólna':'Inne wydatki','Pozostałe wydatki':'Inne wydatki'};
     function changeMonth(delta) {
       if (!selectedYear || !selectedMonth || isMonthLoading) return;
       if(window.budgetYearFallback){
@@ -4220,7 +4220,7 @@ function formatHistoryValue(value) {
 
 
 let categorySort_='spending',categoryPins_=[],budgetReturnY_=0;
-try{categorySort_=localStorage.getItem('budget-category-sort')||'spending';categoryPins_=JSON.parse(localStorage.getItem('budget-category-pins')||'[]');if(!Array.isArray(categoryPins_))categoryPins_=[];}catch(_){}
+try{categorySort_=localStorage.getItem('budget-category-sort')||'spending';categoryPins_=JSON.parse(localStorage.getItem('budget-category-pins')||'[]');if(!Array.isArray(categoryPins_))categoryPins_=[];else categoryPins_=[...new Set(categoryPins_.map(x=>x==='Rezerwa ogólna'?'Pozostałe wydatki':x))];}catch(_){}
 function categoryCompare_(a,b){
  const pinned=Number(categoryPins_.includes(b.name))-Number(categoryPins_.includes(a.name));if(pinned)return pinned;
  const n=x=>Number(x)||0;
@@ -4552,7 +4552,7 @@ const bigDec = (() => {
     function nativeIncomeLine_(i){
       const fmt=v=>v==null?'—':formatPLN(v);
       const actual=i.basis==='actual',planned=i.basis==='plan';
-      const status=actual?'Wpływ faktyczny · plan '+fmt(i.plan):planned?'Planowane · do wpływu':i.basis==='unknown'?'Odczyt niepotwierdzony':'Oczekuje na wpływ · plan '+fmt(i.plan);
+      const status=i.basis==='partial'?'Faktycznie '+fmt(i.actual)+' · jeszcze planowane '+fmt(i.provisional):actual?'Wpływ faktyczny · plan '+fmt(i.plan):planned?'Planowane · do wpływu':i.basis==='unknown'?'Odczyt niepotwierdzony':'Oczekuje na wpływ · plan '+fmt(i.plan);
       const inLines=(i.carriedIn||[]).map(r=>'<small>Wynagrodzenie z '+escapeHtml(r.day)+' · w budżecie tego miesiąca: '+fmt(r.amount)+'</small>').join('');
       const outLines=(i.carriedOut||[]).map(r=>'<small>Wynagrodzenie z '+escapeHtml(r.day)+' · w budżecie następnego miesiąca: '+fmt(r.amount)+'</small>').join('');
       return '<div class="entry-row"><div><span>'+escapeHtml(i.name)+'</span><small>'+escapeHtml(status)+'</small>'+inLines+outLines+'</div><strong>'+fmt(i.usable)+'</strong></div>';
@@ -4712,7 +4712,7 @@ const bigDec = (() => {
           ? 'Wynik miesiąca'
           : transferMonth ? 'Pozostało w budżecie' : 'Wolne środki teraz';
 
-      const mainCardStatus = native ? (!model.known?'Wykonanie niepotwierdzone':isClosedMonth?'':isCurrentMonth?(model.provisional?'Z planem wpływu Ewy':'Po zaksięgowaniu'):'Plan miesiąca') :
+      const mainCardStatus = native ? (!model.known?'Wykonanie niepotwierdzone':isClosedMonth?'':isCurrentMonth?(model.provisional?'Z planowanymi wpływami':'Po zaksięgowaniu'):'Plan miesiąca') :
         isClosedMonth
           ? ''
           : mainCardValue === null ? 'Obliczanie…' : mainCardValue < 0
@@ -4925,7 +4925,7 @@ const bigDec = (() => {
 
           <div class="main-card-description">
             ${
-              close ? 'Po rozdysponowaniu · według arkusza' : december2026 ? 'Rozliczenie niepotwierdzone — sprawdź odczyt' : native ? (!model.known?'Wykonanie niepotwierdzone — sprawdź odczyt':isCurrentMonth?(model.provisional?'Wpływy faktyczne + plan Ewy do jej wypłaty, po wydatkach':'Wpływy faktyczne, po wydatkach i alokacjach'):isClosedMonth?'Wpływy minus wydatki · miesiąc zamknięty':'Plan po wydatkach i odkładaniu oszczędności') : isClosedMonth
+              close ? 'Po rozdysponowaniu · według arkusza' : december2026 ? 'Rozliczenie niepotwierdzone — sprawdź odczyt' : native ? (!model.known?'Wykonanie niepotwierdzone — sprawdź odczyt':isCurrentMonth?(model.provisional?'Wpływy faktyczne i planowane do czasu zaksięgowania, po wydatkach i alokacjach':'Wpływy faktyczne, po wydatkach i alokacjach'):isClosedMonth?'Wpływy minus wydatki · miesiąc zamknięty':'Plan po wydatkach i odkładaniu oszczędności') : isClosedMonth
                 ? (
                     monthlyResult < 0
                       ? 'Wydatki były wyższe od wpływów · miesiąc zamknięty'
@@ -4952,7 +4952,7 @@ const bigDec = (() => {
             <div class="summary-value">
               ${close?formatPLN(close.income):native&&isCurrentMonth?actualAmount(model.effectiveIncome):adapted?actualAmount(data.dochody):formatPLN(dochody)}
             </div>
-            ${native&&isCurrentMonth?'<div class="summary-label">Faktyczne w budżecie: '+actualAmount(data.dochody)+'</div>'+(model.provisional?'<div class="summary-label">Plan Ewy: '+formatPLN(model.provisional)+'</div>':''):adapted?'<div class="summary-label">Plan: '+formatPLN(model.planIncome)+'</div>':''}
+            ${native&&isCurrentMonth?'<div class="summary-label">Faktyczne w budżecie: '+actualAmount(data.dochody)+'</div>'+(model.incomes||[]).filter(i=>i.provisional>0).map(i=>'<div class="summary-label">'+escapeHtml(i.name==='Pensja i świadczenie · Ewa'?'Plan Ewy':i.name==='800+ na dwoje dzieci'?'Plan 800+':'Plan '+i.name)+': '+formatPLN(i.provisional)+'</div>').join(''):adapted?'<div class="summary-label">Plan: '+formatPLN(model.planIncome)+'</div>':''}
 
           <span class="income-entry-hint">Zobacz źródła <span aria-hidden="true">›</span></span></button>
 
@@ -5333,6 +5333,7 @@ const bigDec = (() => {
     }
 
     function openCategory(categoryName, keepPosition = false) {
+      if(Number(selectedYear)===2027&&categoryName==='Rezerwa ogólna')categoryName='Pozostałe wydatki';
       if(activeView_==='dashboard')budgetReturnY_=window.scrollY;
       activeView_ = 'category';
       activeCategory_ = categoryName;

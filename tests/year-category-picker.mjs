@@ -104,7 +104,7 @@ for(const pick of details){
 }
 const sample={...evt,description:'InPost test'};
 form=create(sample,{planRows:actualPlan});
-pair(form,'Rezerwa ogólna');
+pair(form,'Pozostałe wydatki');
 assert.deepEqual(options(select(form,'Podkategoria')),['','Przesyłki i poczta','Dokumenty i opłaty urzędowe','Drobne zakupy i usługi','Nieprzewidziane wydatki']);
 check(confirms(form).at(-1));assert(button(form).disabled);
 change(select(form,'Podkategoria'),'Przesyłki i poczta');check(confirms(form).at(-1));req=await send(form);
@@ -112,12 +112,19 @@ assert.deepEqual(req.slice(3,7),[1849,'WYDATEK','Rezerwa ogólna','Rezerwa na dr
 const header=['ID wiersza','ID operacji','ID źródła','Data operacji ISO','Miesiąc','Typ','Kategoria','Podkategoria','Z rachunku','Na rachunek','Grosze','Stan','Kontrola','Kwota zdarzenia gr','Dane operacji JSON'];
 const posted=[header,['r','op','MAIL|'+key,evt.date,'2027-01','WYDATEK',req[5],req[6],evt.account,'',1849,'ZAKSIĘGOWANO','OK',1849,req[10]]];
 const model=queueModel([], {journal:posted,decisions});
-assert.equal(model.history[0].detailName,'Przesyłki i poczta');assert.equal(model.history[0].description,'InPost test');
+assert.equal(model.history[0].displayCategory,'Pozostałe wydatki');assert.equal(model.history[0].detailName,'Przesyłki i poczta');assert.equal(model.history[0].description,'InPost test');
 form=root(); historyCorrectionForm(form,model.history[0],context([evt],{planRows:actualPlan,journal:posted}));
-assert.equal(select(form,'Podkategoria').value,'Przesyłki i poczta');check(confirms(form)[0]);assert(button(form,'Zapisz korektę').disabled,'reopening must not create another booking');
-pair(form,'Rezerwa ogólna','Drobne zakupy i usługi');check(confirms(form)[0]);
+assert.equal(select(form,'Kategoria').value,'Pozostałe wydatki');assert.equal(select(form,'Podkategoria').value,'Przesyłki i poczta');check(confirms(form)[0]);assert(button(form,'Zapisz korektę').disabled,'reopening must not create another booking');
+pair(form,'Pozostałe wydatki','Drobne zakupy i usługi');check(confirms(form)[0]);
 assert(!button(form,'Zapisz korektę').disabled);await button(form,'Zapisz korektę').onclick();req=submitted.at(-1);
 assert.equal(req[6],'Rezerwa na drobne wydatki');assert.equal(JSON.parse(req[10]).description,'[Drobne zakupy i usługi] InPost test');
+const legacyPosted=structuredClone(posted);legacyPosted[1][14]=JSON.stringify({currency:'PLN',nativeCents:1849,description:'Stary wydatek'});
+const legacyHistory=queueModel([], {journal:legacyPosted,decisions}).history[0];
+assert.equal(legacyHistory.displayCategory,'Pozostałe wydatki');
+form=root(); historyCorrectionForm(form,legacyHistory,context([evt],{planRows:actualPlan,journal:legacyPosted}));
+assert.equal(select(form,'Kategoria').value,'Pozostałe wydatki');
+assert.equal(select(form,'Podkategoria').value,'Bez szczegółowego przypisania');
+check(confirms(form)[0]);assert(button(form,'Zapisz korektę').disabled);
 const groups=yearDetailGroups('Rezerwa ogólna','Rezerwa na drobne wydatki',[
   {amount:18.49,originalDescription:'[Przesyłki i poczta] InPost test'},
   {amount:-3.49,originalDescription:'[Przesyłki i poczta] Zwrot'},

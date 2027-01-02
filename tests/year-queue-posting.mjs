@@ -65,7 +65,7 @@ const qtxt=s=>q.all(el=>el.textContent===s)[0];
 const item=q.all(e=>e.tagName==='article')[0];
 const select=label=>item.all(e=>e.tagName==='select'&&e.attributes['aria-label']===label)[0];
 const choose=(e,v)=>{e.value=v;e.onchange?.();};
-choose(select('Kategoria'),'Rezerwa ogólna');choose(select('Podkategoria'),'Przesyłki i poczta');
+choose(select('Kategoria'),'Pozostałe wydatki');choose(select('Podkategoria'),'Przesyłki i poczta');
 const confirm=item.all(e=>e.tagName==='input'&&e.type==='checkbox').at(-1);confirm.checked=true;confirm.onchange();
 await item.all(e=>e.tagName==='button'&&e.textContent==='Zapisz przypisanie')[0].click();
 assert(receipt);assert(qtxt('Do przypisania · 0'));assert(!q.all(e=>e.tagName==='article').length);assert(qtxt('Historia · 1'));
