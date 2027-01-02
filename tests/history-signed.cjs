@@ -37,3 +37,19 @@ assert(!app.includes('Uwzględniono '+"'+formatPLN(model.pendingExpense)"));
 assert(app.includes('W trakcie księgowania: '+"'+formatPLN(model.pendingExpense)"));
 assert(app.includes('Z planowanymi wpływami'));
 console.log('PASS: signed history, year colors, negative/positive/zero/missing values, totals, selection, collapsed scope and compact budget status');
+
+// Native and archived large-expense details use the existing CSS arrow.
+// The outlook keeps its own single arrow; native details still toggle normally.
+const nativeStart=app.indexOf('    function nativeOutlook_(d)');
+const nativeEnd=app.indexOf('    function renderDashboard(data)',nativeStart);
+assert(nativeStart>=0&&nativeEnd>nativeStart);
+vm.runInContext(app.slice(nativeStart,nativeEnd),ctx);
+const expense=ctx.nativeBigExpenses_({native:{known:true,rows:[{type:'WYDATEK',amount:120,description:'Test',day:'2027-01-02'}]}});
+assert.match(expense,/<details class="month-outlook" id="big-dec"><summary><span class="outlook-heading"><strong>Większe wydatki<\/strong><\/span><\/summary>/);
+assert(!expense.includes('outlook-chevron'));
+assert(expense.includes('120.00 zł'));
+assert.match(html,/#big-dec summary:after\{content:"";/);
+assert.match(html,/#big-dec\[open\]>summary:after/);
+const outlook=ctx.nativeOutlook_({isCurrentMonth:true,native:{outlook:20,forecastIncome:100,actualExpense:50,remainingExpense:30,actualAlloc:0,remainingAllocation:0,plannedReserve:0,planRemainder:20}});
+assert.equal((outlook.match(/outlook-chevron/g)||[]).length,1);
+console.log('PASS: single larger-expense disclosure arrow; outlook and existing expense content preserved.');

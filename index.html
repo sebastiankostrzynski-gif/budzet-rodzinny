@@ -4643,7 +4643,7 @@ const bigDec = (() => {
     }
     function nativeBigExpenses_(d){
       const items=d.native.rows.filter(r=>r.type==='WYDATEK').sort((a,b)=>b.amount-a.amount).slice(0,10);
-      return '<details class="month-outlook" id="big-dec"><summary><span class="outlook-heading"><strong>Większe wydatki</strong></span><span class="outlook-chevron">⌄</span></summary><div class="entry-content">'+(items.length?items.map(r=>'<div class="entry-row"><div><span>'+escapeHtml(r.description)+'</span><small>'+escapeHtml(r.day)+(r.pending?' · Przypisano, w trakcie księgowania':'')+'</small></div><strong>'+formatPLN(r.amount)+'</strong></div>').join(''):'<p class="entry-muted">'+(d.native.known?'Brak zaksięgowanych wydatków.':'Nie udało się potwierdzić wykonania.')+'</p>')+'</div></details>';
+      return '<details class="month-outlook" id="big-dec"><summary><span class="outlook-heading"><strong>Większe wydatki</strong></span></summary><div class="entry-content">'+(items.length?items.map(r=>'<div class="entry-row"><div><span>'+escapeHtml(r.description)+'</span><small>'+escapeHtml(r.day)+(r.pending?' · Przypisano, w trakcie księgowania':'')+'</small></div><strong>'+formatPLN(r.amount)+'</strong></div>').join(''):'<p class="entry-muted">'+(d.native.known?'Brak zaksięgowanych wydatków.':'Nie udało się potwierdzić wykonania.')+'</p>')+'</div></details>';
     }
     function renderDashboard(data) {
       if (activeView_ !== 'dashboard') return;
