@@ -79,6 +79,36 @@ const stale=yearSettlementStatus({raw:0,complete:false,lines:[oldCard]},model);
 assert.equal(stale.hasDifference,false);assert.equal(stale.outdated.length,1);assert.equal(stale.processing,1);assert.equal(stale.pending,0);
 assert.equal(yearSettlementStatus({raw:0,complete:true,lines:[{...oldCard,comparable:true}]},model).hasDifference,true);
 
+// Missing-date incoming bank alert: it is not safe to post yet, but it
+// must produce a global badge and immediately open the income tab.
+const undated=Array(19).fill('');Object.assign(undated,{0:'dddddddddddddddd',1:'2027-01-02T14:50:49Z',3:'RACHUNEK',4:'CRDT',5:'R2',6:3600,7:'PLN',11:'Wpływ testowy',12:12200,13:'OCZEKUJE NA POTWIERDZENIE API',17:'BRAK DATY W MAILU',18:'DO KONTROLI'});
+const undatedAlerts=[header,undated],reviewOptions={journal,decisions,legacyReady:true};
+const incomeReview=queueModel(undatedAlerts,reviewOptions);
+assert.equal(incomeReview.pending.length,0);assert.equal(incomeReview.review.length,1);
+const badgeIncome=yearQueueBadge(incomeReview,true);
+assert.equal(badgeIncome.text,'1');assert.equal(badgeIncome.review,1);assert.equal(badgeIncome.pending,0);
+const qr=showYearQueue(undatedAlerts,async()=>({alerts:undatedAlerts,options:reviewOptions}),host,()=>{},reviewOptions);
+assert(qr.all(e=>e.textContent==='Przypisz wpływy').length);
+assert(qr.all(e=>e.textContent==='Do uzgodnienia · 1').length);
+assert(qr.all(e=>e.tagName==='article'&&e.textContent.includes('Wpływ testowy')).length);
+qr.all(e=>e.tagName==='button'&&e.textContent==='Wydatki')[0].click();
+assert(qr.all(e=>e.textContent==='Przypisz wydatki').length);
+host.replaceChildren();
+const both=queueModel([header,event,undated],reviewOptions);
+assert.equal(yearQueueBadge(both,true).count,2);
+const confirmed=undated.slice();confirmed[17]='2027-01-02';confirmed[18]='DATA KSIĘGOWANIA';
+const ready=queueModel([header,confirmed],reviewOptions);
+assert.equal(yearQueueBadge(ready,true).count,1);assert.equal(ready.pending.length,1);
+const empty=yearQueueBadge({known:true,pending:[],review:[]},true);
+assert.equal(yearQueueBadge(incomeReview,false,empty).text,'1');
+assert.equal(yearQueueBadge({known:true,pending:[],review:[]},false,badgeIncome).text,'1');
+assert.equal(yearQueueBadge(null,false,empty).text,'!');
+assert.equal(yearQueueBadge({known:true,pending:[],review:[]},true,badgeIncome).text,'');
+const duplicate={known:true,pending:[{id:'one'}],review:[{id:'one'},{id:'two'},{id:'two'},{id:'three',requested:true},{id:'four',autoTransfer:true}]};
+assert.equal(yearQueueBadge(duplicate,true).count,2);
+assert.equal(yearQueueBadge({known:true,pending:[],review:[{id:'one',autoTransfer:true},{id:'two',requested:true}]},true).text,'');
+console.log('PASS review-only income badge and routing, safe date transition, partial reads, deduplication and automatic transfer exclusions.');
+
 // Trade Republic: prove the actual clicked summary opens the appropriate
 // inline mount synchronously, with separate receipts and visible errors.
 const clicks=[];let fail=false;
@@ -99,4 +129,4 @@ fail=true;const ewa=trQueue.all(e=>e.tagName==='summary'&&e.textContent==='Odset
 ewa.click();assert.equal(ewa.parent.open,false);host.replaceChildren();
 console.log('PASS actual click routing for both Trade Republic disclosures, inline display, receipt and visible failure.');
 
-console.log('PASS immediate verified receipt, action-only badge, pending financial history, legacy posting, comparable-vs-stale card warning.');
+console.log('PASS immediate verified receipt, attention badge, pending financial history, legacy posting, comparable-vs-stale card warning.');

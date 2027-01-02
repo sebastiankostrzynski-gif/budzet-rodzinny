@@ -676,18 +676,28 @@ export function queueModel(alertRows,options={}){
   history.sort((a,b)=>String(b.date||'').localeCompare(String(a.date||'')));
   return {pending,review,history,known:events!==null&&decisions!==null&&knownJournal};
 }
-// The red badge is an action counter, not a financial settlement counter.
-// A durably accepted instruction disappears immediately from "Przypisz".
+// The badge includes every operation needing the owner's attention, including
+// unresolved incoming/outgoing alerts. Native transfers and accepted requests
+// are deliberately excluded; neither needs a new manual assignment.
+const needsQueueReview=e=>!e.requested&&!e.autoTransfer;
 export function yearQueueBadge(model,complete,previous=null){
-  if(complete&&model?.known){
-    const pending=new Set(model.pending.map(e=>e.id)),review=new Set(model.review.filter(e=>!e.requested).map(e=>e.id).filter(id=>!pending.has(id))),processing=new Set(model.review.filter(e=>e.requested).map(e=>e.id).filter(id=>!pending.has(id)&&!review.has(id)));
-    const count=pending.size;
-    return {text:count?String(count):'',count,pending:pending.size,review:review.size,stale:false,
-      processing:processing.size,label:'Do przypisania: '+pending.size+' · zapisane: '+processing.size+' · do uzgodnienia: '+review.size};
+  let current=null;
+  if(model?.known){
+    const pending=new Set(model.pending.map(e=>e.id)),
+      review=new Set(model.review.filter(needsQueueReview).map(e=>e.id).filter(id=>!pending.has(id))),
+      processing=new Set(model.review.filter(e=>e.requested).map(e=>e.id).filter(id=>!pending.has(id)&&!review.has(id)));
+    const count=pending.size+review.size;
+    current={text:count?String(count):'',count,pending:pending.size,review:review.size,stale:false,
+      processing:processing.size,label:'Do przypisania: '+pending.size+' · do wyjaśnienia: '+review.size+' · zapisane: '+processing.size};
+    if(complete)return current;
   }
+  // A partial legacy read must not conceal newly observed current-year work,
+  // nor imply that a previously confirmed outstanding item has vanished.
   const last=previous&&!previous.stale?previous:null;
-  return {text:last?(last.count?String(last.count):''):'!',count:last?.count??null,pending:last?.pending??null,review:last?.review??null,stale:true,
-    label:(last?'Ostatni potwierdzony stan: '+last.label+' · ':'')+'Niepełny odczyt kolejki – sprawdź po odświeżeniu'};
+  const best=current&&(!last||current.count>=last.count)?current:last;
+  const positive=best?.count>0;
+  return {text:positive?String(best.count):'!',count:positive?best.count:null,pending:best?.pending??null,review:best?.review??null,stale:true,
+    label:(best?'Ostatni dostępny stan: '+best.label+' · ':'')+'Niepełny odczyt kolejki – sprawdź po odświeżeniu'};
 }
 export function legacyQueueHistory(cardRows,bankRows,incomeRows){
   const out=[],seen=new Set();
@@ -740,6 +750,11 @@ export function yearSettlementStatus(r,model){
 export function showYearQueue(alertRows,onRetry,host,onBudget,options={}){
   const n=shell(host);n.classList.add('assignment-wrap');let hidden=readPrivacy(),kind='expense',tab='pending';
   let activeAlerts=alertRows,model=queueModel(activeAlerts,options);
+  // When the outstanding item is an income, opening Przypisz shows it
+  // immediately rather than an empty expense view. Manual tabs remain sticky
+  // for the lifetime of this view, including background refreshes.
+  const actionable=[...model.pending,...model.review.filter(needsQueueReview)];
+  if(actionable.some(e=>e.directionUI==='income')&&!actionable.some(e=>e.directionUI==='expense'))kind='income';
   const verifiedReceipts=new Map();
   const body=make('section'),manual=make('section'),status=make('small',undefined,'y-meta'),refreshStatus=make('small',undefined,'y-meta');
   refreshStatus.setAttribute('role','status');
