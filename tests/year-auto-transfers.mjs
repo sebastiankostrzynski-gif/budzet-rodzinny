@@ -1,0 +1,31 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+const mod=await import('data:text/javascript;base64,'+Buffer.from(readFileSync('budget-year-plan.js','utf8')).toString('base64'));
+const {queueModel,yearQueueBadge,alertEvidence,canRequestYear,validYearRequest,pendingYearExpenseRows}=mod;
+const head=Array(19).fill('');head[0]='ID Gmail';head[17]='Data księgowania z maila';
+const decisionHead=['ID Gmail','Data ISO','Rachunek','Grosze','Typ','Kategoria','Podkategoria','Zatwierdź TAK','Stan','Wynik','Dane operacji JSON'];
+const journalHead=['ID wiersza','ID operacji','ID źródła','Data operacji ISO','Miesiąc','Typ','Kategoria','Podkategoria','Z rachunku','Na rachunek','Grosze','Stan','Kontrola','Kwota zdarzenia gr','Dane operacji JSON'];
+const debitId='aaaaaaaaaaaaaaaa',creditId='bbbbbbbbbbbbbbbb',expenseId='cccccccccccccccc',cardId='dddddddddddddddd',repayId='eeeeeeeeeeeeeeee';
+const stamp='2027-01-02T11:55:26Z',date='2027-01-02',auto='TRANSFER WŁASNY – AUTOMAT';
+const make=(id,account,direction,cents,status,desc,day=date)=>Object.assign(Array(19).fill(''),{0:id,1:stamp,2:date,3:account==='R1'?'KARTA':'RACHUNEK',4:direction,5:account,6:cents,7:'PLN',10:'same-title',11:desc,12:15800,13:status,17:day,18:account==='R1'?'AUTORYZACJA':'DATA KSIĘGOWANIA'});
+const d=make(debitId,'R4','DBIT',10800,auto,'Obciążenie rachunku'),c=make(creditId,'R2','CRDT',10800,auto,'Przelew przychodzący','BRAK DATY W MAILU'),outside=make(expenseId,'R2','DBIT',10800,'POTWIERDZONE W API','Zakup zewnętrzny'),card=make(cardId,'R1','DBIT',5934,'W KOLEJCE IMPORTU','Sklep'),repay=make(repayId,'R2','DBIT',50000,auto,'Spłata karty');
+const alerts=[head,d,c,outside,card,repay],decisions=[decisionHead],journal=[journalHead];
+const model=queueModel(alerts,{journal,decisions});
+assert.deepEqual(new Set(model.pending.map(x=>x.id)),new Set([expenseId,cardId]));
+assert.equal(yearQueueBadge(model,true).count,2);
+assert.equal(model.review.length,3);assert(model.review.every(x=>x.autoTransfer&&!x.requested));
+assert(!canRequestYear(alertEvidence(alerts).find(e=>e.id===debitId)));
+const plan=[['Rodzaj / kategoria','Pozycja'],['Kategoria','Dom'],['Dom','Media']];
+const malicious=[debitId,date,'R4',10800,'WYDATEK','Dom','Media','TAK','','',JSON.stringify({currency:'PLN',nativeCents:10800})];
+assert(!validYearRequest(malicious,alertEvidence(alerts),plan,journal));
+assert.deepEqual(pendingYearExpenseRows(plan,journal,alerts,[decisionHead,malicious],1),[]);
+const posted=(id,peer,from,to,cents,label)=>['MAIL|'+id+'|1','MAIL|'+id,'MAIL|'+id,date,'2027-01','TRANSFER','Transfer',label,from,to,cents,'ZAKSIĘGOWANO','OK',cents,JSON.stringify({peer,currency:'PLN',nativeCents:cents,description:label,automaticTransfer:true})];
+const j=[journalHead,posted(debitId,creditId,'R4','R2',10800,'Transfer własny'),posted(repayId,'','R2','R1',50000,'Spłata karty kredytowej')];
+const after=queueModel(alerts,{journal:j,decisions});assert.equal(after.history.length,2);assert.equal(after.review.length,0);assert.equal(after.pending.length,2);
+assert(after.history.every(x=>!x.correctable&&x.status.includes('automatycznie')));
+assert(after.history.some(x=>x.account==='Konto oszczędnościowe → Konto główne'));assert(after.history.some(x=>x.account==='Konto główne → Karta kredytowa'));
+// The already booked transfer stays suppressed even after the bank source
+// reverts to its normal settled status on the next import cycle.
+d[13]='POTWIERDZONE W API';c[13]='POTWIERDZONE W API';repay[13]='POTWIERDZONE W API';
+assert.equal(queueModel(alerts,{journal:j,decisions}).pending.length,2);
+console.log('PASS: auto transfer reservation, peer consumption, equal-value merchant expense, repayment, manual preview protection and replay.');

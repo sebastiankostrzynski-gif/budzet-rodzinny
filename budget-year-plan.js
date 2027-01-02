@@ -314,8 +314,9 @@ export function yearDetailGroups(category,bucket,entries,known=true){
   if(known)for(const g of groups)g.execution=sumCents(g.entries.map(e=>e.amount));
   return groups;
 }
+const autoOwnTransfer=e=>e?.status==='TRANSFER WŁASNY – AUTOMAT';
 export function canRequestYear(e){
-  return !!e&&!e.conflict&&/^[a-f0-9]{12,32}$/.test(e.id)&&e.date?.startsWith('2027-')&&
+  return !!e&&!e.conflict&&!autoOwnTransfer(e)&&/^[a-f0-9]{12,32}$/.test(e.id)&&e.date?.startsWith('2027-')&&
     ((e.kind==='RACHUNEK'&&/^R[2345]$/.test(e.account)&&Number.isSafeInteger(e.balanceCents))||(e.kind==='KARTA'&&e.account==='R1'&&e.basis==='AUTORYZACJA'))&&
     ['PLN','EUR'].includes(e.currency)&&Number.isSafeInteger(e.cents)&&e.cents>0&&['DBIT','CRDT'].includes(e.direction);
 }
@@ -631,10 +632,11 @@ export function queueModel(alertRows,options={}){
     const request=(decisions||[]).findLast(r=>String(r[0])===e.id||String(r[10]||'').includes('"peer":"'+e.id+'"'));
     const failed=!!request&&/BŁĄD|BŁĘD|ODRZUCON|ERROR|FAIL/i.test(String(request[8]||'')+' '+String(request[9]||''));
     const direction=e.direction==='CRDT'?'income':'expense';
-    const item={...e,directionUI:direction,displayDescription:e.conflict?'':merchantDescription(e.description,sourceDescriptions?.get(e.id))};
+    const item={...e,directionUI:direction,autoTransfer:autoOwnTransfer(e),displayDescription:e.conflict?'':autoOwnTransfer(e)?'Transfer własny':merchantDescription(e.description,sourceDescriptions?.get(e.id))};
     selected.add(e.id);
     // Without an authoritative read of both journals/decisions no new assignment.
-    if(!request&&knownJournal&&decisions!==null&&canRequestYear(e))pending.push(item);
+    if(item.autoTransfer)review.push({...item,requested:false,assignmentError:failed?String(request[9]||request[8]):''});
+    else if(!request&&knownJournal&&decisions!==null&&canRequestYear(e))pending.push(item);
     else review.push({...item,requested:!!request&&!failed,receiptConfirmed:request?.[8]==='ZAKSIĘGOWANO',assignmentError:failed?String(request[9]||request[8]):''});
   }
   for(const r of options.legacyReviews||[]){
@@ -653,7 +655,7 @@ export function queueModel(alertRows,options={}){
     const replacement=corrected.get(r[0]),effective=replacement||r;let em=m;try{em=JSON.parse(effective[14]||'{}');}catch{}
     const income=r[5]==='WPŁYW'||r[5]==='ZWROT'||r[5]==='WYDATEK'&&r[10]<0;
     const detail=readYearDetail(effective[6],effective[7],em.description);
-    const item={id,directionUI:income?'income':'expense',date:isoDay(r[3]),description:String(detail.description||detail.name||effective[7]||r[5]),category:String(effective[6]||''),sub:String(effective[7]||''),detailName:detail.name,displayCategory:detail.displayCategory||String(effective[6]||''),account:String(r[8]||r[9]||''),cents:Math.abs(r[10]),currency:'PLN',status:replacement?'Zaksięgowano · po korekcie':pendingCorrections.has(r[0])?'Korekta przekazana do księgowania':r[5]==='WYDATEK'&&r[10]<0?'Zwrot zaksięgowany':'Zaksięgowano',
+    const item={id,directionUI:income?'income':'expense',date:isoDay(r[3]),description:String(detail.description||detail.name||effective[7]||r[5]),category:String(effective[6]||''),sub:String(effective[7]||''),detailName:detail.name,displayCategory:detail.displayCategory||String(effective[6]||''),account:r[5]==='TRANSFER'?queueAccountLabel(String(r[8]||''))+' → '+queueAccountLabel(String(r[9]||'')):String(r[8]||r[9]||''),cents:Math.abs(r[10]),currency:'PLN',status:r[5]==='TRANSFER'?(m.automaticTransfer?'Transfer własny · rozliczono automatycznie':'Transfer · zaksięgowano'):replacement?'Zaksięgowano · po korekcie':pendingCorrections.has(r[0])?'Korekta przekazana do księgowania':r[5]==='WYDATEK'&&r[10]<0?'Zwrot zaksięgowany':'Zaksięgowano',
       correctable:!replacement&&!pendingCorrections.has(r[0])&&r[5]==='WYDATEK'&&r[10]>0&&r[13]===r[10]&&m.currency==='PLN'&&r[8]&&!r[9],original:r[0],originalDescription:em.description||''};
     if(old){old.cents+=item.cents;old.correctable=false;if(old.description!==item.description)old.description='Operacja podzielona';if(old.category!==item.category)old.category='Kilka kategorii';if(old.displayCategory!==item.displayCategory)old.displayCategory='Kilka kategorii';if(old.sub!==item.sub||old.detailName!==item.detailName){old.sub='';old.detailName='';}}
     else byOperation.set(id,item);
@@ -836,7 +838,7 @@ export function showYearQueue(alertRows,onRetry,host,onBudget,options={}){
         else d.append(make('p','Odśwież kolejkę, aby potwierdzić dostęp do grudnia.','y-meta'));
       }else yearDecisionForm(d,e,opts);card.append(d);
     }else{
-      const reason=e.assignmentError?'Wymaga wyjaśnienia: '+e.assignmentError:e.conflict?'Sprzeczne kopie alertu – do kontroli':e.requested?(e.receiptConfirmed?'Przypisanie zapisane · oczekuje na odczyt dziennika':'Przypisanie zapisane · oczekuje na księgowanie'):e.legacy?'Autoryzacja z 2026 – oczekuje na rozliczenie':e.date?.startsWith('2026-')?'Operacja z poprzedniego roku – nie przypisuj w 2027':!e.date?'Wymaga ustalenia daty operacji, nie daty odbioru maila':'Wymaga uzgodnienia źródła przed przypisaniem';
+      const reason=e.autoTransfer?'Przelew własny – automat uzgadnia drugą stronę lub zapis. Nie przypisuj do wydatków ani wpływów.':e.assignmentError?'Wymaga wyjaśnienia: '+e.assignmentError:e.conflict?'Sprzeczne kopie alertu – do kontroli':e.requested?(e.receiptConfirmed?'Przypisanie zapisane · oczekuje na odczyt dziennika':'Przypisanie zapisane · oczekuje na księgowanie'):e.legacy?'Autoryzacja z 2026 – oczekuje na rozliczenie':e.date?.startsWith('2026-')?'Operacja z poprzedniego roku – nie przypisuj w 2027':!e.date?'Wymaga ustalenia daty operacji, nie daty odbioru maila':'Wymaga uzgodnienia źródła przed przypisaniem';
       card.append(make('small',reason,'y-meta'));
       if(e.requested&&!e.legacy)yearDecisionForm(card,e,opts);
     }
@@ -906,11 +908,11 @@ export function showYearQueue(alertRows,onRetry,host,onBudget,options={}){
       if(n.isConnected)refreshStatus.textContent='Nie udało się odświeżyć. Zachowano ostatni odczyt. Spróbuj ponownie.';
     }finally{
       b.disabled=false;body.inert=false;manual.inert=false;b.textContent='Odśwież';
-      if(model.review.some(e=>e.requested)){refreshDelay=Math.min(30000,Math.max(3000,refreshDelay*2));scheduleRefresh();}
+      if(model.review.some(e=>e.requested||e.autoTransfer)){refreshDelay=Math.min(30000,Math.max(3000,refreshDelay*2));scheduleRefresh();}
     }
   }
   b.onclick=()=>refreshQueue(false);
-  if(model.review.some(e=>e.requested))scheduleRefresh();
+  if(model.review.some(e=>e.requested||e.autoTransfer))scheduleRefresh();
   search.oninput=()=>{query=String(search.value||'');historyLimit=50;toggle()};expense.onclick=()=>{kind='expense';toggle()};income.onclick=()=>{kind='income';toggle()};pending.onclick=()=>{tab='pending';toggle()};history.onclick=()=>{tab='history';toggle()};toggle();
   return n;
 }
