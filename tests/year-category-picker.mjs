@@ -95,13 +95,21 @@ const actualPlan=[['Rodzaj / kategoria','Pozycja'],
   ['Rezerwa ogólna','Rezerwa na drobne wydatki']];
 const details=yearDetailChoices(actualPlan);
 assert.equal(yearChoices(actualPlan,'DBIT').length,21);
-assert.equal(details.length,57);assert.equal(new Set(details.map(x=>x[0]+'|'+x[1])).size,57);
+assert.equal(details.length,58);assert.equal(new Set(details.map(x=>x[0]+'|'+x[1])).size,58);
 for(const pick of details){
   const b=yearDetailBooking(pick,'Test');
   const proposed=[key,evt.date,evt.account,1849,'WYDATEK',b.category,b.sub,'TAK','','',JSON.stringify({currency:'PLN',nativeCents:1849,description:b.description})];
   assert(validYearRequest(proposed,[evt],actualPlan),pick.join(' / '));
   assert.deepEqual(readYearDetail(b.category,b.sub,b.description).name,pick[1]);
 }
+// The school-canteen payment is a separate child expense, using the existing plan bucket.
+form=create(evt,{planRows:actualPlan});
+pair(form,'Dzieci i edukacja');
+assert.deepEqual(options(select(form,'Podkategoria')),['','Szkoła i przedszkole','Obiady w szkole – Julka','Zajęcia dodatkowe','Opieka','Wycieczki szkolne','Zabawki i akcesoria']);
+change(select(form,'Podkategoria'),'Obiady w szkole – Julka');check(confirms(form).at(-1));req=await send(form);
+assert(validYearRequest(req,[evt],actualPlan));
+assert.deepEqual(req.slice(5,7),['Dzieci i edukacja','Szkoła, opieka, basen i zajęcia Olka']);
+assert.match(JSON.parse(req[10]).description,/^\[Obiady w szkole – Julka\]/);
 const sample={...evt,description:'InPost test'};
 form=create(sample,{planRows:actualPlan});
 pair(form,'Pozostałe wydatki');
@@ -162,4 +170,4 @@ assert.deepEqual(JSON.parse(req[10]).parts.map(p=>[readYearDetail(p.category,p.s
 form=create({...evt,direction:'CRDT'},{planRows:actualPlan});change(select(form,'Rodzaj operacji'),'ZWROT');pair(form,'Odzież i obuwie','Ewa');check(confirms(form).at(-1));req=await send(form);
 assert.equal(req[4],'ZWROT');assert.equal(readYearDetail(req[5],req[6],JSON.parse(req[10]).description).name,'Ewa');
 assert(validYearRequest(req,[{...evt,direction:'CRDT'}],actualPlan));
-console.log('PASS V96: 57 details across 21 unchanged posting buckets; normal/split/manual/refund/income/correction, persisted history, signed breakdown and unclassified legacy values.');
+console.log('PASS V96: 58 details across 21 unchanged posting buckets; normal/split/manual/refund/income/correction, persisted history, signed breakdown and unclassified legacy values.');

@@ -5360,7 +5360,7 @@ const bigDec = (() => {
     }
     function refreshVisibleCategoryHistory_(){
       const fallback=window.budgetYearFallback,year=Number(selectedYear),month=Number(selectedMonth),name=activeCategory_;
-      if((year!==2027&&!(year===2026&&name==='Ubrania i prezenty'))||activeView_!=='category'||typeof fallback?.refreshCategoryHistory!=='function')return;
+      if((year!==2027&&!(year===2026&&['Ubrania i prezenty','Dzieci'].includes(name)))||activeView_!=='category'||typeof fallback?.refreshCategoryHistory!=='function')return;
       const same=()=>window.budgetYearFallback===fallback&&activeView_==='category'&&activeCategory_===name&&Number(selectedYear)===year&&Number(selectedMonth)===month;
       const status=document.getElementById('category-history-status');
       if(status)status.textContent='Aktualizuję historię 2026…';
@@ -5393,7 +5393,7 @@ const bigDec = (() => {
       if(window.budgetYearFallback && (year===2027||year===2026)){
         try{const fallback=window.budgetYearFallback,d=year===2027?fallback.category(month,categoryName):fallback.archiveCategory(month,categoryName);renderCategoryDetails(d,keepPosition);
           if(year===2027)fallback.warmBudget?.();
-          if((year===2027||year===2026&&categoryName==='Ubrania i prezenty')&&typeof fallback.refreshCategoryHistory==='function'&&!fallback.categoryHistoryFresh?.())refreshVisibleCategoryHistory_();}
+          if((year===2027||year===2026&&['Ubrania i prezenty','Dzieci'].includes(categoryName))&&typeof fallback.refreshCategoryHistory==='function'&&!fallback.categoryHistoryFresh?.())refreshVisibleCategoryHistory_();}
         catch(error){showCategoryError(error.message);}
         return;
       }

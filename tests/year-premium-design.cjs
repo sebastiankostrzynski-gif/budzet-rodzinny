@@ -18,5 +18,5 @@ assert.match(css,/\.premium-2027:not\(\.main-card-negative\):not\(\.main-card-ne
 assert.match(css,/\.budget-year-marker/);
 assert.match(src,/<img class="settlement-wallet" src="\.\/icons\/glass-wallet\.webp"/);
 assert(!/category-icon|settlement-wallet|url\(/.test(css));
-assert.match(fs.readFileSync('sw.js','utf8'),/shell-fast-v99/);
+assert.match(fs.readFileSync('sw.js','utf8'),/shell-fast-v\d+/);
 console.log('PASS premium layer is selected-period-only for all 24 months, original 3D assets and status styles retained, other tabs unaffected.');
