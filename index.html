@@ -1822,6 +1822,24 @@ body.amounts-hidden .history-chart{visibility:hidden}
 .history-disclosure summary{min-height:44px}
 
 .history-unknown .history-month{opacity:.65}
+/* V104: same year colors, signed values share a horizontal zero line. */
+#app .main-card-compact{margin-top:5px;font-weight:500;line-height:1.25}
+.history-signed .history-bar-wrap{display:flex;flex-direction:column;justify-content:flex-end;align-items:center;padding-top:4px;padding-bottom:2px}
+.history-signed .history-bar-plot{position:relative;flex:1 1 0;min-height:0;width:100%;margin-bottom:0}
+.history-signed .history-bar-plot::after{content:'';position:absolute;top:var(--history-zero);left:-4px;right:-4px;height:1px;background:#d9e0dc;pointer-events:none;z-index:1}
+.history-signed .history-bar{position:absolute;left:50%;transform:translateX(-50%);min-height:0;max-width:24px;width:100%;border-radius:7px 7px 2px 2px;box-shadow:inset 0 1px 0 #ffffff35}
+.history-signed .history-negative .history-bar{border-radius:2px 2px 7px 7px;min-height:2px}
+.history-signed .history-zero .history-bar{height:2px!important;opacity:.5;border-radius:1px}
+.history-signed .history-unknown .history-bar{display:none}
+.history-signed .history-month{margin-top:8px;min-height:24px;line-height:1.1}
+.history-signed .history-sign{font-weight:750;color:inherit}
+.history-scope-note{margin-top:6px;color:#5d6e65;font-size:12px;line-height:1.4}
+.history-scope-note>summary{cursor:pointer;min-height:34px;display:flex;align-items:center;gap:6px;width:fit-content;list-style:none}
+.history-scope-note>summary::-webkit-details-marker{display:none}
+.history-scope-note>summary::after{content:'⌄';font-size:13px}
+.history-scope-note[open]>summary::after{transform:rotate(180deg)}
+.history-scope-note .history-crosswalk-note{margin:2px 0 4px}
+@media (hover:none){.history-signed .history-bar-wrap:not(.history-current):hover{background:transparent}.history-signed .history-bar-wrap:hover .history-bar{opacity:1}.history-signed .history-zero:hover .history-bar{opacity:.5}}
 
 </style>
 
@@ -4920,7 +4938,6 @@ const bigDec = (() => {
 
 
 
-                  ${native&&category.pendingExpenseCount?'<span class="entry-muted">W tym w trakcie księgowania: '+formatPLN(category.pendingExpense)+'</span>':''}
                   <span class="category-bottom-percent">
                     ${budget>0&&actualKnown?usageLabel_(execution,budget):''}${showPace ? ` · miesiąc ${Math.round(monthProgress)}%` : ''}
                   </span>
@@ -4950,7 +4967,7 @@ const bigDec = (() => {
             </div>
 
             ${
-              mainCardStatus
+              !native&&mainCardStatus
                 ? `
             <div class="main-card-status">
               <span class="main-card-status-dot"></span>
@@ -4966,9 +4983,9 @@ const bigDec = (() => {
             ${mainCardValue===null?'…':formatPLN(mainCardValue)}
           </div>
 
-          <div class="main-card-description">
+          ${native?((!model.known||isCurrentMonth&&model.provisional)?'<div class="main-card-description main-card-compact">'+(!model.known?'Wykonanie niepotwierdzone':'Z planowanymi wpływami')+'</div>':''): `<div class="main-card-description">
             ${
-              close ? 'Po rozdysponowaniu · według arkusza' : december2026 ? 'Rozliczenie niepotwierdzone — sprawdź odczyt' : native ? (!model.known?'Wykonanie niepotwierdzone — sprawdź odczyt':isCurrentMonth?(model.provisional?'Wpływy faktyczne i planowane do czasu zaksięgowania, po wydatkach i alokacjach':'Wpływy faktyczne, po wydatkach i alokacjach'):isClosedMonth?'Wpływy minus wydatki · miesiąc zamknięty':'Plan po wydatkach i odkładaniu oszczędności') : isClosedMonth
+              close ? 'Po rozdysponowaniu · według arkusza' : december2026 ? 'Rozliczenie niepotwierdzone — sprawdź odczyt' : isClosedMonth
                 ? (
                     monthlyResult < 0
                       ? 'Wydatki były wyższe od wpływów · miesiąc zamknięty'
@@ -4978,8 +4995,7 @@ const bigDec = (() => {
                   )
                 : (window.budgetPlanApi && BudgetPlan.savingsCaption(data.year+'-'+String(data.monthNumber).padStart(2,'0'))) || BudgetPlan.fundsCaption(data)
             }
-          </div>
-          ${native&&model.pendingExpenseCount?'<div class="main-card-description">Uwzględniono '+formatPLN(model.pendingExpense)+' przypisanych wydatków w trakcie księgowania.</div>':''}
+          </div>`}
 
             <span class="settlement-toggle">Rozliczenie miesiąca <span aria-hidden="true">⌄</span></span>
           </summary>
@@ -5960,7 +5976,7 @@ tripsHtml = `
 
         <!-- PODKATEGORIE -->
 
-        ${data.native2027&&data.pendingExpenseCount?'<p class="entry-muted" role="status">Uwzględniono '+formatPLN(data.pendingExpense)+' w trakcie księgowania. Wykres historii pokazuje tylko zaksięgowane wydatki.</p>':''}
+        ${data.native2027&&data.pendingExpenseCount?'<p class="entry-muted" role="status">W księgowaniu: '+formatPLN(data.pendingExpense)+'</p>':''}
         <div class="subcategories-title">
           <span>Podkategorie</span>
           <span
@@ -6072,7 +6088,12 @@ function toggleHolidayTrips() {
       const months=[...priorMonths,...currentMonths];
       if(!months.length)return '';
       const known=item=>item.value!==null&&item.value!==undefined&&Number.isFinite(Number(item.value));
-      const maxValue=Math.max(0,...months.filter(known).map(item=>Math.abs(Number(item.value))));
+      const values=months.filter(known).map(item=>Number(item.value));
+      const positiveMax=Math.max(0,...values),negativeMax=Math.max(0,...values.map(v=>-v));
+      const extent=positiveMax+negativeMax;
+      // A shared, signed scale: the year owns the color, the baseline owns the sign.
+      const zero=extent?positiveMax/extent*100:100;
+      const negativeArea=100-zero;
       const historyStyle=categoryStyle[data.category]||categoryStyle[categoryStyleAlias_[data.category]]||{color:'#39aa6b'};
       const currentColor=historyStyle.color, priorColor='#7593ac';
       const historyScope=[data.category,data.historyKey||'category',selectedYear,selectedMonth,comparable?'comparison-v3':'single-v3'].join('|');
@@ -6093,16 +6114,17 @@ function toggleHolidayTrips() {
       const barsHtml=months.map((item,index)=>{
         const value=known(item)?Number(item.value):null;
         const isCurrent=index===currentHistoryIndex, isPrior=item.year===priorYear&&comparable;
-        const height=value===null?0:maxValue>0?Math.max(Math.abs(value)/maxValue*100,value!==0?1.8:1.2):1.2;
+        const negative=value!==null&&value<0;
+        const height=value===null||!extent?0:Math.abs(value)/extent*100;
+        const position=negative?'top:'+zero+'%':'bottom:'+negativeArea+'%';
         return `
           <div role="button" tabindex="0" aria-label="${escapeHtml(label(item))}: ${escapeHtml(valueLabel(item))}"
             onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click()}"
-            class="history-bar-wrap${isCurrent?' history-current':''}${isPrior?' history-prior':''}${value===null?' history-unknown':''}"
+            class="history-bar-wrap${isCurrent?' history-current':''}${isPrior?' history-prior':''}${value===null?' history-unknown':''}${negative?' history-negative':''}${value===0?' history-zero':''}"
             data-key="${item.key}" data-month="${escapeHtml(item.month)}" data-short-month="${escapeHtml(item.shortMonth)}" data-year="${item.year}" data-index="${index}" aria-pressed="${isCurrent}"
             data-value="${value===null?'':value}" title="${escapeHtml(label(item))}: ${escapeHtml(valueLabel(item))}" onclick="showHistoryValue(this)">
-            <div class="history-bar-value">${value!==null&&value>=400?formatHistoryValue(value):''}</div>
-            <div class="history-bar" style="height:${height}%;background:${value!==null&&value<0?'#b46c5b':isPrior?priorColor:currentColor}"></div>
-            <div class="history-month${isCurrent?' history-month-current':''}">${escapeHtml(item.shortMonth)}${comparable?'<small>'+String(item.year).slice(-2)+'</small>':''}</div>
+            <div class="history-bar-plot" aria-hidden="true"><div class="history-bar" style="height:${height}%;${position};background:${isPrior?priorColor:currentColor}"></div></div>
+            <div class="history-month${isCurrent?' history-month-current':''}">${negative?'<span class="history-sign" aria-hidden="true">− </span>':''}${escapeHtml(item.shortMonth)}${comparable?'<small>'+String(item.year).slice(-2)+'</small>':''}</div>
           </div>`;
       }).join('');
       return `
@@ -6113,12 +6135,12 @@ function toggleHolidayTrips() {
           </div>
           <div class="history-subtitle">${escapeHtml(data.historyLabel||data.category)} — ${comparable?priorYear+'–'+year:year}</div>
           ${comparable?`<div class="history-legend"><span><i style="background:${priorColor}"></i>${priorYear}</span><span><i style="background:${currentColor}"></i>${year}</span></div>`:''}
-          <div class="history-chart${comparable?' history-comparison':''}">${barsHtml}</div>
+          <div class="history-chart history-signed${comparable?' history-comparison':''}${negativeMax?' has-negative':''}" style="--history-zero:${zero}%">${barsHtml}</div>
           <div class="history-selected" aria-live="polite">
             <span>${escapeHtml(label(currentMonth))}</span><strong>${escapeHtml(valueLabel(currentMonth))}</strong>
           </div>
           ${totalFor(priorMonths,priorYear)}${totalFor(currentMonths,year)}
-          ${comparable&&prior.note?'<p class="history-crosswalk-note">'+escapeHtml(prior.note)+'</p>':''}
+          ${comparable&&prior.note?'<details class="history-scope-note"><summary>Zakres danych '+priorYear+'</summary><p class="history-crosswalk-note">'+escapeHtml(prior.note)+'</p></details>':''}
         </div>`;
     }
 
