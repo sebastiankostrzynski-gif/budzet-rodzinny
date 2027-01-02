@@ -94,7 +94,7 @@ export function alertEvidence(rows){
     const event={id,received:String(row[1]||''),inferred:isoDay(row[2]),date:isoDay(row[17]),
       account:String(row[5]||'Nieustalone konto'),kind:String(row[3]||''),direction:String(row[4]||''),
       cents:Number.isSafeInteger(row[6])&&row[6]>=0?row[6]:null,currency:String(row[7]||''),
-      balanceCents:Number.isSafeInteger(row[12])?row[12]:null,description:String(row[11]||'Alert bankowy'),status:String(row[13]||'Brak statusu'),basis:String(row[18]||''),titleHash:String(row[10]||''),conflict:false};
+      balanceCents:Number.isSafeInteger(row[12])?row[12]:null,description:String(row[11]||'Alert bankowy'),status:String(row[13]||'Brak statusu'),basis:String(row[18]||''),apiKey:String(row[14]||''),titleHash:String(row[10]||''),conflict:false};
     const old=map.get(id);
     if(old){old.conflict=true;}
     else map.set(id,event);
@@ -314,7 +314,8 @@ export function yearDetailGroups(category,bucket,entries,known=true){
   if(known)for(const g of groups)g.execution=sumCents(g.entries.map(e=>e.amount));
   return groups;
 }
-const autoOwnTransfer=e=>e?.status==='TRANSFER WŁASNY – AUTOMAT';
+const settledOwnTransfer=e=>e?.status==='TRANSFER WŁASNY – ROZLICZONY';
+const autoOwnTransfer=e=>e?.status==='TRANSFER WŁASNY – AUTOMAT'||settledOwnTransfer(e);
 export function canRequestYear(e){
   return !!e&&!e.conflict&&!autoOwnTransfer(e)&&/^[a-f0-9]{12,32}$/.test(e.id)&&e.date?.startsWith('2027-')&&
     ((e.kind==='RACHUNEK'&&/^R[2345]$/.test(e.account)&&Number.isSafeInteger(e.balanceCents))||(e.kind==='KARTA'&&e.account==='R1'&&e.basis==='AUTORYZACJA'))&&
@@ -329,13 +330,14 @@ export function yearWallet(opening,journal,registry,projection,trade=[],bank=nul
   for(const [a,c,n,source] of opening.slice(1)){if(!a||!Number.isSafeInteger(n)||amounts.has(a))throw Error('Błąd salda otwarcia.');amounts.set(a,n);curr.set(a,c);notes.set(a,'Według budżetu · '+source);}
   const events=alertEvidence(projection);if(events===null)throw Error('Brak odczytu alertów.');
   const byId=new Map(events.map(e=>[e.id,e]));
-  const unknown=new Set(),seen=new Set(),mailCard=new Set();
+  const unknown=new Set(),seen=new Set(),mailCard=new Set(),countedCardIds=new Set(),countedCardApi=new Set();
   for(const e of events){
     if(e.account!=='R1'||!e.date?.startsWith('2027-'))continue;
-    if(!canRequestYear(e)||e.currency!=='PLN'){unknown.add('R1');continue;}
+    // A confirmed funding transfer is not assignable, but it still uses the card limit.
+    if(!canRequestYear({...e,status:''})||e.currency!=='PLN'){unknown.add('R1');continue;}
     const key=[e.date,e.direction,e.cents,e.description,e.titleHash].join('|');
     if(mailCard.has(key)){unknown.add('R1');continue;}mailCard.add(key);
-    amounts.set('R1',amounts.get('R1')+(e.direction==='CRDT'?e.cents:-e.cents));
+    amounts.set('R1',amounts.get('R1')+(e.direction==='CRDT'?e.cents:-e.cents));countedCardIds.add(e.id);if(e.apiKey&&e.status==='POTWIERDZONE W API')countedCardApi.add(e.apiKey);
   }
   for(const row of journal.slice(1)){
     if(!row[0])continue;
@@ -346,8 +348,10 @@ export function yearWallet(opening,journal,registry,projection,trade=[],bank=nul
     const native=m.currency==='EUR'?m.nativeCents:Math.abs(row[10]);const source=String(row[2]).replace(/^MAIL\|/,'');
     for(const [a,sign] of [[row[8],-1],[row[9],1]]){
       if(!amounts.has(a)||/^R[2345]$/.test(a))continue;
-      if(a==='R1'&&(byId.get(source)?.account==='R1'||byId.get(m.peer)?.account==='R1'))continue;
-      const n=(curr.get(a)!==m.currency&&sign===1)?m.otherNativeCents:native;
+      if(a==='R1'&&[source,m.peer,...(Array.isArray(m.aliases)?m.aliases:[])].some(id=>countedCardIds.has(id)))continue;
+      if(a==='R1'&&Array.isArray(m.apiKeys)&&m.apiKeys.some(k=>countedCardApi.has(k)))continue;
+      // The other currency belongs to the opposite account, regardless of debit/credit direction.
+      const n=curr.get(a)!==m.currency?m.otherNativeCents:native;
       if(!Number.isSafeInteger(n)||n<=0){unknown.add(a);continue;}
       amounts.set(a,amounts.get(a)+sign*n);notes.set(a,'Według budżetu · otwarcie 2027 + zaksięgowane operacje');
     }
@@ -440,8 +444,8 @@ export function yearReconciliation(opening,journal,registry,projection,bank,cycl
   const state=cycle?.[3]||null;
   return {raw,lines,cycle:state,lastFull:cycle?.[2]||null,readAt:Date.now(),complete:raw!==null&&state==='OK'&&lines.every(r=>r.difference!==null&&r.comparable!==false)};
 }
-const manualAccounts=['Gotówka wspólna','Julka','Alior','Millennium','Erste EUR','Revolut EUR','Revolut PLN'];
-const destinations=['R1','R2','R3','R4','R5',...manualAccounts,'XTB Julka','XTB Olek','IKZE Ewa','IKZE Sebastian','Obligacje własne','Trade Republic moje','Trade Republic Ewy','Hipoteka'];
+const manualAccounts=['Gotówka wspólna','Julka','Alior','Millennium','Erste EUR','Revolut EUR','Revolut PLN','Trade Republic moje','Trade Republic Ewy'];
+const destinations=['R1','R2','R3','R4','R5',...manualAccounts,'XTB Julka','XTB Olek','IKZE Ewa','IKZE Sebastian','Obligacje własne','Hipoteka'];
 const allocationChoices=['Nadpłata hipoteczna · dobrowolna','Inwestycje i oszczędności dzieci','Rozliczenie PIT za 2026 r.','IKZE rodziców · razem','Oszczędności ogólne'];
 const validCents=n=>Number.isSafeInteger(n)&&n>0;
 const readCents=v=>{const t=String(v).trim().replace(',','.');return /^\d+(?:\.\d{1,2})?$/.test(t)?Math.round(Number(t)*100):0;};
@@ -468,6 +472,8 @@ export function validYearRequest(req,events,planRows,journal){
   if(type==='ALOKACJA')return direction==='DBIT'&&allocationChoices.includes(req[6])&&(!m.split||(m.split==='dzieci'&&req[6]===allocationChoices[1]&&m.currency==='PLN'&&req[3]%2===0));
   if(type==='TRANSFER'){
     if(!destinations.includes(m.to)||m.to===req[2])return false;
+    if(m.to.endsWith(' EUR')!==(m.currency==='EUR')&&!validCents(m.otherNativeCents))return false;
+    if(m.otherNativeCents&&(!validCents(m.otherNativeCents)||!manualAccounts.includes(m.to)))return false;
     if(/^R[2345]$/.test(m.to)){
       const peer=events?.find(x=>x.id===m.peer);
       return !manual&&canRequestYear(peer)&&peer.id!==e.id&&peer.account===m.to&&peer.date===e.date&&peer.direction!==e.direction&&peer.cents===e.cents&&peer.currency===e.currency&&!!e.titleHash&&e.titleHash===peer.titleHash;
@@ -611,11 +617,12 @@ export function queueModel(alertRows,options={}){
   const knownJournal=Array.isArray(options.journal)&&readJournalHeader.every((h,i)=>options.journal[0]?.[i]===h);
   const posted=knownJournal?options.journal.slice(1).filter(r=>r[0]&&r[11]==='ZAKSIĘGOWANO'&&r[12]==='OK'):null;
   const used=new Set((posted||[]).flatMap(r=>[r[0],r[1],r[2]].map(String).flatMap(x=>[x,...x.split('|')])));
-  for(const r of posted||[]){try{const m=JSON.parse(r[14]||'{}');if(m.peer)used.add(m.peer);}catch{}}
+  const usedApi=new Set();
+  for(const r of posted||[]){try{const m=JSON.parse(r[14]||'{}');if(m.peer)used.add(m.peer);if(Array.isArray(m.aliases))m.aliases.forEach(id=>used.add(String(id)));if(Array.isArray(m.apiKeys))m.apiKeys.forEach(k=>usedApi.add(String(k)));}catch{}}
   const corrected=new Map();for(const r of posted||[]){try{const m=JSON.parse(r[14]||'{}');if(m.correctionOf&&r[10]>0)corrected.set(m.correctionOf,r);}catch{}}
   const pendingCorrections=new Set((decisions||[]).filter(r=>r[4]==='KOREKTA').map(r=>{try{return JSON.parse(r[10]).original;}catch{return '';}}));
   const legacyIds=new Set((options.legacyHistory||[]).map(r=>r.id));
-  const live=(events||[]).filter(e=>!used.has(e.id)&&!legacyIds.has(e.id));
+  const live=(events||[]).filter(e=>!used.has(e.id)&&!legacyIds.has(e.id)&&!settledOwnTransfer(e)&&!(e.status==='POTWIERDZONE W API'&&e.apiKey&&usedApi.has(e.apiKey)));
   const pending=[],review=[],history=[];
   const sourceDescriptions=options.merchantDescriptions;
   const selected=new Set();
